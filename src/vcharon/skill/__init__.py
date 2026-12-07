@@ -155,5 +155,7 @@ def install(agents, say, *, create=True):
             raise fsops.error(e, target)
         say("  %s %s" % ("wrote" if state == "missing" else "updated", platform.tilde(target)))
     if states and all(state == "skipped" for _, _, _, state in states):
-        say("  note: nothing written (none of %s exists)"
-            % ", ".join(platform.tilde(r) for _, _, r, _ in states))
+        roots = [platform.tilde(r) for _, _, r, _ in states]
+        why = ("%s doesn't exist" % roots[0] if len(roots) == 1
+               else "none of %s exists" % ", ".join(roots))
+        say("  note: nothing written (%s)" % why)

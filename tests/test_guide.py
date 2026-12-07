@@ -323,6 +323,15 @@ class SkillInstallTest(FakeSshCase):
             "OK",
         ])
         self.assertEqual(os.listdir(self.user), [])
+        # a single-agent call with create=False uses singular phrasing
+        lines = []
+        skill.install(["agy"], lines.append, create=False)
+        self.assertEqual(lines, [
+            "  skipped %s (no %s; --agy creates it)"
+            % (tilde(self.agy), tilde(skill.root("agy"))),
+            "  note: nothing written (%s doesn't exist)" % tilde(skill.root("agy")),
+        ])
+        self.assertEqual(os.listdir(self.user), [])
 
     def test_bare_writes_only_existing_agent_folders(self):
         tilde = platform.tilde
