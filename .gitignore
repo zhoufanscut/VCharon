@@ -5,3 +5,4 @@ build/
 dist/
 .coverage
 .ruff_cache/
+PLAN.md
