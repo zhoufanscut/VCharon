@@ -2252,15 +2252,16 @@ class UpdateFlagTest(FakeSshCase):
         self.assertEqual(self.listing(), ["vcharon"])
 
     def skill_release(self, rc=0, err=""):
-        """A user home with vcharon's skill copy for Claude Code (an older text) and the user's
-        own file where Codex looks; the release's stand-in binary logs each other run's
-        arguments, prints err and exits rc."""
+        """A user home with vcharon's skill copies for Claude Code and Antigravity (older text)
+        and the user's own file where Codex looks; the release's stand-in binary logs each other
+        run's arguments, prints err and exits rc."""
         user = os.path.join(self.tmp, "user")
         patcher = mock.patch.dict(os.environ, HOME=user, USERPROFILE=user)
         patcher.start()
         self.addCleanup(patcher.stop)
         for agent, text in (("claude", "%s\nolder text\n" % skill.MARKER),
-                            ("codex", "my own notes\n")):
+                            ("codex", "my own notes\n"),
+                            ("agy", "%s\nolder text\n" % skill.MARKER)):
             os.makedirs(os.path.dirname(skill.path(agent)))
             with open(skill.path(agent), "w", encoding="utf-8", newline="") as f:
                 f.write(text)
@@ -2280,15 +2281,17 @@ class UpdateFlagTest(FakeSshCase):
         self.skill_release()
         code, out, err = self.run_cli("--update", "--yes")
         self.assertEqual((code, err), (0, ""))
-        # the installed binary, for vcharon's copy alone: the user's own file isn't named
+        # the installed binary, for vcharon's copies alone: the user's own file isn't named
         with open(self.ran, encoding="utf-8") as f:
-            self.assertEqual(json.loads(f.read()), ["skill", "install", "--claude"])
+            self.assertEqual(json.loads(f.read()), ["skill", "install", "--claude", "--agy"])
         # the line shows the home as ~; --json's paths stay whole
-        self.assertIn("  skill rewritten by 9.9.9: %s" % platform.tilde(skill.path("claude")),
+        self.assertIn("  skill rewritten by 9.9.9: %s, %s"
+                      % (platform.tilde(skill.path("claude")), platform.tilde(skill.path("agy"))),
                       out.splitlines())
         code, doc, err = self.run_json("--update", "--yes", "--force", "--json")
         self.assertEqual((code, doc["skills"]),
-                         (0, {"paths": [skill.path("claude")], "ok": True, "fix": None}))
+                         (0, {"paths": [skill.path("claude"), skill.path("agy")],
+                              "ok": True, "fix": None}))
 
     def test_a_failed_rewrite_is_a_note(self):
         self.skill_release(rc=1, err="ERROR refused: no\n")
@@ -2296,13 +2299,14 @@ class UpdateFlagTest(FakeSshCase):
         # the update is done: exit 0, with the command to run
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(read(self.target)[:6], b"import")
-        fix = platform.runnable("vcharon skill install --claude")
+        fix = platform.runnable("vcharon skill install --claude --agy")
         self.assertIn("  note: the skill wasn't rewritten for 9.9.9 (it exited 1: ERROR refused: "
                       "no); run: %s" % fix, out.splitlines())
         self.assertEqual(out.splitlines()[-1], "OK")
         code, doc, err = self.run_json("--update", "--yes", "--force", "--json")
         self.assertEqual((code, doc["ok"], doc["skills"]),
-                         (0, True, {"paths": [skill.path("claude")], "ok": False, "fix": fix}))
+                         (0, True, {"paths": [skill.path("claude"), skill.path("agy")],
+                                    "ok": False, "fix": fix}))
 
     def test_force_reinstalls_the_same_version_and_still_asks(self):
         version = vcharon.VERSION

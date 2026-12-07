@@ -1,5 +1,5 @@
-"""vcharon skill install [--claude] [--codex]: write the skill (SKILL.md in this folder) where
-each agent looks for user skills. The skill says when to use vcharon, which guide topics to
+"""vcharon skill install [--claude] [--codex] [--agy]: write the skill (SKILL.md in this folder)
+where each agent looks for user skills. The skill says when to use vcharon, which guide topics to
 read, and the few rules an agent must never skip; everything else is in vcharon guide, which
 always matches the binary, and the skill says the guide wins where they differ.
 
@@ -7,6 +7,12 @@ Where each agent looks:
 - Claude Code: ~/.claude/skills/<name>/SKILL.md (its skills documentation).
 - Codex: ~/.agents/skills/<name>/SKILL.md, its documented user location. Codex also still reads
   ~/.codex/skills/, which its source marks deprecated, so vcharon doesn't write there.
+- Antigravity (agy): ~/.gemini/config/skills/<name>/SKILL.md, its documented global location
+  shared by CLI, App and IDE.
+
+With no agent flag, only agents whose home folder (~/.claude, ~/.agents, ~/.gemini) already
+exists are written; missing folders are skipped without creating them. Naming an agent creates
+its folder automatically.
 
 A file is overwritten only when it holds MARKER, the line this SKILL.md carries: anything
 else there is someone's own skill, and is refused with nothing written."""
@@ -25,8 +31,13 @@ MARKER = ("<!-- written by vcharon skill install, which replaces this file: "
 # the fix for copies of an older version (doctor, --update): the agents' flags, so a user's own
 # file of another agent doesn't refuse the run
 FIX = "vcharon skill install %s"
-# agent -> the folder under the home that holds its user skills
-AGENTS = (("claude", (".claude", "skills")), ("codex", (".agents", "skills")))
+# agent -> the folder under the home that holds its user skills; its first part (~/.claude,
+# ~/.agents, ~/.gemini) is the folder a bare `skill install` checks for
+AGENTS = (
+    ("claude", (".claude", "skills")),
+    ("codex", (".agents", "skills")),
+    ("agy", (".gemini", "config", "skills")),
+)
 # the note join, create and a watcher's start print for copies of another version: an
 # agent reads the skill before the guide, and an update by an older updater, or any change to
 # SKILL.md, leaves the copies as they were (DESIGN, "Create, join, leave, close")
@@ -37,6 +48,12 @@ STALE_MANY = "note: your vcharon skills at %s are from another version: "
 def text():
     """The shipped SKILL.md."""
     return resources.files(__name__).joinpath("SKILL.md").read_text(encoding="utf-8")
+
+
+def root(agent):
+    """The agent's own folder under this user's home (~/.claude, ~/.agents, ~/.gemini)."""
+    parts = dict(AGENTS)[agent]
+    return os.path.join(platform.home(), parts[0])
 
 
 def path(agent):
@@ -83,6 +100,12 @@ def installed():
     return found
 
 
+def _join_paths(paths):
+    if len(paths) == 1:
+        return paths[0]
+    return "%s and %s" % (", ".join(paths[:-1]), paths[-1])
+
+
 def stale_note():
     """The note line for the copies vcharon wrote that aren't this version's text (installed()),
     with the fix for exactly those agents, as this box runs vcharon; None when there is none.
@@ -96,16 +119,28 @@ def stale_note():
     # runnable() on the fix alone: the note's own words hold "vcharon skill" too
     # the home as ~ in the paths, not in the fix's command
     head = ((STALE if len(stale) == 1 else STALE_MANY)
-            % " and ".join(platform.tilde(t) for _, t in stale))
+            % _join_paths([platform.tilde(t) for _, t in stale]))
     return head + platform.runnable(FIX % " ".join("--" + a for a, _ in stale))
 
 
-def install(agents, say):
-    """Writes the skill for each of agents; every target is checked before any is written."""
-    plan = [(agent, path(agent)) for agent in agents]
-    states = [(agent, target, _ours(target)) for agent, target in plan]
+def install(agents, say, *, create=True):
+    """Writes the skill for each of agents; every target is checked before any is written. With
+    create=False (bare `vcharon skill install`), agents whose home folder (~/.claude, ~/.agents,
+    ~/.gemini) doesn't exist are skipped instead of created."""
+    states = []
+    for agent in agents:
+        target = path(agent)
+        folder_root = root(agent)
+        if not create and not os.path.isdir(folder_root):
+            states.append((agent, target, folder_root, "skipped"))
+        else:
+            states.append((agent, target, folder_root, _ours(target)))
     body = text()
-    for _agent, target, state in states:
+    for agent, target, folder_root, state in states:
+        if state == "skipped":
+            say("  skipped %s (no %s; --%s creates it)"
+                % (platform.tilde(target), platform.tilde(folder_root), agent))
+            continue
         if state == "same":
             say("  unchanged %s" % platform.tilde(target))
             continue
@@ -119,3 +154,6 @@ def install(agents, say):
         except OSError as e:
             raise fsops.error(e, target)
         say("  %s %s" % ("wrote" if state == "missing" else "updated", platform.tilde(target)))
+    if states and all(state == "skipped" for _, _, _, state in states):
+        say("  note: nothing written (none of %s exists)"
+            % ", ".join(platform.tilde(r) for _, _, r, _ in states))

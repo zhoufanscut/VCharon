@@ -4261,9 +4261,11 @@ class StaleSkillTest(WatchCase):
         write_tree(self.tree, {"windows/MEMBER.md": member_md("windows", "debian")})
         util.write_skill("claude", util.OLD_SKILL)
         util.write_skill("codex", util.OLD_SKILL)
-        self.note = ("note: your vcharon skills at %s and %s are from another version: %s"
+        util.write_skill("agy", util.OLD_SKILL)
+        self.note = ("note: your vcharon skills at %s, %s and %s are from another version: %s"
                      % (platform.tilde(skill.path("claude")), platform.tilde(skill.path("codex")),
-                        platform.runnable("vcharon skill install --claude --codex")))
+                        platform.tilde(skill.path("agy")),
+                        platform.runnable("vcharon skill install --claude --codex --agy")))
 
     def watch(self, *argv, step=lambda: None):
         """vcharon watch mb --project q --until-change --max-minutes 1 --every 60 ARGV, one
@@ -4310,6 +4312,7 @@ class StaleSkillTest(WatchCase):
         # this version's copies, and the user's own file
         util.write_skill("claude")
         util.write_skill("codex", "---\nname: vcharon\n---\nmy own notes\n")
+        util.write_skill("agy")
         code, lines, err = self.watch()
         self.assertEqual((code, err), (watch.EXIT_QUIET, ""))
         self.assertEqual(lines, [watching(self.tree, 1), "EXIT quiet 1 min (exit 10)"])

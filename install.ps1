@@ -292,8 +292,8 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
         Write-Host ''
         Write-Host 'Next:'
         Write-Host '  vcharon --version        check that it runs'
-        Write-Host '  vcharon skill install    so Claude Code and Codex find vcharon: a skill that'
-        Write-Host '                           points them at vcharon guide'
+        Write-Host '  vcharon skill install    so Claude Code, Codex and Antigravity find vcharon:'
+        Write-Host '                           a skill that points them at vcharon guide'
         Write-Host '  vcharon guide            the agent guide'
     }
 

@@ -300,31 +300,101 @@ class SkillInstallTest(FakeSshCase):
         self.addCleanup(patcher.stop)
         self.claude = os.path.join(self.user, ".claude", "skills", "vcharon", "SKILL.md")
         self.codex = os.path.join(self.user, ".agents", "skills", "vcharon", "SKILL.md")
+        self.agy = os.path.join(self.user, ".gemini", "config", "skills", "vcharon", "SKILL.md")
 
     def read(self, path):
         with open(path, encoding="utf-8", newline="") as f:
             return f.read()
 
-    def test_both_by_default_making_the_folders(self):
+    def test_bare_skips_missing_agent_folders(self):
+        tilde = platform.tilde
         code, out, err = self.run_cli("skill", "install")
         self.assertEqual((code, err), (0, ""))
-        # the lines show the home as ~
+        self.assertEqual(out.splitlines(), [
+            "vcharon: skill install",
+            "  skipped %s (no %s; --claude creates it)"
+            % (tilde(self.claude), tilde(skill.root("claude"))),
+            "  skipped %s (no %s; --codex creates it)"
+            % (tilde(self.codex), tilde(skill.root("codex"))),
+            "  skipped %s (no %s; --agy creates it)"
+            % (tilde(self.agy), tilde(skill.root("agy"))),
+            "  note: nothing written (none of %s, %s, %s exists)"
+            % (tilde(skill.root("claude")), tilde(skill.root("codex")), tilde(skill.root("agy"))),
+            "OK",
+        ])
+        self.assertEqual(os.listdir(self.user), [])
+
+    def test_bare_writes_only_existing_agent_folders(self):
         tilde = platform.tilde
-        self.assertEqual(out.splitlines(), ["vcharon: skill install",
-                                            "  wrote " + tilde(self.claude),
-                                            "  wrote " + tilde(self.codex), "OK"])
-        for path in (self.claude, self.codex):
+        os.mkdir(os.path.join(self.user, ".claude"))
+        os.mkdir(os.path.join(self.user, ".gemini"))
+        code, out, err = self.run_cli("skill", "install")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), [
+            "vcharon: skill install",
+            "  wrote " + tilde(self.claude),
+            "  skipped %s (no %s; --codex creates it)"
+            % (tilde(self.codex), tilde(skill.root("codex"))),
+            "  wrote " + tilde(self.agy),
+            "OK",
+        ])
+        for path in (self.claude, self.agy):
+            self.assertEqual(self.read(path), skill.text())
+        self.assertFalse(os.path.exists(os.path.join(self.user, ".agents")))
+        # again: unchanged for existing, still skipped for missing
+        code, out, _err = self.run_cli("skill", "install")
+        self.assertEqual(out.splitlines()[1:4], [
+            "  unchanged " + tilde(self.claude),
+            "  skipped %s (no %s; --codex creates it)"
+            % (tilde(self.codex), tilde(skill.root("codex"))),
+            "  unchanged " + tilde(self.agy),
+        ])
+
+    def test_bare_writes_all_when_all_agent_folders_exist(self):
+        tilde = platform.tilde
+        for folder in (".claude", ".agents", ".gemini"):
+            os.mkdir(os.path.join(self.user, folder))
+        code, out, err = self.run_cli("skill", "install")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), [
+            "vcharon: skill install",
+            "  wrote " + tilde(self.claude),
+            "  wrote " + tilde(self.codex),
+            "  wrote " + tilde(self.agy),
+            "OK",
+        ])
+        for path in (self.claude, self.codex, self.agy):
             self.assertEqual(self.read(path), skill.text())
         # again: nothing to do
         code, out, _err = self.run_cli("skill", "install")
-        self.assertEqual(out.splitlines()[1:3], ["  unchanged " + tilde(self.claude),
-                                                 "  unchanged " + tilde(self.codex)])
+        self.assertEqual(out.splitlines()[1:4], [
+            "  unchanged " + tilde(self.claude),
+            "  unchanged " + tilde(self.codex),
+            "  unchanged " + tilde(self.agy),
+        ])
 
-    def test_one_agent(self):
+    def test_bare_skips_a_regular_file_at_an_agent_root(self):
+        with open(os.path.join(self.user, ".gemini"), "w", encoding="utf-8") as f:
+            f.write("not a dir\n")
+        os.mkdir(os.path.join(self.user, ".claude"))
+        code, out, err = self.run_cli("skill", "install")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("  wrote " + platform.tilde(self.claude), out.splitlines())
+        self.assertIn("  skipped %s (no %s; --agy creates it)"
+                      % (platform.tilde(self.agy), platform.tilde(skill.root("agy"))),
+                      out.splitlines())
+
+    def test_explicit_flag_creates_missing_folder(self):
         # --role and --project ignored, as every verb that acts on no membership does
         code, out, _err = self.run_cli("skill", "install", "--codex", "--role", "b")
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines()[1], "  wrote " + platform.tilde(self.codex))
+        self.assertFalse(os.path.exists(os.path.join(self.user, ".claude")))
+        self.assertFalse(os.path.exists(os.path.join(self.user, ".gemini")))
+        code, out, _err = self.run_cli("skill", "install", "--agy", "--project", "web")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[1], "  wrote " + platform.tilde(self.agy))
+        self.assertEqual(self.read(self.agy), skill.text())
         self.assertFalse(os.path.exists(os.path.join(self.user, ".claude")))
 
     def test_it_overwrites_only_its_own(self):
@@ -337,6 +407,8 @@ class SkillInstallTest(FakeSshCase):
                          (0, "  updated " + platform.tilde(self.claude)))
         self.assertEqual(self.read(self.claude), skill.text())
         # someone's own skill of that name: refused, and nothing written anywhere
+        os.mkdir(os.path.join(self.user, ".agents"))
+        os.mkdir(os.path.join(self.user, ".gemini"))
         with open(self.claude, "w", encoding="utf-8", newline="") as f:
             f.write("---\nname: vcharon\n---\nmy own notes\n")
         code, out, err = self.run_cli("skill", "install")
@@ -349,10 +421,26 @@ class SkillInstallTest(FakeSshCase):
             "vcharon skill install again"))
         self.assertEqual(self.read(self.claude), "---\nname: vcharon\n---\nmy own notes\n")
         self.assertFalse(os.path.exists(self.codex))
+        self.assertFalse(os.path.exists(self.agy))
+        # explicit --agy refuses someone's own file there too
+        os.makedirs(os.path.dirname(self.agy))
+        with open(self.agy, "w", encoding="utf-8", newline="") as f:
+            f.write("---\nname: vcharon\n---\nmy agy notes\n")
+        self.assertEqual(self.run_cli("skill", "install", "--agy")[0], 1)
+        self.assertEqual(self.read(self.agy), "---\nname: vcharon\n---\nmy agy notes\n")
+        # late-agent refusal still writes nothing for earlier valid agents
+        os.remove(self.claude)
+        code, out, err = self.run_cli("skill", "install")
+        self.assertEqual((code, out), (1, "vcharon: skill install\n"))
+        self.assertIn("ERROR refused: %s" % platform.tilde(self.agy), err)
+        self.assertFalse(os.path.exists(self.claude))
+        self.assertFalse(os.path.exists(self.codex))
 
     def test_a_folder_or_a_link_is_refused(self):
         os.makedirs(self.claude)
         self.assertEqual(self.run_cli("skill", "install", "--claude")[0], 1)
+        os.makedirs(self.agy)
+        self.assertEqual(self.run_cli("skill", "install", "--agy")[0], 1)
         if CAN_SYMLINK:
             target = os.path.join(self.tmp, "elsewhere.md")
             with open(target, "w", encoding="utf-8") as f:

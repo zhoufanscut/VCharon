@@ -273,8 +273,8 @@ main() {
   echo ""
   echo "Next:"
   echo "  vcharon --version        check that it runs"
-  echo "  vcharon skill install    so Claude Code and Codex find vcharon: a skill that"
-  echo "                           points them at vcharon guide"
+  echo "  vcharon skill install    so Claude Code, Codex and Antigravity find vcharon:"
+  echo "                           a skill that points them at vcharon guide"
   echo "  vcharon guide            the agent guide"
 }
 

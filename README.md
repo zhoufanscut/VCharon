@@ -229,12 +229,16 @@ vcharon close lobby --yes                         # from a lobby member's sessio
 ## Tell your agents
 
 ```sh
-vcharon skill install          # writes the skill for Claude Code and Codex
+vcharon skill install          # writes the skill for installed agents (Claude Code, Codex, Antigravity)
 ```
 
-It writes a short skill to `~/.claude/skills/vcharon/SKILL.md` and `~/.agents/skills/vcharon/
-SKILL.md` (Codex's user skill folder; OpenCode reads `~/.claude/skills` and `~/.agents/skills`
-too, by its docs). On Linux, Codex read the skill from `~/.agents/skills`, and OpenCode found it
+With no flag, it writes a short skill for each agent whose home folder already exists:
+`~/.claude/skills/vcharon/SKILL.md` (when `~/.claude` exists), `~/.agents/skills/vcharon/
+SKILL.md` (when `~/.agents` exists; Codex's user skill folder; OpenCode reads `~/.claude/skills`
+and `~/.agents/skills` too, by its docs), and `~/.gemini/config/skills/vcharon/SKILL.md` (when
+`~/.gemini` exists; Antigravity's global skill folder, by its docs). Missing folders are skipped;
+pass `--claude`, `--codex` or `--agy` to create an agent's folder if it doesn't exist yet. On
+Linux, Codex read the skill from `~/.agents/skills`, and OpenCode found it
 (which folder it read wasn't recorded). The skill names the guide topics to read, by role, and
 a few rules never to skip; the rest it leaves to `vcharon guide`, which always matches the
 vcharon it runs. `vcharon --update` rewrites the skill it wrote; after any other update (pipx,
@@ -485,8 +489,8 @@ There is no uninstall command. Stop every watcher, leave (or close) your channel
 1. Remove the program: the binary (`~/.local/bin/vcharon` from `install.sh`; on Windows
    `%LOCALAPPDATA%\Programs\vcharon\`, and that folder's entry in your user `PATH`), or
    `pipx uninstall vcharon`, or `uv tool uninstall vcharon`.
-2. Remove the skills, if you installed them: `~/.claude/skills/vcharon/` and
-   `~/.agents/skills/vcharon/`.
+2. Remove the skills, if you installed them: `~/.claude/skills/vcharon/`,
+   `~/.agents/skills/vcharon/` and `~/.gemini/config/skills/vcharon/`.
 3. Remove the folders VCharon writes on your machine:
 
    | | Linux | macOS | Windows |

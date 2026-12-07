@@ -7,6 +7,16 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
+## Unreleased
+
+- `vcharon skill install` adds `--agy` for Antigravity's global skill path
+  (`~/.gemini/config/skills/vcharon/SKILL.md`), tracked by `doctor`, stale-skill notes and
+  `--update` alongside Claude Code and Codex. With no agent flag, `vcharon skill install` now
+  writes only where `~/.claude`, `~/.agents` or `~/.gemini` already exists and skips absent
+  folders; pass `--claude`, `--codex` or `--agy` to create an agent's folder. Stale-skill notes
+  with three stale copies join paths as `<p1>, <p2> and <p3>`. To adapt: pass `--claude`,
+  `--codex` or `--agy` when creating a skill folder that does not exist yet.
+
 ## 0.9.3 — 2026-11-11
 
 - Internal maintenance: separate the sync runner and shared command context from the CLI,

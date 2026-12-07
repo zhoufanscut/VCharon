@@ -347,9 +347,12 @@ def _parser():
                "vcharon skill install --claude")
     actions = one.add_subparsers(dest="action", metavar="<action>")
     actions.required = True
-    one = actions.add_parser("install", help="write it for Claude Code and Codex (no flag: "
-                             "both)", description="Write the skill where each agent looks for "
-                             "user skills; a file that vcharon didn't write is refused.",
+    one = actions.add_parser("install", help="write it for Claude Code, Codex and Antigravity "
+                             "(no flag: existing agent folders)",
+                             description="Write the skill where each agent looks for user skills; "
+                             "with no flag, writes only where ~/.claude, ~/.agents or ~/.gemini "
+                             "already exists (pass a flag to create it). A file that vcharon "
+                             "didn't write is refused.",
                              epilog="example: vcharon skill install --codex",
                              formatter_class=argparse.RawDescriptionHelpFormatter,
                              allow_abbrev=False)
@@ -1400,10 +1403,13 @@ def _guide(args):
 
 
 def _skill(args):
-    """vcharon skill install [--claude] [--codex]: no flag means every agent."""
-    agents = [a for a, _ in skill.AGENTS if getattr(args, a)] or [a for a, _ in skill.AGENTS]
+    """vcharon skill install [--claude] [--codex] [--agy]: with no flag, writes only where each
+    agent's home folder (~/.claude, ~/.agents, ~/.gemini) already exists; explicit flags create
+    the folder."""
+    chosen = [a for a, _ in skill.AGENTS if getattr(args, a)]
+    agents = chosen or [a for a, _ in skill.AGENTS]
     _say("vcharon: skill install")
-    skill.install(agents, _say)
+    skill.install(agents, _say, create=bool(chosen))
     _say("OK")
     return 0
 

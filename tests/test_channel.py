@@ -1493,7 +1493,8 @@ class StaleSkillTest(ChannelCase):
         util.skill_home(self)
 
     def note(self, *agents):
-        targets = " and ".join(platform.tilde(skill.path(a)) for a in agents)
+        paths = [platform.tilde(skill.path(a)) for a in agents]
+        targets = paths[0] if len(paths) == 1 else "%s and %s" % (", ".join(paths[:-1]), paths[-1])
         head = ("note: your vcharon skill at %s is from another version: " if len(agents) == 1
                 else "note: your vcharon skills at %s are from another version: ")
         return "  " + head % targets + platform.runnable(
@@ -1530,6 +1531,10 @@ class StaleSkillTest(ChannelCase):
         lines = self.join("y")
         self.assertEqual(lines[-3], self.note("claude", "codex"))
         self.assertEqual(len([l for l in lines if "skill" in l]), 1, lines)
+        util.write_skill("agy", util.OLD_SKILL)
+        lines = self.join("z")
+        self.assertEqual(lines[-3], self.note("claude", "codex", "agy"))
+        self.assertEqual(len([l for l in lines if "skill" in l]), 1, lines)
 
     def test_no_note(self):
         self.lead(where=("--local",))
@@ -1545,6 +1550,7 @@ class StaleSkillTest(ChannelCase):
         # this version's copies
         util.write_skill("claude")
         util.write_skill("codex")
+        util.write_skill("agy")
         quiet()
         # the user's own file of that name, without the marker
         util.write_skill("claude", "---\nname: vcharon\n---\nmy own notes\n")

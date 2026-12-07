@@ -1090,7 +1090,7 @@ HINT_VALUES = {
     ('mailbox/watch.py', 'parse_failure', 0): None,  # error message
     ('mailbox/watch.py', 'run_sync', 0): None,  # error message
     ('mailbox/watch.py', 'server_leader', 0): None,  # message about a missing member
-    ('skill/__init__.py', 'FIX', 0): ('--claude --codex',),
+    ('skill/__init__.py', 'FIX', 0): ('--claude --codex --agy',),
     ('skill/__init__.py', 'MARKER', 0): None,  # installed-file marker
     ('skill/__init__.py', 'STALE', 0): None,  # message prefix
     ('skill/__init__.py', '_ours', 0): (),

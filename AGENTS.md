@@ -125,7 +125,8 @@ reach the real ones: they may hold live channels.
   <repo>/.venv/bin/python -m vcharon create t --local
   ```
 
-  `vcharon skill install` writes under the home folder itself (`~/.claude`, `~/.agents`): point
+  `vcharon skill install` writes under the home folder itself (`~/.claude`, `~/.agents`,
+  `~/.gemini`): point
   HOME at scratch for it, and on Windows USERPROFILE too (Python's `expanduser` reads that one
   there; `%APPDATA%` and `%LOCALAPPDATA%` name the config and state folders when `VCHARON_HOME`
   isn't set).

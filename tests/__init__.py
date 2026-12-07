@@ -75,6 +75,6 @@ def _guarded(fn):
 
 
 for _module, _names in ((platform, ("config_path", "state_dir", "log_dir", "joined_dir")),
-                        (channels, ("root_path", "shared_root")), (skill, ("path",))):
+                        (channels, ("root_path", "shared_root")), (skill, ("path", "root"))):
     for _name in _names:
         setattr(_module, _name, _guarded(getattr(_module, _name)))

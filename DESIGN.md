@@ -2168,7 +2168,7 @@ Set up (once per machine)
   vcharon key    [ALIAS] [--key FILE] [--project P] [--role R]
   vcharon doctor [--server ALIAS] [--json] [--project P] [--role R]
   vcharon ping   ALIAS [--project P] [--role R]
-  vcharon skill install [--claude] [--codex] [--project P] [--role R]
+  vcharon skill install [--claude] [--codex] [--agy] [--project P] [--role R]
 
 Channels
   vcharon list   (--server ALIAS | --local) [--json] [--project P] [--role R]
@@ -2249,10 +2249,14 @@ Every verb also takes `-v` (log lines to stderr too).
   agent session need not read the same evidence. Reference pages point to the normal-path
   instructions rather than repeat them; each role's first read stays complete on its own.
   `skill install` writes a short skill that points at it, to
-  `~/.claude/skills/vcharon/SKILL.md` and `~/.agents/skills/vcharon/SKILL.md`, and overwrites
-  only a file holding its own marker line. The skill names the topics to read by role and the
-  few rules an agent must never skip, and says the guide wins where they differ. Why: an agent
-  reads its skill, but only some of the guide's topics.
+  `~/.claude/skills/vcharon/SKILL.md`, `~/.agents/skills/vcharon/SKILL.md` and
+  `~/.gemini/config/skills/vcharon/SKILL.md`, and overwrites only a file holding its own marker
+  line. With no agent flag, it writes only where `~/.claude`, `~/.agents` or `~/.gemini` already
+  exists and skips absent folders; passing `--claude`, `--codex` or `--agy` creates the folder
+  automatically. The skill names the topics to read by role and the few rules an agent must never
+  skip, and says the guide wins where they differ. Why: a bare install should not create dotfiles
+  for agents this machine doesn't use, while explicit flags set up a folder before the agent has
+  run, and an agent reads its skill first, then only some of the guide's topics.
 - **A skill copy of another version**: `doctor`'s `skill` row compares each copy holding the
   marker with this version's text: one that differs is a `warn`, its fix `vcharon skill install`
   with the flags of those agents only; no copy with the marker, no row. `--update` rewrites them
@@ -2537,7 +2541,7 @@ it is run: no version check at start-up.
   fix says to unset or renew the variable. Why: a stale token fails every later try the same
   way, and the release is public.
 - **The skill**, after a swap: the agents whose skill copy holds the marker (read before the
-  swap) get it rewritten by the new binary, run as `<binary> skill install --claude|--codex`.
+  swap) get it rewritten by the new binary, run as `<binary> skill install --claude|--codex|--agy`.
   Not by this process: it is the old version, with the old skill text. A failure there doesn't
   fail the update: a `note:` with the command to run, exit 0. Why: an agent reads the skill
   before the guide, and an old skill can name what the new version changed.
@@ -2703,7 +2707,7 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     <folders>, not the leader: ignored`, `note: ignoring the saved snapshot <path>: <why>`,
     `note: duplicate entry <id> in <path>: the one in <file> stands`, `note: your vcharon
     skill at <path> is from another version: <fix>` (`skills at <path> and <path> are` for
-    two; at start only)
+    two, `<path>, <path> and <path>` for three; at start only)
   - `new <path>`, `changed <path>`, `gone <path>`
   - without `--until-change` or `--once`, the other entries and file lines come just before the
     next line, merged over the rounds they were held, with that line's time: their shapes are as

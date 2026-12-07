@@ -98,10 +98,20 @@ head -n 3 guide.txt
 
 step vcharon skill install
 vcharon skill install
-for agent_dir in .claude .agents; do
-  [ -s "${HOME}/${agent_dir}/skills/vcharon/SKILL.md" ] \
-    || fail "skill install wrote no ${agent_dir}/skills/vcharon/SKILL.md"
+for agent_dir in .claude .agents .gemini; do
+  [ ! -e "${HOME}/${agent_dir}" ] \
+    || fail "bare skill install created ${agent_dir} when absent"
 done
+
+step vcharon skill install --claude --codex --agy
+vcharon skill install --claude --codex --agy
+for skill_dir in .claude/skills .agents/skills .gemini/config/skills; do
+  [ -s "${HOME}/${skill_dir}/vcharon/SKILL.md" ] \
+    || fail "skill install wrote no ${skill_dir}/vcharon/SKILL.md"
+done
+
+step vcharon skill install
+vcharon skill install
 
 if [ -n "${SMOKE_PING:-}" ]; then
   step vcharon ping "${SMOKE_PING}"

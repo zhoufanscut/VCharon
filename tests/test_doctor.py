@@ -1019,12 +1019,12 @@ class SkillTest(DoctorCase):
         self.assertEqual(self.rows(), [])
 
     def test_this_versions_copies(self):
-        self.assertEqual(self.run_cli("skill", "install")[0], 0)
-        self.assertEqual(self.rows(), [("ok", "%s, %s: this version's" % (
-            skill.path("claude"), skill.path("codex")), None)])
+        self.assertEqual(self.run_cli("skill", "install", "--claude", "--codex", "--agy")[0], 0)
+        self.assertEqual(self.rows(), [("ok", "%s, %s, %s: this version's" % (
+            skill.path("claude"), skill.path("codex"), skill.path("agy")), None)])
 
     def test_an_older_copy_warns(self):
-        self.assertEqual(self.run_cli("skill", "install")[0], 0)
+        self.assertEqual(self.run_cli("skill", "install", "--claude", "--codex", "--agy")[0], 0)
         # what an older vcharon wrote: the marker, another text
         older = self.write("codex", "---\nname: vcharon\n---\n%s\nold text\n" % skill.MARKER)
         fix = platform.runnable("vcharon skill install --codex")
@@ -1041,6 +1041,13 @@ class SkillTest(DoctorCase):
         self.assertEqual(subjects[subjects.index("skill") - 1:][:2], ["install", "skill"])
         # the fix, run: this version's again
         self.assertEqual(self.run_cli("skill", "install", "--codex")[0], 0)
+        self.assertEqual([r[0] for r in self.rows()], ["ok"])
+        # an older agy copy warns with --agy too
+        older_agy = self.write("agy", "---\nname: vcharon\n---\n%s\nold text\n" % skill.MARKER)
+        self.assertEqual(self.rows(), [
+            ("warn", "%s: written by another version of vcharon" % older_agy,
+             platform.runnable("vcharon skill install --agy"))])
+        self.assertEqual(self.run_cli("skill", "install", "--agy")[0], 0)
         self.assertEqual([r[0] for r in self.rows()], ["ok"])
 
 

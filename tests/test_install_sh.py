@@ -190,8 +190,8 @@ class InstallShTest(unittest.TestCase):
             "",
             "Next:",
             "  vcharon --version        check that it runs",
-            "  vcharon skill install    so Claude Code and Codex find vcharon: a skill that",
-            "                           points them at vcharon guide",
+            "  vcharon skill install    so Claude Code, Codex and Antigravity find vcharon:",
+            "                           a skill that points them at vcharon guide",
             "  vcharon guide            the agent guide"])
         self.assertEqual(self.server.asked, ["/latest", "/download/%s/%s" % (TAG, ASSET),
                                              "/download/%s/%s.sha256" % (TAG, ASSET)])
