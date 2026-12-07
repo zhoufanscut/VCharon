@@ -319,6 +319,23 @@ class OfferTest(LeadCase):
         self.assertEqual(self.refused("lead", "lobby", "--to", "@x", code=3),
                          "ERROR config: a lobby has no leader")
 
+    def test_offer_checks_live_server_has_left(self):
+        # win-web leaves on the server without the remote leader syncing down first:
+        # lead --to must check live server state and refuse
+        self.use_box("win")
+        self.ok("leave", "game")
+        self.use_box("laptop")
+        self.assertEqual(self.refused("lead", "game", "--to", "@win-web", "--project", "ui"),
+                         "ERROR channel: win-web left game")
+        # win-web rejoins on the server; even if leader's local copy still holds the old LEAVE,
+        # live server state allows the offer
+        self.as_leader("sync", "game")
+        self.use_box("win")
+        self.ok("join", "game", "--server", "fake-dest", "--rejoin")
+        self.use_box("laptop")
+        out = self.ok("lead", "game", "--to", "@win-web", "--project", "ui")
+        self.assertIn("OK  offered the lead of game to win-web", out)
+
 
 class TakeTest(LeadCase):
     def test_no_offer(self):
@@ -390,6 +407,40 @@ class TakeTest(LeadCase):
         write_tree(os.path.join(self.home, "lead", "game", "2"), {"mac-web": b""})
         self.ok("lead", "game")
         self.assertEqual((self.listed()["leader"], self.listed()["term"]), ("mac-web", 2))
+
+    def test_lead_preserves_channel_section_job_settings_overrides(self):
+        sec = os.path.join(self.homes["mac"], "channels.d", "game.mac-web.ini")
+        with open(sec, "a", encoding="utf-8") as f:
+            f.write("idle_timeout = 900\ncompress = yes\n")
+        self.offer()
+        self.ok("sync", "game")
+        self.ok("lead", "game")
+        with open(sec, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("mailbox.leader = mac-web\n", text)
+        self.assertIn("idle_timeout = 900\n", text)
+        self.assertIn("compress = yes\n", text)
+
+    def test_write_charter_copy_refuses_non_regular_channel_md(self):
+        own = os.path.join(self.tmp, "charter-own")
+        os.makedirs(os.path.join(own, "CHANNEL.md"))
+        with self.assertRaises(channels.VCharonError) as cm:
+            channel_cmd._write_charter_copy(own, "# CHANNEL\n")
+        self.assertEqual(cm.exception.code, "unsafe_path")
+        os.rmdir(os.path.join(own, "CHANNEL.md"))
+        if hasattr(os, "symlink"):
+            target = os.path.join(self.tmp, "elsewhere.md")
+            with open(target, "wb") as f:
+                f.write(b"old")
+            try:
+                os.symlink(target, os.path.join(own, "CHANNEL.md"))
+            except OSError:
+                return
+            with self.assertRaises(channels.VCharonError) as cm:
+                channel_cmd._write_charter_copy(own, "# CHANNEL\n")
+            self.assertEqual(cm.exception.code, "unsafe_path")
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), b"old")
 
 
 
@@ -645,6 +696,23 @@ class WatchTermsTest(ChannelCase):
             "to you: mac#3 — HANDOFF  (mac/RESULTS.md)",
             "to you: lead#4 — HANDOFF  (lead/RESULTS.md)"])
 
+    def test_former_leader_closed_and_pre_charter_handoff_emit_no_next(self):
+        # win took term 2 (after lead#5); a late CLOSED from lead#4 (within lead's old term)
+        # still counts as @all but must NOT print CLOSED_NEXT, and an old HANDOFF from win
+        # numbered before win's term 2 charter (#8) must NOT print HANDOFF_NEXT
+        def both():
+            write_tree(self.path, {
+                "win/CHANNEL.md": charter_text("win", 8, term=2, after="lead#5"),
+                "lead/RESULTS.md": b"# RESULTS\n" + entry("lead", 4, "CLOSED"),
+                "win/RESULTS.md": b"# RESULTS\n" + entry("win", 3, "HANDOFF", to="@me",
+                                                         header=[("lead", "me")]),
+            })
+
+        lines = self.run_watch("me", both)
+        self.assertIn("to all: lead#4 — CLOSED  (lead/RESULTS.md)", lines)
+        self.assertIn("to you: win#3 — HANDOFF  (win/RESULTS.md)", lines)
+        self.assertEqual([l for l in lines if l.startswith("  next:")], [])
+
 
 class AfterHandoffTest(LeadCase):
     """What the others make of a channel whose lead moved: read, join, post, leave, close."""
@@ -719,6 +787,14 @@ class AfterHandoffTest(LeadCase):
                                       "b"),
                          "ERROR channel: @all is the leader's (game has 2 leaders at term 2 "
                          "(mac-web/, win-web/ hold its charter))")
+        # tied top term: --steps and --file STEPS.md format tied leaders instead of (None)
+        for flag in (("--steps",), ("--file", "STEPS.md")):
+            with self.subTest(flag=flag):
+                self.assertEqual(
+                    self.refused("post", "game", *flag, "--to", "@mac-web", "--title", "t",
+                                 "--body", "b"),
+                    "ERROR channel: STEPS.md is the leader's (game has 2 leaders at term 2 "
+                    "(mac-web/, win-web/ hold its charter)): its plan")
 
     def test_leave(self):
         self.assertEqual(self.refused("leave", "game"),

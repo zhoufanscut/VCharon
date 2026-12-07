@@ -343,7 +343,7 @@ def _same_file(st, ident):
             and (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) == tuple(ident))
 
 
-def _touch_fd(fd, rel, mtime_ns, executable, ident):
+def _touch_fd(fd, rel, mtime_ns, executable, ident, shared=False):
     """Gives the file open at fd the plan's mtime and execute bits (DESIGN, "Full syncs"), if it's
     still the file the check hashed (_same_file)."""
     st = os.fstat(fd)
@@ -352,6 +352,8 @@ def _touch_fd(fd, rel, mtime_ns, executable, ident):
     # As for a replaced file (DESIGN, "What is copied"): True adds x wherever there is r, False
     # clears it, None keeps it
     mode = st.st_mode & 0o777
+    if shared:
+        mode |= SHARED_FILE_MODE
     if executable is True:
         mode |= (mode & 0o444) >> 2
     elif executable is False:
@@ -374,7 +376,7 @@ def _open_to_touch(path, rel, dir_fd=None):
     try:
         if WINDOWS:
             # as for moves and deletes: a virus scanner may hold the file for a moment
-            return retry_in_use(os.open, path, _READ_FLAGS)
+            return retry_in_use(os.open, path, _READ_FLAGS, codes=HELD_CODES)
         return os.open(path, _READ_FLAGS, dir_fd=dir_fd)
     except OSError as e:
         if e.errno in _TOUCH_GONE:
@@ -524,7 +526,7 @@ class FdDir(_Dir):
         rel = self.rel + (name,)
         fd = _open_to_touch(name, rel, dir_fd=self.fd)
         try:
-            _touch_fd(fd, rel, mtime_ns, executable, ident)
+            _touch_fd(fd, rel, mtime_ns, executable, ident, shared=self.shared)
         finally:
             os.close(fd)
 
@@ -675,7 +677,10 @@ class PathDir(_Dir):
 
     def rename(self, old, new):
         self.recheck()
-        os.rename(self.join(old), self.join(new))
+        if WINDOWS:
+            retry_in_use(os.rename, self.join(old), self.join(new), codes=HELD_CODES)
+        else:
+            os.rename(self.join(old), self.join(new))
 
     def touch(self, name, mtime_ns, executable, ident):
         """FdDir.touch by path. The lstat only checks that the name is a regular file, not a
@@ -697,7 +702,7 @@ class PathDir(_Dir):
                 if not _same_file(os.fstat(fd), ident):
                     raise _changed_at_target(rel)
             else:
-                _touch_fd(fd, rel, mtime_ns, executable, ident)
+                _touch_fd(fd, rel, mtime_ns, executable, ident, shared=self.shared)
         finally:
             os.close(fd)
         if WINDOWS:

@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -676,6 +677,47 @@ class SessionTest(FakeSshCase):
         s.call("plugin.doctor", {"plugin": "dir", "role": "sink",
                                  "options": {"path": "outbox"}})
         self.assertEqual(s.call("plugins_set"), {"source": False, "sink": False, "plan": False})
+        s.close()
+
+    def test_close_does_not_hang_with_full_queue(self):
+        s = self.session()
+        s.open()
+        # fill the frame queue to its byte limit and block a writer on it: _stop.set() and
+        # _queue.close() must run before _wait_exit so a blocked reader never stalls close()
+        s._queue.put((proto.J, {"t": "ok", "id": 1, "result": {}}), size=s._queue._limit)
+        entered = threading.Event()
+        unblocked = threading.Event()
+
+        def blocked_put():
+            entered.set()
+            s._queue.put((proto.J, {"t": "ok", "id": 2, "result": {}}), size=1)
+            unblocked.set()
+
+        t = threading.Thread(target=blocked_put, daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(1))
+        saw = {}
+        real_wait = s._wait_exit
+
+        def check_before_wait(seconds):
+            saw["stop"] = s._stop.is_set()
+            saw["unblocked"] = unblocked.wait(1)
+            return real_wait(seconds)
+
+        s._healthy = False
+        with mock.patch.object(s, "_wait_exit", side_effect=check_before_wait):
+            s.close()
+        self.assertEqual(saw, {"stop": True, "unblocked": True})
+
+    def test_write_error_drain_respects_timeout(self):
+        s = self.session()
+        s.open()
+        with mock.patch.object(s, "send_json", side_effect=BrokenPipeError("gone")), \
+                mock.patch.object(s, "_next", wraps=s._next) as nxt:
+            err = self.failure(s.call, "echo", timeout=0.05)
+        self.assertEqual(err.code, "timeout")
+        self.assertTrue(nxt.called)
+        self.assertIsNotNone(nxt.call_args[0][0])
         s.close()
 
     def test_plugin_doctor_malformed(self):

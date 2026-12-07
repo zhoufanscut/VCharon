@@ -121,7 +121,7 @@ class Report:
         # as this box runs vcharon: whole in --json; printed with a path its text names in
         # prose as ~ (proto.Hint), unless the line is whole
         fix = platform.runnable(hint) if level != "ok" and hint else None
-        note = note if level == "ok" and note else None
+        note = platform.runnable(note) if level == "ok" and note else None
         self.checks.append({"level": level, "subject": subject, "text": text, "fix": fix,
                             "note": note})
         # the fix or the note starts under the text
@@ -322,6 +322,9 @@ def _ssh(rep, settings):
     except OSError as e:
         rep.check("FAIL", "ssh", "couldn't start %s: %s" % (argv[0], e.strerror or e), hint)
         return
+    if ran.rc is None:
+        rep.check("FAIL", "ssh", "%s -V timed out" % settings.ssh_path, hint)
+        return
     if ran.rc != 0:
         rep.check("FAIL", "ssh", "%s -V didn't work (exit %s)" % (settings.ssh_path, ran.rc),
                   hint)
@@ -353,6 +356,8 @@ def _agent(rep, agent, dests):
         return
     if platform.os_name() == "windows":
         hint = keys.ADMIN_HINT
+    elif platform.os_name() == "darwin":
+        hint = keys.MAC_AGENT_HINT
     elif not os.environ.get("SSH_AUTH_SOCK"):
         hint = ("only a key without a passphrase works without an agent; start one: %s"
                 % keys.START_AGENT)
@@ -619,14 +624,20 @@ def _job(rep, job, session, hello, log):
             if session is None or not session.usable:
                 continue
             try:
-                checks = plugin.checks_from_json(session.call(
+                raw = session.call(
                     "plugin.doctor", {"plugin": side.plugin, "role": role,
-                                      "options": side.options}))
+                                      "options": side.options})
             except VCharonError as e:
                 # a server's error came with its home as server:~ already (the helper's)
                 checks = [("FAIL", e.message, e.hint)]
             else:
-                server_home = hello.get("home") if hello is not None else None
+                try:
+                    checks = plugin.checks_from_json(raw)
+                except VCharonError as e:
+                    session.mark_unhealthy()
+                    checks = [("FAIL", e.message, e.hint)]
+                else:
+                    server_home = hello.get("home") if hello is not None else None
         else:
             prefix = role + ": "
             ctx = plugin.Ctx("local", log=lambda msg, prefix=prefix: log.info(prefix + msg))

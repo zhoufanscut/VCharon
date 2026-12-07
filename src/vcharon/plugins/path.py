@@ -451,8 +451,9 @@ class Source(plugin.Source):
                         sub.close()
                         raise
                     continue
+                top = parts[0] if self._me is not None else None
                 digest = None
-                over = self._count(parts[0] if self._me is not None else None, st.st_size)
+                over = self._would_be_over(top, st.st_size)
                 # Once the plan is bound to fail on a name or a link, or to leave out the
                 # file's folder (or refuse the source) for its size, reading more bytes for it
                 # would only waste time.
@@ -462,6 +463,7 @@ class Source(plugin.Source):
                     except FileNotFoundError:
                         # gone since the listing: left out, as when it goes before its stat
                         continue
+                self._count(top, st.st_size)
                 files[len(entries)] = parts
                 entries.append(put_file(path, st.st_size, st.st_mtime, self._exec(st), digest))
         finally:
@@ -483,6 +485,15 @@ class Source(plugin.Source):
         if self._limits is not None:
             entries, files = self._over_limits(entries, files, abs_path, notes)
         return entries, files, notes
+
+    def _would_be_over(self, top, size):
+        """Read-only quota pre-check: True if adding a file of size bytes would put top (or
+        the whole source when top is None) over the limits."""
+        if self._limits is None:
+            return False
+        total = self._totals.get(top)
+        used_bytes, used_files = (total[0], total[1]) if total is not None else (0, 0)
+        return used_bytes + size > self._limits[0] or used_files + 1 > self._limits[1]
 
     def _count(self, top, size):
         """Adds a file of size bytes to its member folder's totals (top), or to the whole

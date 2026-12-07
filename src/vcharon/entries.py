@@ -241,10 +241,12 @@ def md_files(folder, onerror=None):
     told (vcharon read names it)."""
     found = []
     for dirpath, dirnames, filenames in os.walk(folder, onerror=onerror):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(pathrules.STAGE_PREFIX))
+        dirnames[:] = sorted(d for d in dirnames
+                             if not d.casefold().startswith(pathrules.STAGE_PREFIX))
         for f in sorted(filenames):
             path = os.path.join(dirpath, f)
-            if f.endswith(".md") and not f.startswith(pathrules.STAGE_PREFIX) and _is_file(path):
+            if (f.endswith(".md") and not f.casefold().startswith(pathrules.STAGE_PREFIX)
+                    and _is_file(path)):
                 found.append(path)
     return found
 
@@ -345,8 +347,7 @@ def lock(own, wait=LOCK_WAIT, sleep=time.sleep, clock=time.monotonic):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         lk = Lock.open(path)
     except OSError as e:
-        raise VCharonError("io", "can't open the post lock %s: %s" % (path, e.strerror or e),
-                           "check the state dir")
+        raise fsops.error(e, path) from e
     deadline = clock() + wait
     try:
         while not lk.try_acquire():

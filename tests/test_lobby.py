@@ -438,14 +438,17 @@ class CloseTest(LobbyCase):
 class ClaimTest(LobbyCase):
     def test_a_failed_channel_md_write_removes_both_folders(self):
         root = os.path.join(self.tmp, "r")
-        with mock.patch.object(channels.entries, "post", side_effect=OSError(28, "No space")), \
+        with mock.patch.object(channels.entries, "append", side_effect=OSError(28, "No space")), \
                 self.assertRaises(VCharonError):
             channels.claim(root, "lobby", "mac-web", True, lobby=True)
         self.assertEqual(os.listdir(root), [])
         got = channels.claim(root, "lobby", "mac-web", True, lobby=True)
-        with open(os.path.join(root, "lobby", "mac-web", "CHANNEL.md"), encoding="utf-8") as f:
+        own = os.path.join(root, "lobby", "mac-web")
+        with open(os.path.join(own, "CHANNEL.md"), encoding="utf-8") as f:
             self.assertEqual(got["charter"], f.read())
         self.assertEqual((got["format"], got["kind"]), (2, "lobby"))
+        # direct write creates no orphaned post lock in the server's state dir
+        self.assertFalse(os.path.exists(entries.lock_path(own)))
         # a work channel's create claim writes none, and its reply has no kind
         got = channels.claim(root, "game", "mac-web", True)
         self.assertEqual(os.listdir(os.path.join(root, "game", "mac-web")), [])
@@ -586,10 +589,18 @@ class PostTest(LobbyCase):
             with self.subTest(name=name):
                 code, _, err = self.post(T0, "--to", "@linux-web", "--file", name)
                 self.assertEqual((code, err.splitlines()[1]), (1, "  fix: " + fix))
-        # a usage error (exit 3), as create lobby and close lobby are
+        # a usage error (exit 3), as create lobby and close lobby are; --file STEPS.md too,
+        # for both the founder (linux) and another member (mac)
         code, _, err = self.post(T0, "--to", "@all", "--steps")
         self.assertEqual((code, err.splitlines()[:2]),
                          (3, ["ERROR config: a lobby has no plan", "  fix: post without --steps"]))
+        for box in ("linux", "mac"):
+            for flag_name in ("STEPS.md", "steps.md"):
+                with self.subTest(box=box, file=flag_name):
+                    code, out, err = self.post(T0, "--to", "@all", "--file", flag_name, box=box)
+                    self.assertEqual((code, out, err.splitlines()[:2]),
+                                     (3, "", ["ERROR config: a lobby has no plan",
+                                              "  fix: post without --file %s" % flag_name]))
 
     def test_midnight(self):
         # the command named the day file at 23:59:59.999 (the path given); the heading's
@@ -1342,6 +1353,36 @@ class JoinPrintTest(LobbyCase):
         i = lines.index("no entries for mac-web since your leave")
         self.assertTrue(lines[i + 1].startswith("  not shown: 1 to you before your leave; "),
                         lines[i + 1])
+
+    def test_local_lobby_over_limit_folder_uses_read_skip(self):
+        self.join("linux")
+        self.join("win")
+        now = time.time()
+        write_tree(self.root, {
+            "lobby/linux-web/notes.md": (
+                "# notes\n"
+                + entries.build(entries.stamp(now - 3600), "linux-web", 10, "over all", ["@all"])
+                + entries.build(entries.stamp(now - 1800), "linux-web", 11, "over me",
+                                ["@mac-web"])).encode("utf-8"),
+            "lobby/win-web/notes.md": (
+                "# notes\n"
+                + entries.build(entries.stamp(now - 3600), "win-web", 10, "ok all", ["@all"])
+                + entries.build(entries.stamp(now - 1800), "win-web", 11, "ok me",
+                                ["@mac-web"])).encode("utf-8"),
+        })
+        over_dir = os.path.join(self.root, "lobby", "linux-web")
+        for i in range(charter.LOBBY_LIMITS["max_files"]):
+            with open(os.path.join(over_dir, "f%03d.txt" % i), "wb"):
+                pass
+        out = self.ok("join", "lobby", "--local")
+        [hint] = [l for l in out.splitlines() if l.startswith("  not shown: ")]
+        self.assertIn("1 to all in the last 24 h", hint)
+        last = hint.split("--last ", 1)[1].split()[0]
+        self.assertEqual(last, "2")
+        read_out = self.ok("read", "lobby", "--full", "--to-me", "--last", last)
+        self.assertIn("ok all", read_out)
+        self.assertIn("ok me", read_out)
+        self.assertNotIn("over all", read_out)
 
 if __name__ == "__main__":
     unittest.main()

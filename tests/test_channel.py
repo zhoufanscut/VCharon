@@ -886,6 +886,98 @@ class CreateJoinTest(ChannelCase):
         self.assertEqual(fix, "check the owner and permissions of %s" % records)
         self.assertFalse(os.path.exists(os.path.join(self.root, "game")))
 
+    def test_name_collision_refuses_without_hijacking_existing_record(self):
+        # --project api-test and --project api --role test both produce mac-api-test: neither
+        # join nor create may overwrite the existing membership's record
+        for where in (("--local",), ("--server", "fake-dest")):
+            with self.subTest(where=where):
+                ch = "colloc" if where[0] == "--local" else "colrem"
+                self.lead(ch, where=where)
+                self.ok("join", ch, *where, "--project", "api-test")
+                before = self.record("%s.mac-api-test" % ch)
+                for argv in (("join", ch, *where, "--project", "api", "--role", "test"),
+                             ("join", ch, *where, "--rejoin", "--project", "api", "--role",
+                              "test"),
+                             ("create", ch, *where, "--project", "api", "--role", "test")):
+                    line, fix = self.refusal(*argv)
+                    self.assertIn("mac-api-test", line)
+                    self.assertIn("--project api-test, no --role", line)
+                    self.assertIn("--project", fix)
+                    self.assertEqual(self.record("%s.mac-api-test" % ch), before)
+
+    def test_rejoin_preserves_channel_section_job_settings_overrides(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest")
+        sec = os.path.join(self.homes["mac"], "channels.d", "game.mac-web.ini")
+        with open(sec, "a", encoding="utf-8") as f:
+            f.write("idle_timeout = 600\ncompress = yes\nremote_python = /usr/bin/python3\n")
+        self.ok("join", "game", "--server", "fake-dest", "--rejoin")
+        with open(sec, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("idle_timeout = 600\n", text)
+        self.assertIn("compress = yes\n", text)
+        self.assertIn("remote_python = /usr/bin/python3\n", text)
+        cfg = config.load()
+        for job in cfg.named("game.mac-web"):
+            self.assertEqual(job.settings.idle_timeout, 600)
+            self.assertTrue(job.settings.compress)
+            self.assertEqual(job.settings.remote_python, "/usr/bin/python3")
+
+    def test_invalid_create_or_join_flags_refuse_before_other_membership_note(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest", "--role", "b")
+        code, out, err = self.run_cli("join", "game", "--server", "fake-dest", "--takeover")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("--takeover goes with --rejoin", err)
+        self.ok("join", "lobby", "--local", "--role", "b")
+        code, out, err = self.run_cli("create", "lobby", "--local")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("the lobby is made by its first join", err)
+
+    def test_sync_dry_run_neither_writes_seen_copy_nor_stamps_server(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest")
+        seen_copy = charter_state.seen_path("game.mac-web")
+        server_stamp = os.path.join(channels.seen_root(self.root), "game", "mac-web")
+        for p in (seen_copy, server_stamp):
+            if os.path.exists(p):
+                os.remove(p)
+        with mock.patch.dict(os.environ, {watch.WATCH_ENV: "run 30"}):
+            code, _out, err = self.run_cli("sync", "game", "--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertFalse(os.path.exists(seen_copy))
+        self.assertFalse(os.path.exists(server_stamp))
+
+    def test_sync_allow_deletes_recovers_from_max_deletes_without_changing_config(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest")
+        # create 501 files in leader's folder, sync down, then remove them on the server
+        leader_dir = os.path.join(self.root, "game", "laptop-ui")
+        write_tree(leader_dir, {"f%03d.txt" % i: b"x" for i in range(501)})
+        self.ok("sync", "game")
+        for i in range(501):
+            os.remove(os.path.join(leader_dir, "f%03d.txt" % i))
+        sec = os.path.join(self.homes["mac"], "channels.d", "game.mac-web.ini")
+        with open(sec, "rb") as f:
+            before_ini = f.read()
+        code, _out, err = self.run_cli("sync", "game")
+        self.assertEqual(code, 1)
+        self.assertIn("too_many_deletes", err)
+        self.assertIn(platform.runnable("vcharon sync game --allow-deletes --project web"), err)
+        # one-shot --allow-deletes applies the deletes and leaves channels.d and fingerprint intact
+        self.ok("sync", "game", "--allow-deletes")
+        with open(sec, "rb") as f:
+            self.assertEqual(f.read(), before_ini)
+        # normal sync still works without state_mismatch and still enforces the 500 cap
+        self.ok("sync", "game")
+        write_tree(leader_dir, {"g%03d.txt" % i: b"x" for i in range(501)})
+        self.ok("sync", "game")
+        for i in range(501):
+            os.remove(os.path.join(leader_dir, "g%03d.txt" % i))
+        code, _out, err = self.run_cli("sync", "game")
+        self.assertEqual(code, 1)
+        self.assertIn("too_many_deletes", err)
+
 
 class VersionNoteJoinTest(ChannelCase):
     """read's version note shows once per join: a new session starts with a join, and its
@@ -2339,6 +2431,15 @@ class LeaveCloseTest(ChannelCase):
         lines = self.ok("close", "docs", "--project", "d").splitlines()
         self.assertTrue(lines[1].startswith("  closed docs: "), lines[1])
         self.assertEqual(lines[2], platform.runnable(channel_cmd.CLOSE_UNTOLD_NOTE % "docs"))
+
+    def test_close_with_missing_channel_md_reports_no_leader(self):
+        self.lead("docs", where=("--local",), box="linux", project="d")
+        os.remove(os.path.join(self.root, "docs", "linux-d", "CHANNEL.md"))
+        self.use_box("linux")
+        line, fix = self.refusal("close", "docs", "--project", "d")
+        self.assertEqual(line, "ERROR channel: docs has no leader (no member's folder holds "
+                         "CHANNEL.md)")
+        self.assertEqual(fix, "ask the user")
 
 
 class ListFixTest(ChannelCase):
@@ -3963,8 +4064,14 @@ class MemberFieldsTest(ChannelCase):
         entries.set_header(path, own, "laptop-ui", 1, "vcharon", "0.0.9")
         with open(path, "rb") as f:
             stale = f.read()
+        def run_hook(*a, on_start=None, **kw):
+            started.append(a)
+            if on_start is not None:
+                on_start()
+            return 0
+
         started = []
-        with mock.patch.object(watch, "watch_dir", lambda *a, **kw: started.append(a) or 0):
+        with mock.patch.object(watch, "watch_dir", run_hook):
             code, out, err = self.run_cli("watch", "game", "--project", "ui")
         self.assertEqual((code, out, err, len(started)), (0, "", "", 1))
         with open(path, "rb") as f:
@@ -3974,7 +4081,7 @@ class MemberFieldsTest(ChannelCase):
         # a MEMBER.md from before the line: added
         with open(path, "wb") as f:
             f.write(stale.replace(b"vcharon: 0.0.9\n", b""))
-        with mock.patch.object(watch, "watch_dir", lambda *a, **kw: 0):
+        with mock.patch.object(watch, "watch_dir", run_hook):
             self.assertEqual(self.run_cli("watch", "game", "--project", "ui")[:2], (0, ""))
         self.assertEqual(entries.header_of(entries.read_text(path), "laptop-ui")["vcharon"],
                          vcharon.VERSION)
@@ -3985,7 +4092,7 @@ class MemberFieldsTest(ChannelCase):
         entries.set_header(os.path.join(own, "MEMBER.md"), own, "mac-web", 1, "vcharon", "0.0.9")
         self.assertEqual(self.run_cli("sync", "game")[0], 0)
         self.assertEqual(self.member_header()["vcharon"], "0.0.9")
-        with mock.patch.object(watch, "watch_job", lambda *a, **kw: 0):
+        with mock.patch.object(watch, "watch_job", run_hook):
             self.assertEqual(self.run_cli("watch", "game")[:2], (0, ""))
         self.assertEqual(self.run_cli("sync", "game")[0], 0)
         self.assertEqual(self.member_header()["vcharon"], vcharon.VERSION)
@@ -3999,14 +4106,20 @@ class MemberFieldsTest(ChannelCase):
         # a post holds the own folder's lock (another process): one try, skipped at once
         hold(self, entries.lock_path(own))
         started = time.monotonic()
-        with mock.patch.object(watch, "watch_dir", lambda *a, **kw: 0):
+
+        def run_hook(*a, on_start=None, **kw):
+            if on_start is not None:
+                on_start()
+            return 0
+
+        with mock.patch.object(watch, "watch_dir", run_hook):
             self.assertEqual(self.run_cli("watch", "game", "--project", "ui"), (0, "", ""))
         self.assertLess(time.monotonic() - started, entries.LOCK_WAIT / 3)
         self.assertEqual(self.member_header_of(own, "laptop-ui")["vcharon"], "0.0.9")
         # any other failure: the same
         busy = VCharonError("io", "can't open the post lock")
         with mock.patch.object(entries, "set_header", side_effect=busy), \
-                mock.patch.object(watch, "watch_dir", lambda *a, **kw: 0):
+                mock.patch.object(watch, "watch_dir", run_hook):
             self.assertEqual(self.run_cli("watch", "game", "--project", "ui"), (0, "", ""))
         self.assertEqual(self.member_header_of(own, "laptop-ui")["vcharon"], "0.0.9")
 

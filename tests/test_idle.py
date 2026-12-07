@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, channels, fsops, platform, sync
+from vcharon import channel_cmd, channels, fsops, platform, ssh, sync
 from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
 
@@ -696,6 +696,31 @@ class RemoveIdleRemoteTest(ChannelCase):
                             "--yes").splitlines()
         self.assertEqual(lines[2], "    kept  linux-web  idle 20 d: active again")
         self.assertIn("linux-web", os.listdir(os.path.join(self.root, "game")))
+
+    def test_malformed_prune_result_marks_session_unhealthy(self):
+        leader = self.remote_members("linux", "win")
+        os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
+        channels.stamp_seen(self.root, "game", leader, "run 30", now=time.time() + SHIFT)
+        real = ssh.Session.call
+        seen = []
+        calls = []
+
+        def call(session, fn, *args, **kw):
+            calls.append(fn)
+            if fn == "channel.prune":
+                seen.append(session)
+                return ["not", "a", "dict"]
+            return real(session, fn, *args, **kw)
+
+        with mock.patch.object(ssh.Session, "call", new=call):
+            code, out, err = self.channel("list", "--remove-idle", "--server", "fake-dest",
+                                          "--yes")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("ERROR protocol: a malformed channel.prune result", err)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0].usable)
+        self.assertEqual(calls.count("channel.prune"), 1)
+        self.assertNotIn("bye", calls)
 
 
 if __name__ == "__main__":

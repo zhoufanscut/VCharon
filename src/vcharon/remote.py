@@ -59,14 +59,19 @@ class RemoteSource:
         if isinstance(result, dict):
             self.reply = {k: result.pop(k) for k in PLAN_EXTRA if k in result}
             same = result.pop("state_ref", None)
-        p = planmod.from_json(result)
-        if same is not None:
-            if same != ref or "state" in result:
-                raise VCharonError("protocol", "source.plan gave back the state %s, not the "
-                                   "one sent" % proto.quote(same))
-            p.state = state
-        elif ref is not None and isinstance(p.state, dict):
-            refs.add(proto.state_ref(p.state)[0])
+        try:
+            p = planmod.from_json(result)
+            if same is not None:
+                if same != ref or "state" in result:
+                    raise VCharonError("protocol", "source.plan gave back the state %s, not the "
+                                       "one sent" % proto.quote(same))
+                p.state = state
+            elif ref is not None and isinstance(p.state, dict):
+                refs.add(proto.state_ref(p.state)[0])
+        except VCharonError as e:
+            if e.code == "protocol":
+                self.session.mark_unhealthy()
+            raise
         return p
 
     def send(self, indexes, stage_file):
@@ -85,6 +90,7 @@ class RemoteSource:
                                                           "deleted": list(deleted)})
         if (not isinstance(result, dict) or set(result) != {"state"}
                 or not isinstance(result["state"], (dict, type(None)))):
+            self.session.mark_unhealthy()
             raise VCharonError("protocol", "a malformed source.state_after result: %s"
                                % proto.quote(result))
         return result["state"]
@@ -114,7 +120,12 @@ class RemoteSink:
         obj["state"] = None
         result = self.session.call("sink.check", {"plugin": self.name, "options": self.options,
                                                   "plan": obj})
-        return stage.checked_from_json(result)
+        try:
+            return stage.checked_from_json(result)
+        except VCharonError as e:
+            if e.code == "protocol":
+                self.session.mark_unhealthy()
+            raise
 
     def receive(self, indexes, opener):
         """Uploads the file puts at indexes, in that order; opener(index) opens each one when
@@ -124,6 +135,7 @@ class RemoteSink:
                                    upload=[(i, functools.partial(opener, i)) for i in indexes])
         if (not isinstance(result, dict) or set(result) != {"staged"}
                 or not proto.is_id(result["staged"]) or result["staged"] != len(indexes)):
+            self.session.mark_unhealthy()
             raise VCharonError("protocol", "a malformed sink.receive result: %s"
                                % proto.quote(result))
 
@@ -133,7 +145,12 @@ class RemoteSink:
         except VCharonError as e:
             self.done = self._done_of(e)
             raise
-        self.done = stage.done_from_json(result)
+        try:
+            self.done = stage.done_from_json(result)
+        except VCharonError as e:
+            if e.code == "protocol":
+                self.session.mark_unhealthy()
+            raise
         return self.done
 
     def _done_of(self, err):
@@ -170,4 +187,5 @@ def reset(session):
     and sink (a sink that didn't commit drops its stage dir), so the next job starts clean."""
     result = session.call("job.reset")
     if result != {}:
+        session.mark_unhealthy()
         raise VCharonError("protocol", "a malformed job.reset result: %s" % proto.quote(result))

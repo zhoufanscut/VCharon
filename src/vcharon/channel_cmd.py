@@ -565,10 +565,34 @@ def local_text(section):
     return os.path.join(platform.joined_dir(), section)
 
 
+def _section_overrides(path, section):
+    """Valid single-line JOB_SETTINGS overrides from an existing channels.d/ section file, in
+    key order. Unreadable, corrupt or invalid files and overrides are ignored."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        parser = config._parse(raw, os.path.basename(path), path, "")
+    except (OSError, VCharonError):
+        return []
+    if not parser.has_section(section):
+        return []
+    kept = []
+    for key, value in parser.items(section):
+        if key not in config.JOB_SETTINGS or "\n" in value or "\r" in value:
+            continue
+        try:
+            config._setting(config.Settings(), key, value, key, "")
+        except VCharonError:
+            continue
+        kept.append((key, value))
+    return kept
+
+
 def write_section(cfg, section, alias, name, leader, remote_text, limits, kind_=kinds.WORK):
     """The section file of a remote member: its two jobs (config), with the channel's folder
     limits for up's check and down's skip; a lobby's also says so (mailbox.kind), since its
-    down job has no max_deletes limit and the jobs are built from the section alone."""
+    down job has no max_deletes limit and the jobs are built from the section alone. Valid
+    per-section JOB_SETTINGS overrides from an existing file are preserved."""
     text = ("[%s]\nssh            = %s\nmailbox.me     = %s\nmailbox.leader = %s\n"
             "mailbox.local  = %s\nmailbox.remote = %s\nmailbox.max_mb = %d\n"
             "mailbox.max_files = %d\n"
@@ -577,12 +601,16 @@ def write_section(cfg, section, alias, name, leader, remote_text, limits, kind_=
     if kind_ is kinds.LOBBY:
         text += "mailbox.kind   = %s\n" % charter.LOBBY_KIND
     path = section_path(cfg, section)
+    for key, value in _section_overrides(path, section):
+        text += "%s = %s\n" % (key, value)
     try:
         folder = _made(os.path.dirname(path))
+        # leading dot: no reader takes it for a section; unique name avoids concurrent collisions
+        fd, temp = tempfile.mkstemp(dir=folder, prefix=".%s." % section, suffix=".ini.tmp")
+        os.close(fd)
     except OSError as e:
         raise fsops.error(e, os.path.dirname(path)) from e
-    # .<name>.ini.tmp: no reader takes it for a section
-    _write_atomic(path, text.encode("utf-8"), os.path.join(folder, ".%s.ini.tmp" % section))
+    _write_atomic(path, text.encode("utf-8"), temp)
 
 
 # --- locks ---
@@ -760,7 +788,12 @@ class _Remote:
             raise
 
     def list(self):
-        return _listing(self._call("channel.list", {}))
+        try:
+            return _listing(self._call("channel.list", {}))
+        except VCharonError as e:
+            if e.code == "protocol":
+                self.session.mark_unhealthy()
+            raise
 
     def claim(self, channel, name, create, lobby=False, claimer=None):
         args = {"channel": channel, "name": name, "create": create}
@@ -783,12 +816,23 @@ class _Remote:
         return self._call("channel.remove", args)
 
     def prune(self, channel, name, days, budget):
-        return self._call("channel.prune", {"channel": channel, "name": name, "days": days,
-                                            "budget": budget})
+        result = self._call("channel.prune", {"channel": channel, "name": name, "days": days,
+                                              "budget": budget})
+        if not isinstance(result, dict):
+            self.session.mark_unhealthy()
+            raise VCharonError("protocol", "a malformed channel.prune result")
+        return result
 
     def lead(self, channel, name, number, mode, when):
         return self._call("channel.lead", {"channel": channel, "name": name, "number": number,
                                            "mode": mode, "time": when})
+
+    def has_left(self, channel, name):
+        result = self._call("channel.has_left", {"channel": channel, "name": name})
+        if not isinstance(result, dict) or not isinstance(result.get("left"), bool):
+            self.session.mark_unhealthy()
+            raise VCharonError("protocol", "a malformed channel.has_left result")
+        return result["left"]
 
 
 class _Local:
@@ -834,6 +878,9 @@ class _Local:
 
     def lead(self, channel, name, number, mode, when):
         return self._call(channels.lead, channel, name, number, mode, when)
+
+    def has_left(self, channel, name):
+        return self._call(channels.has_left, channel, name)["left"]
 
 
 # channels' fix lines that point at list's output, as runnable commands: %s is the server's
@@ -935,18 +982,6 @@ def main(args, run):
             if args.project is None:
                 check_not_home()
             name = member_parts(cfg, project, args.role)[0]
-        # a role forgotten, or one too many: said, never refused (only its step 1); at every
-        # join, a rejoin too, since a session that joins again with other flags than the
-        # other agent's is told only here. The other membership may be another agent's
-        # session in this folder (the leader's, say), so the note names it, never calls it
-        # the reader's; and it says both memberships stand, so it doesn't read as a clash
-        # with this join
-        for other in records(args.channel):
-            if other["project"] == project and (other["role"] or None) != args.role:
-                say("note: this project also holds %s on this machine as %s (%s), another "
-                    "session's or yours with other flags; that membership stands, and this "
-                    "join is a separate one"
-                    % (args.channel, other["name"], record_flags(other)))
         # stored in the record, so a hint can print the flags that find the membership
         args.ident = {"project": project, "role": args.role}
         # the undo, for a new name only: join with no record here (a lobby's after a leave)
@@ -960,6 +995,29 @@ def main(args, run):
             raise VCharonError("config", "--takeover goes with --rejoin",
                                hint="add --rejoin, and only when your user confirms that this "
                                "machine made that folder")
+        if args.command == "create" and args.channel == kinds.LOBBY_NAME:
+            # one fixed name: "join the lobby in devbox" is then a whole instruction
+            raise VCharonError("config", "the lobby is made by its first join",
+                               hint="join it: vcharon join %s %s%s %s"
+                               % (kinds.LOBBY_NAME, "--local" if args.local
+                                  else "--server %s" % args.server,
+                                  " --shared" if args.shared else "",
+                                  flags(project, args.role)))
+        if record is None:
+            _check_record_collision(args.channel, name, read_record(args.channel, name),
+                                    args.ident)
+        # a role forgotten, or one too many: said, never refused (only its step 1); at every
+        # join, a rejoin too, since a session that joins again with other flags than the
+        # other agent's is told only here. The other membership may be another agent's
+        # session in this folder (the leader's, say), so the note names it, never calls it
+        # the reader's; and it says both memberships stand, so it doesn't read as a clash
+        # with this join
+        for other in records(args.channel):
+            if other["project"] == project and (other["role"] or None) != args.role:
+                say("note: this project also holds %s on this machine as %s (%s), another "
+                    "session's or yours with other flags; that membership stands, and this "
+                    "join is a separate one"
+                    % (args.channel, other["name"], record_flags(other)))
         detected = platform.detect_agent()
         # agent_given: --agent, or found in the environment; a rejoin updates agent: only then.
         # The claimer is set after _need_machine: a Mac or Windows box without its id gets
@@ -967,14 +1025,6 @@ def main(args, run):
         args.fields = {"agent": args.agent or detected or "other",
                        "agent_given": bool(args.agent or detected), "claimer": None}
         if args.command == "create":
-            if args.channel == kinds.LOBBY_NAME:
-                # one fixed name: "join the lobby in devbox" is then a whole instruction
-                raise VCharonError("config", "the lobby is made by its first join",
-                                   hint="join it: vcharon join %s %s%s %s"
-                                   % (kinds.LOBBY_NAME, "--local" if args.local
-                                      else "--server %s" % args.server,
-                                      " --shared" if args.shared else "",
-                                      flags(project, args.role)))
             return _create(args, cfg, name, log, say)
         return _join(args, cfg, name, log, say)
     record = membership(args.channel, args.project, args.role)
@@ -1426,6 +1476,8 @@ def _prune_idle(server, plan, items, days):
         try:
             got = server.prune(one["channel"], one["name"], days, budget)
         except VCharonError as e:
+            if e.code == "protocol":
+                raise
             one["action"], one["why"] = "failed", "%s: %s" % (e.code, e.message)
             failed = failed or e
             # it may be renamed already, so its copies go with the members' next downs
@@ -1485,6 +1537,26 @@ def _is_shared(record):
     return bool(record.get(RECORD_SHARED))
 
 
+def _inherit_shared(args, record):
+    """Whether create or join uses the shared root: explicit --shared, or a record of the same
+    --local / --server endpoint that joined in the shared root."""
+    if args.shared:
+        return True
+    if record is None or not _is_shared(record):
+        return False
+    return record["ssh"] == (None if args.local else args.server)
+
+
+def _check_record_collision(channel, name, record, ident):
+    """Refuses a create or join whose built member name collides with another membership's
+    record on this machine (e.g. --project api-test and --project api --role test)."""
+    if record is not None and not _is(record, ident["project"], ident.get("role") or None):
+        raise channels.refused(
+            "the name %s in %s belongs to another membership on this machine (%s)"
+            % (name, channel, record_flags(record)),
+            "choose a different --project or --role so the member name doesn't collide")
+
+
 def _stale(found, name, record):
     """Why record, of name, is a membership of an earlier channel of that name than the listed
     one (found), or None. A member that never ran leave after a close keeps its record and
@@ -1533,9 +1605,9 @@ def _create_held(args, cfg, name, log, say, take):
     section = "%s.%s" % (channel, name)
     info = {"format": charter.WORK_FORMAT, "limits": create_limits(args)}
     record = read_record(channel, name)
+    _check_record_collision(channel, name, record, args.ident)
     with contextlib.ExitStack() as stack:
-        server = _server(args, cfg, log, stack,
-                         args.shared or (record is not None and _is_shared(record)))
+        server = _server(args, cfg, log, stack, _inherit_shared(args, record))
         _need_machine(server)
         # before any claim: a client-id file that can't be read or made stops here
         args.fields["claimer"] = platform.claimer(args.channel)
@@ -1753,10 +1825,10 @@ def _join_held(args, cfg, name, log, say, take):
     channel = args.channel
     section = "%s.%s" % (channel, name)
     record = read_record(channel, name)
+    _check_record_collision(channel, name, record, args.ident)
     with contextlib.ExitStack() as stack:
-        # a membership keeps the root it joined: a rejoin needs no --shared
-        server = _server(args, cfg, log, stack,
-                         args.shared or (record is not None and _is_shared(record)))
+        # a membership keeps the root it joined: a rejoin on the same server needs no --shared
+        server = _server(args, cfg, log, stack, _inherit_shared(args, record))
         _need_machine(server)
         # before any claim: a client-id file that can't be read or made stops here
         args.fields["claimer"] = platform.claimer(args.channel)
@@ -1906,7 +1978,7 @@ def _join_held(args, cfg, name, log, say, take):
                         keep=rejoin and record is not None)
     tree = os.path.dirname(own)
     read_skip = None
-    if rejoin and kind_ is kinds.WORK and server.ssh is None:
+    if server.ssh is None and (kind_ is kinds.LOBBY or rejoin):
         from . import cli
         read_skip = cli._over_limit(info["limits"], name)
     _print_entries(tree, name, leader, channel, say, marks=marks, kind_=kind_, rejoin=rejoin,
@@ -2372,8 +2444,9 @@ def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WOR
                     to_me = "@" + name in e.to
                     before = recent and to_me and left_at is not None and when < left_at
                     if before or not (recent and to_me):
-                        # an @all from before the 24 h is neither shown nor counted
-                        if recent or to_me:
+                        # an @all from before the 24 h is neither shown nor counted; folders
+                        # over local read limits stay out of not-shown counts too
+                        if readable and (recent or to_me):
                             left_out["left" if before else "all" if recent else "old"] += 1
                             at = (os.path.relpath(md, tree).replace(os.sep, "/"), e.line)
                             left_out["where"].append(at)
@@ -2411,7 +2484,8 @@ def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WOR
     if left_out["where"]:
         flags = name_flags(channel, name)
         recent, everyone = left_out["recent"], left_out["where"]
-        last_recent, last_all = _not_shown(tree, name, leader, kind_, [recent, everyone])
+        last_recent, last_all = _not_shown(tree, name, leader, kind_, [recent, everyone],
+                                           skip=read_skip)
         if recent:
             counts = [text % n for text, n in ((NOT_SHOWN_LEFT, left_out["left"]),
                                                (NOT_SHOWN_ALL, left_out["all"])) if n]
@@ -2534,6 +2608,9 @@ def _leave_held(args, cfg, record, log, say, close, take, taken):
             leader = _leader_of(found)[0]
         if close:
             if found is not None and leader != name and kind_.can_close:
+                if not found["leaders"]:
+                    raise channels.refused("%s has no leader (no member's folder holds %s)"
+                                           % (channel, entries.CHANNEL_FILE), "ask the user")
                 if leader is None:
                     raise _no_leader(channel, found)
                 # text, not a command: a member leaves only after the leader's CLOSED
@@ -2840,8 +2917,7 @@ def _offer(args, cfg, record, log, say):
                                    "check the name: vcharon whoami %s %s"
                                    % (channel, name_flags(channel, name, record)))
         own = _own_checked(cfg, record, section)
-        tree = os.path.dirname(own)
-        if entries.has_left(os.path.join(tree, target), target):
+        if server.has_left(channel, target):
             raise channels.refused("%s left %s" % (target, channel),
                                    "offer the lead to a member that is in the channel")
         fields = found.get("fields", {}).get(target) or {}
@@ -2906,12 +2982,25 @@ def _write_charter_copy(own, text):
     path = os.path.join(own, entries.CHANNEL_FILE)
     data = text.encode("utf-8")
     try:
-        with open(path, "rb") as f:
-            if f.read() == data:
-                return
-    except FileNotFoundError:
-        pass
-    _check_member_file(own)
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        st = None
+    except OSError as e:
+        raise fsops.error(e, path) from e
+    if st is not None:
+        if fsops.kind(st) != fsops.FILE:
+            raise VCharonError("unsafe_path", "%s isn't a regular file (a symlink, or a folder): "
+                               "vcharon writes %s itself, and never through a link"
+                               % (path, entries.CHANNEL_FILE),
+                               "remove it by hand, then run lead again")
+        try:
+            with open(path, "rb") as f:
+                if f.read() == data:
+                    return
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise fsops.error(e, path) from e
     umask = os.umask(0)
     os.umask(umask)
     try:

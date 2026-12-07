@@ -466,6 +466,7 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
 | `channel.release` | `channel`, `name`, optional `shared` | `{"removed"}` | – |
 | `channel.remove` | `channel`, `name`, optional `lobby`, optional `shared` | `{"closed", "deleted"}` | – |
 | `channel.prune` | `channel`, `name`, `days`, `budget`, optional `shared` | `{"kept", "idle", "items", "removed", "deleted"}` | – |
+| `channel.has_left` | `channel`, `name`, optional `shared` | `{"left"}` | – |
 | `channel.lead` | `channel`, `name`, `number`, `mode` (`offer` or `gone`), `time`, optional `shared` | `{"term", "after", "from", "charter", "steps", "steps_cut"}` | – |
 | `bye` | – | `{}` | – |
 
@@ -524,8 +525,9 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
   `limits` are the channel's, read from its leader's `CHANNEL.md`. No reply carries a host name.
 - `channel.list`'s `leader` is the folder holding the top term's charter (null for none, or a
   tie: `tied` names the folders then), `term` that term (null with no charter); `fields` holds
-  each member's `vcharon` version too, for `lead --to`. `channel.lead`: [Leader
-  handoff](#leader-handoff).
+  each member's `vcharon` version too, for `lead --to`. `channel.has_left` checks on demand
+  whether a member's folder at the server holds a `LEAVE` after its last `JOIN`/`REJOIN`, used
+  only by `lead --to`. `channel.lead`: [Leader handoff](#leader-handoff).
 - `channel.list`'s `idle` is each member's idle seconds by the server's clock (null when
   unknown), `items` how many files and folders its folder holds; `channel.prune` removes one
   member's idle folder: [Removing idle members](#removing-idle-members). `channel.remove`'s
@@ -1436,7 +1438,9 @@ acts on no membership, as `list` does.
     plan, which the dir sink refuses over its `max_deletes` of 500 (a lobby's down has no
     limit: [The lobby](#the-lobby)). 450 leaves room for the plan's other deletes. Limit: a
     member whose down didn't run between two runs gets both runs' deletes in one plan and
-    refuses them (`too_many_deletes`).
+    refuses them (`too_many_deletes`); after verifying the deletes, the member can apply that
+    one sync with `vcharon sync C --allow-deletes` while keeping the 500 cap on normal and
+    watcher syncs.
 
   A name at a channel's top that isn't a member's folder, or is a link, is never listed. A work
   channel whose every member, its leader too, is idle gets one note and none of its members is
@@ -1494,7 +1498,8 @@ that is gone, on its user's word. A member writes only its own folder, so the ol
 - **The offer**: `vcharon lead C --to @X`, the listed leader only: a `HANDOFF` entry to `@X`
   with the header `lead: X`, into `RESULTS.md`, then a remote leader's up, as a post's (a failed
   up is a note or a WARN, never a failed offer: a re-run would post a second `HANDOFF`).
-  Refused for X with no folder in the listing, one that left, and one whose `MEMBER.md` says a
+  Refused for X with no folder in the listing, one that left (checked on live server state via
+  `channel.has_left`), and one whose `MEMBER.md` says a
   vcharon without `lead` (`charter.lacks_lead`), since it couldn't take the lead. No cancel:
   the latest `HANDOFF` counts, so a new `--to` points it elsewhere; one posted before the
   leader's own charter never counts.
@@ -2188,7 +2193,8 @@ Messages
   vcharon read   C [ID…] [--to-me] [--last N] [--full] [--project P] [--role R] [--json]
   vcharon watch  C [--until-change] [--every S] [--max-minutes M] [--fresh] [--no-stream]
                  [--max-errors N] [--once] [--presence] [--stop] [--project P] [--role R]
-  vcharon sync   C [--repeat S] [--full] [--dry-run] [--reset up|down] [--project P] [--role R]
+  vcharon sync   C [--repeat S] [--full] [--dry-run] [--allow-deletes] [--reset up|down]
+                 [--project P] [--role R]
 
 Other
   vcharon guide  [TOPIC ...] [--project P] [--role R]
@@ -2221,7 +2227,10 @@ Every verb also takes `-v` (log lines to stderr too).
   machine id hashed, `id <12 hex> (hashed)`: doctor's own line on the server and ping's line
   from a client show the same text, so the two can be compared.
 - `sync` is for remote members only (a local member's folder is in the channel itself). `--full`
-  compares by content; `--dry-run` prints the plan and changes nothing; `--reset up|down`
+  compares by content; `--dry-run` prints the plan and changes nothing (and neither stamps
+  `seen/` nor writes `.down.seen.json`); `--allow-deletes` overrides the 500 `max_deletes` cap
+  for that single run's `up` and `down` without editing `channels.d/*.ini` or changing the
+  state fingerprint (refused with `--repeat` and `--reset`); `--reset up|down`
   forgets one job's state (refused for up while the own folder lacks `MEMBER.md`: the next sync
   would make it again, empty).
 - `lead` hands the lead over (`--to @NAME`, the leader) or takes it: [Leader

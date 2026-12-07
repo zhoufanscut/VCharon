@@ -1107,7 +1107,8 @@ class RunTest(FakeSshCase):
                 self.assertEqual((cm.exception.code, cm.exception.message),
                                  ("protocol", "the sink says entry %d is already at the target, "
                                               "but the plan doesn't hash it" % lie))
-                self.assertEqual(self.calls, ["sink.check", "sink.abort"])
+                self.assertEqual(self.calls, ["sink.check"])
+                self.assertFalse(eng.session.usable)
                 self.assertEqual(self.snapshot(dst), before)
 
     def test_sides_must_be_one_local_one_remote(self):
@@ -1250,6 +1251,7 @@ class StateRefTest(FakeSshCase):
             self.round(s, state)
         self.assertEqual(cm.exception.code, "protocol")
         self.assertIn("source.plan gave back the state", cm.exception.message)
+        self.assertFalse(s.usable)
 
 
 if __name__ == "__main__":

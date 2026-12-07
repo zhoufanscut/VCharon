@@ -333,6 +333,8 @@ def _parser():
                      "send only what the other end doesn't hold; reads every file on both ends")
     one.add_argument("--dry-run", action="store_true", help="build and check the plan, print "
                      "it, change nothing and save nothing")
+    one.add_argument("--allow-deletes", action="store_true", help="allow more than 500 deletes "
+                     "in this one sync (not with --repeat or --reset)")
     one.add_argument("--reset", choices=("up", "down"), help="forget what this box has "
                      "synced: up (your folder, sent) or down (the others', pulled); the next "
                      "sync --full compares by content")
@@ -417,11 +419,28 @@ def _main(argv, run):
     return _guarded(command, run)
 
 
+def _extra_pos(words, token):
+    """Index of the word in words that token (from parse_known_args's extra) came from, or
+    None. A bundled short flag like -vx or -vxyz splits off its known prefix and leaves a
+    suffix token like -x or -xyz that isn't a verbatim word."""
+    if token in words:
+        return words.index(token)
+    if token.startswith("-") and not token.startswith("--") and len(token) > 1:
+        tail = token[1:]
+        for i, word in enumerate(words):
+            if word.startswith("-") and not word.startswith("--") and word[1:].endswith(tail):
+                return i
+    return None
+
+
 def _help_hint(args, words, extra):
     """The help command for words the parse left over: the verb's (skill install's) when
     they come after it, else the top help."""
     command = args.command
-    if command is None or words.index(command) > words.index(extra[0]):
+    if command is None or command not in words:
+        return TOP_HELP
+    pos = _extra_pos(words, extra[0])
+    if pos is not None and words.index(command) > pos:
         return TOP_HELP
     action = getattr(args, "action", None) if command == "skill" else None
     return "vcharon %s --help" % " ".join([command] + ([action] if action else []))
@@ -825,9 +844,11 @@ def _post(args, run):
     cfg = load_config()
     record, flags = _membership(args)
     kind_ = kinds.of(record)
-    if args.steps and not kind_.has_plan:
-        # a flag the lobby has no use for: a usage error, as close and create of it are
-        raise _usage("a lobby has no plan", "post without --steps")
+    steps = len(parts) == 1 and parts[0].casefold() == post_mod.STEPS_FILE.casefold()
+    if steps and not kind_.has_plan:
+        # a lobby has no plan: a usage error, as close and create of it are
+        raise _usage("a lobby has no plan",
+                     "post without %s" % ("--steps" if args.steps else "--file %s" % file))
     # a lobby's day file is named here from this clock reading, for post()'s checks; the
     # entry goes into the one of its heading's date, chosen under the post lock
     today = kind_.day_file(entries.stamp(time.time()))
@@ -839,16 +860,20 @@ def _post(args, run):
                      % args.channel, "leave out --no-sync")
     limits = channel_cmd.channel_limits(record)
     name = record["name"]
-    steps = len(parts) == 1 and parts[0].casefold() == post_mod.STEPS_FILE.casefold()
     tree, synced = _tree(cfg, record)
-    leader = _chain(record, tree).leader if steps else None
-    if steps and leader != name:
-        # --steps, or --file STEPS.md at the top of the own folder: the leader's by the
-        # charters' terms, so a former leader's plan stays as it was
-        raise channel_cmd.channels.refused(
-            "%s is the leader's (%s): its plan" % (post_mod.STEPS_FILE, leader),
-            "leave out %s: your entries go into %s"
-            % ("--steps" if args.steps else "--file %s" % file, post_mod.RESULTS_FILE))
+    if steps:
+        chain = _chain(record, tree)
+        if chain.leader != name:
+            # --steps, or --file STEPS.md at the top of the own folder: the leader's by the
+            # charters' terms, so a former leader's plan stays as it was
+            if chain.tied:
+                leader = charter.tied_text(args.channel, chain.tied, chain.term)
+            else:
+                leader = chain.leader or "MEMBER.md names none"
+            raise channel_cmd.channels.refused(
+                "%s is the leader's (%s): its plan" % (post_mod.STEPS_FILE, leader),
+                "leave out %s: your entries go into %s"
+                % ("--steps" if args.steps else "--file %s" % file, post_mod.RESULTS_FILE))
     own = os.path.join(tree, name)
     _check_tree(record, tree, synced, own)
     post_mod.check_own(own, tree if synced else None)
@@ -1277,44 +1302,47 @@ def _watch_member(args, run, say, out):
             hint = fix % "that file"
         raise _usage("the watcher's output goes to %s, a file in the channel: every member "
                      "gets that file" % shown, hint)
-    # once, at the start, as a status line: it never counts as a change, and it comes after
-    # the check above, so the home paths in it stay out of the channel. Before the watchdog's
-    # start: reading the skill's text may import modules. Not for a --once check, which runs
-    # between every two steps: join and every watcher start say it already
-    note = None if args.once else skill.stale_note()
-    if note is not None:
-        watch_mod.say("%s %s" % (watch_mod.stamp(time.time()), pathrules.printable(note)))
-    if tree is not None:
-        channel_cmd.refresh_version(os.path.join(tree, record["name"]), record["name"])
-        if kinds.of(record) is kinds.WORK:
-            # MEMBER.md's leader: follows a handoff the same way, by the charters' terms
-            channel_cmd.refresh_leader(os.path.join(tree, record["name"]), record["name"],
-                                       _chain(record, tree).leader)
-    dog = run.watch_code(say)
     channel_limits = channel_cmd.channel_limits(record)
+    if record["ssh"] is None:
+        if args.no_stream:
+            raise _usage("--no-stream is for a remote member; you are a local member of %s"
+                         % args.channel, "leave out --no-stream")
+    else:
+        # a --once check runs one sync, never the streaming child, at --no-stream's pace (the
+        # pace its last-watched stamp keeps)
+        stream = not args.no_stream and not args.once
+        if stream and args.every is not None and args.every > watch_mod.STREAM_EVERY_MAX:
+            raise _usage("--every: 1 to %d seconds when streaming" % watch_mod.STREAM_EVERY_MAX,
+                         "give a smaller --every, or add --no-stream")
+    # computed before the watchdog's start (reading the skill's text may import modules), but
+    # emitted by watch_dir/watch_job only after the --once snapshot check and lock acquisition
+    # pass. Not for a --once check: join and every watcher start say it already
+    note = None if args.once else skill.stale_note()
+
+    def on_start():
+        if tree is not None:
+            channel_cmd.refresh_version(os.path.join(tree, record["name"]), record["name"])
+            if kinds.of(record) is kinds.WORK:
+                # MEMBER.md's leader: follows a handoff the same way, by the charters' terms
+                channel_cmd.refresh_leader(os.path.join(tree, record["name"]), record["name"],
+                                           _chain(record, tree).leader)
+
+    dog = run.watch_code(say)
     limits = {"fresh": args.fresh, "until_change": args.until_change,
               "max_minutes": args.max_minutes or (25 if args.until_change else None),
               "max_errors": args.max_errors or 10, "updated": dog.changed,
-              "orphaned": lambda: run.orphaned("watch"), "once": args.once}
+              "orphaned": lambda: run.orphaned("watch"), "once": args.once,
+              "note": note, "on_start": on_start}
     if kinds.of(record) is not kinds.WORK:
         # the record's kind; a work channel's watch gets none, and reads its record
         limits["kind_"] = kinds.of(record)
     if args.presence:
         limits["presence"] = True
     if record["ssh"] is None:
-        if args.no_stream:
-            raise _usage("--no-stream is for a remote member; you are a local member of %s"
-                         % args.channel, "leave out --no-stream")
         return watch_mod.watch_dir(channel_cmd.local_root(record),
                                    record["name"], args.every or watch_mod.DIR_EVERY, out=out,
                                    folder_limits=(channel_limits["max_mb"] * charter.MB,
                                                   channel_limits["max_files"]), **limits)
-    # a --once check runs one sync, never the streaming child, at --no-stream's pace (the pace
-    # its last-watched stamp keeps)
-    stream = not args.no_stream and not args.once
-    if stream and args.every is not None and args.every > watch_mod.STREAM_EVERY_MAX:
-        raise _usage("--every: 1 to %d seconds when streaming" % watch_mod.STREAM_EVERY_MAX,
-                     "give a smaller --every, or add --no-stream")
     every = args.every or (watch_mod.STREAM_EVERY if stream else watch_mod.RUN_EVERY)
     return watch_mod.watch_job(_section(record), [args.channel] + flags, every, out=out,
                                stream=stream,
@@ -1326,10 +1354,12 @@ def _sync(args, run):
     job's saved state."""
     if args.reset is not None:
         for flag, on in (("--repeat", args.repeat is not None), ("--full", args.full),
-                         ("--dry-run", args.dry_run)):
+                         ("--dry-run", args.dry_run), ("--allow-deletes", args.allow_deletes)):
             if on:
                 raise _usage("--reset doesn't go with %s" % flag, "run the reset on its own, "
                              "then sync")
+    if args.repeat is not None and args.allow_deletes:
+        raise _usage("--repeat doesn't go with --allow-deletes", "leave one of them out")
     cfg = load_config()
     record, flags = _membership(args)
     channel_cmd.channel_limits(record)
@@ -1344,7 +1374,7 @@ def _sync(args, run):
     if args.reset is not None:
         return sync._reset("%s.%s" % (section, args.reset), args.verbose, run)
     return sync.run_jobs([section], full=args.full, dry_run=args.dry_run, repeat=args.repeat,
-                    verbose=args.verbose, run=run)
+                         allow_deletes=args.allow_deletes, verbose=args.verbose, run=run)
 
 
 def _own_folder_intact(cfg, record):

@@ -9,6 +9,52 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 
 ## Unreleased
 
+- `vcharon sync C --allow-deletes` lifts the 500 `max_deletes` safety cap for that single run's
+  `up` and `down` without editing `channels.d/*.ini` or invalidating saved state (refused with
+  `--repeat` and `--reset`). A channel sync hitting `too_many_deletes` now prints a `fix:` line
+  naming `vcharon sync C --allow-deletes` instead of advising a config edit. To adapt: nothing;
+  normal and watcher syncs keep the 500 limit.
+- Bug fixes:
+  - `create` and `join` now refuse when a built member name collides with another local
+    membership's record on the same machine (for example `--project api-test` vs
+    `--project api --role test`), leaving the existing record untouched.
+  - Rewriting a `channels.d/*.ini` section on rejoin or `lead` now preserves valid single-line
+    per-section overrides (`idle_timeout`, `run_timeout`, `compress`, `remote_python`) and uses
+    unique temp filenames.
+  - `vcharon post lobby --file STEPS.md` is now refused with exit 3 (`a lobby has no plan`),
+    matching `--steps`; work-channel `--steps` / `--file STEPS.md` refusals during a top-term
+    tie now name the tied leaders instead of `None`.
+  - `vcharon watch` validates flags and limits before arming the watchdog and defers stale-skill
+    notes and `MEMBER.md` refreshes until after the `--once` snapshot check and lock acquisition,
+    so refused exit-3 and locked exit-12 runs emit no stale-skill note and leave `MEMBER.md`
+    untouched.
+  - `vcharon sync C --dry-run` no longer writes `.down.seen.json` or stamps `seen/` on the
+    server.
+  - `vcharon --update` separates mid-download network errors (`network`) from local disk write
+    failures (`write_failed`), enforces `MAX_BINARY` on streamed archive bytes during extraction,
+    and separates extraction/write `OSError` (`write_failed`) from final binary swap failures
+    (`install_failed`).
+  - Bundled unknown short flags (such as `vcharon read C -vx`) now return a usage error (exit 3)
+    with verb help instead of crashing with an internal error.
+  - `create` and `join` inherit a record's `--shared` root only when targeting the same
+    `--local` or `--server` endpoint, restoring accurate cross-server refusals.
+  - `vcharon lead C --to @X` checks whether `X` has left on live server state via
+    `channel.has_left` rather than a potentially stale local copy; remote `lead` checks
+    `CHANNEL.md` (not `MEMBER.md`) before writing its local charter copy; `close` handles a
+    missing `CHANNEL.md` cleanly instead of reporting 0 tied leaders; lobby creation writes
+    `CHANNEL.md` without creating an orphaned post lock in the server's state dir.
+  - `vcharon watch` ignores a former leader's late `CLOSED` for leave prompts and ignores a
+    leader's `HANDOFF` posted before its own term charter.
+  - `vcharon doctor` formats `NO_JOBS_NOTE` through `platform.runnable()`, uses the macOS
+    ssh-agent hint on `darwin`, and reports `ssh -V timed out` when the probe times out.
+  - `vcharon sync` no longer creates an empty own folder when `up`'s saved state is corrupt;
+    `entries.lock` uses `fsops.error` for sandbox hints; stage-prefix checks fold case
+    consistently; target symlinks on empty directory puts fail as `unsafe_path`; shared-root
+    in-place `touch` preserves `0o666`; vanished files no longer pollute path-source quota
+    totals; local lobby joins apply over-limit read skips consistently; invalid `create`/`join`
+    flags fail before printing the other-membership note; and SSH session shutdown and malformed
+    reply handling avoid hangs and follow-up RPCs on desynchronized sessions.
+
 - `vcharon skill install` adds `--agy` for Antigravity's global skill path
   (`~/.gemini/config/skills/vcharon/SKILL.md`), tracked by `doctor`, stale-skill notes and
   `--update` alongside Claude Code and Codex. With no agent flag, `vcharon skill install` now

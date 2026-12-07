@@ -913,6 +913,22 @@ class PathCases:
             self.planned({}, max_bytes="5", max_files="10")
         self.assertEqual(cm.exception.code, "too_big")
 
+    def test_vanished_file_during_full_hash_does_not_pollute_quota(self):
+        # two 4-byte files with max_bytes=5: if a.txt vanishes during _hash in full=True, only
+        # b.txt (4 bytes) counts toward the quota, so the plan succeeds
+        write_tree(self.src, {"a.txt": b"aaaa", "b.txt": b"bbbb"})
+        real_hash = path_plugin.Source._hash
+
+        def vanish_a(source, d, name, path):
+            if name == "a.txt":
+                os.remove(self.at("a.txt"))
+                raise FileNotFoundError("vanished")
+            return real_hash(source, d, name, path)
+
+        with mock.patch.object(path_plugin.Source, "_hash", vanish_a):
+            _src, p = self.planned({}, full=True, max_bytes="5", max_files="10")
+        self.assertEqual(paths(p), ["b.txt"])
+
 @unittest.skipIf(WINDOWS, "directory fds are POSIX only")
 class FdPathSourceTest(PathCases, unittest.TestCase):
     impl = "fd"

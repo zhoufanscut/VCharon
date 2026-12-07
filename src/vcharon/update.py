@@ -407,20 +407,33 @@ def _get_text(url, timeout):
         _close(response)
 
 
+_DOWNLOAD_CHUNK = 64 * 1024
+
+
+def _write_error(dest, e):
+    return UpdateError("write_failed", "couldn't write %s: %s" % (dest, e),
+                       platform.prose_hint("nothing was changed; check the free space in "
+                                           "%s, then try again", os.path.dirname(dest)))
+
+
 def _download(url, dest, timeout):
     """url streamed to dest. A transfer that dies in the body is a network error, a failed
     write a write error: they point at different things to check."""
     response = _open(url, timeout)
     try:
-        with open(dest, "wb") as f:
-            shutil.copyfileobj(response, f)
-    except OSError as e:
-        raise UpdateError("write_failed", "couldn't write %s: %s" % (dest, e),
-                          platform.prose_hint("nothing was changed; check the free space in "
-                                              "%s, then try again", os.path.dirname(dest))) from e
-    except http.client.HTTPException as e:
-        raise UpdateError("network", "the download from %s ended early: %s"
-                          % (_host(url) or url, e), NETWORK_FIX) from e
+        try:
+            with open(dest, "wb") as f:
+                while True:
+                    try:
+                        chunk = response.read(_DOWNLOAD_CHUNK)
+                    except _READ_ERRORS as e:
+                        raise UpdateError("network", "the download from %s ended early: %s"
+                                          % (_host(url) or url, e), NETWORK_FIX) from e
+                    if not chunk:
+                        break
+                    f.write(chunk)
+        except OSError as e:
+            raise _write_error(dest, e) from e
     finally:
         _close(response)
 
@@ -507,28 +520,35 @@ def apply_update(release, inst, timeout=DOWNLOAD_TIMEOUT, on_step=None, windows=
                           % (folder, e.strerror or e), not_writable_fix()) from e
     try:
         archive = os.path.join(work, archive_asset)
-        step("downloading %s (%s) ..." % (archive_asset, release.tag))
-        _download(url, archive, timeout)
-        verified = _verify_checksum(release, archive_asset, archive, timeout, step)
-        step("extracting ...")
-        if archive_asset.endswith(".zip"):
-            staged = os.path.join(work, "vcharon.new.exe")
-            _extract_zip(archive, staged)
-        else:
-            staged = os.path.join(work, "vcharon.new")
-            _extract_tar(archive, staged)
-            _apply_mode(target, staged)
-        step("checking the new binary ...")
-        _smoke_test(staged, release.version)
-        if windows:
-            swap_windows(staged, target)
-        else:
-            os.replace(staged, target)
-        _sync_dir(folder)
-    except OSError as e:
-        raise UpdateError("install_failed", "couldn't install %s: %s" % (target, e),
-                          platform.prose_hint("nothing was changed; check that no other "
-                                              "program holds %s, then try again", target)) from e
+        current = archive
+        try:
+            step("downloading %s (%s) ..." % (archive_asset, release.tag))
+            _download(url, archive, timeout)
+            verified = _verify_checksum(release, archive_asset, archive, timeout, step)
+            step("extracting ...")
+            if archive_asset.endswith(".zip"):
+                staged = os.path.join(work, "vcharon.new.exe")
+                _extract_zip(archive, staged)
+            else:
+                staged = os.path.join(work, "vcharon.new")
+                _extract_tar(archive, staged)
+                current = staged
+                _apply_mode(target, staged)
+            step("checking the new binary ...")
+            _smoke_test(staged, release.version)
+        except OSError as e:
+            raise _write_error(current, e) from e
+        try:
+            if windows:
+                swap_windows(staged, target)
+            else:
+                os.replace(staged, target)
+            _sync_dir(folder)
+        except OSError as e:
+            raise UpdateError("install_failed", "couldn't install %s: %s" % (target, e),
+                              platform.prose_hint("nothing was changed; check that no other "
+                                                  "program holds %s, then try again",
+                                                  target)) from e
     finally:
         # never while no binary is at target (a swap stopped half way): the work folder may
         # hold the only copy left
@@ -681,15 +701,34 @@ def _verify_checksum(release, asset, archive, timeout, step):
     return True
 
 
-def _copy_out(source, dest):
-    """source's bytes into dest, fsynced before the caller renames dest over the binary: a
-    rename can reach the disk before the data does, and a crash would leave an empty binary.
-    Best effort: some mounts refuse fsync."""
-    with open(dest, "wb") as f:
-        shutil.copyfileobj(source, f)
-        f.flush()
-        with contextlib.suppress(OSError):
-            os.fsync(f.fileno())
+def _copy_out(source, dest, archive_name, member_name):
+    """source's bytes into dest (at most MAX_BINARY, guarding against forged archive headers),
+    fsynced before the caller renames dest over the binary: a rename can reach the disk before
+    the data does, and a crash would leave an empty binary. Best effort: some mounts refuse
+    fsync."""
+    total = 0
+    try:
+        with open(dest, "wb") as f:
+            while True:
+                try:
+                    chunk = source.read(_DOWNLOAD_CHUNK)
+                except (tarfile.TarError, zipfile.BadZipFile, zipfile.LargeZipFile,
+                        EOFError, zlib.error, NotImplementedError, RuntimeError,
+                        OSError) as e:
+                    raise UpdateError("bad_asset", "%s isn't a readable archive: %s"
+                                      % (archive_name, e), BROKEN_FIX) from e
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_BINARY:
+                    raise UpdateError("bad_asset", "%s's %s is more than %d bytes"
+                                      % (archive_name, member_name, MAX_BINARY), BROKEN_FIX)
+                f.write(chunk)
+            f.flush()
+            with contextlib.suppress(OSError):
+                os.fsync(f.fileno())
+    except OSError as e:
+        raise _write_error(dest, e) from e
 
 
 def _extract_tar(archive, dest):
@@ -712,7 +751,7 @@ def _extract_tar(archive, dest):
             if source is None:
                 raise UpdateError("bad_asset", "couldn't read vcharon out of %s" % name, BROKEN_FIX)
             with source:
-                _copy_out(source, dest)
+                _copy_out(source, dest, name, "vcharon")
     except (tarfile.TarError, EOFError, zlib.error) as e:
         raise UpdateError("bad_asset", "%s isn't a readable archive: %s" % (name, e),
                           BROKEN_FIX) from e
@@ -739,7 +778,7 @@ def _extract_zip(archive, dest):
                 raise UpdateError("bad_asset", "%s's vcharon.exe is %d bytes, more than %d"
                                   % (name, info.file_size, MAX_BINARY), BROKEN_FIX)
             with zf.open(info) as source:
-                _copy_out(source, dest)
+                _copy_out(source, dest, name, "vcharon.exe")
     except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, zlib.error,
             # a compression this Python can't read; an encrypted entry
             NotImplementedError, RuntimeError) as e:

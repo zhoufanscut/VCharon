@@ -348,10 +348,41 @@ def _files_below(path, tick, stages):
     return newest, total
 
 
+def _walk_member(top, tick):
+    """(idle_newest, count, file_newest, file_bytes) of the member folder top in one lstat
+    walk that never follows a link; (None, 0, None, 0) when top isn't a real folder."""
+    try:
+        st = os.lstat(top)
+    except OSError:
+        return None, 0, None, 0
+    if fsops.kind(st) != fsops.DIR:
+        return None, 0, None, 0
+    idle_newest, count = _changed(st), 1
+    file_newest, file_bytes = None, 0
+    for dirpath, dirnames, filenames in os.walk(top):
+        tick()
+        for n in dirnames + filenames:
+            try:
+                one = os.lstat(os.path.join(dirpath, n))
+            except OSError:
+                continue
+            count += 1
+            idle_newest = max(idle_newest, _changed(one))
+            if stat.S_ISREG(one.st_mode):
+                file_bytes += one.st_size
+                if file_newest is None or one.st_mtime > file_newest:
+                    file_newest = one.st_mtime
+    return idle_newest, count, file_newest, file_bytes
+
+
 def _channel_info(path, name, tick, made, now):
-    members, leaders, strays = [], [], []
-    fields, idle, items = {}, {}, {}
-    for entry in sorted(os.scandir(path), key=lambda e: e.name):
+    root = os.path.dirname(path)
+    members, leaders, strays, charters = [], [], [], []
+    fields, idle, items, charter_texts = {}, {}, {}, {}
+    newest, total = None, 0
+    with os.scandir(path) as scanned:
+        entries_sorted = sorted(scanned, key=lambda e: e.name)
+    for entry in entries_sorted:
         if entry.is_dir(follow_symlinks=False) and pathrules.writer_problem(entry.name) is None:
             members.append(entry.name)
             found = read_member(entry.path, entry.name)
@@ -364,19 +395,43 @@ def _channel_info(path, name, tick, made, now):
                 st = None
             if st is not None and stat.S_ISREG(st.st_mode):
                 leaders.append(entry.name)
-            idle[entry.name], items[entry.name] = member_idle(
-                os.path.dirname(path), name, entry.name, now, tick)
+                text = charter.read_text(entry.path)
+                charter_texts[entry.name] = text
+                charters += charter.charters_of(text, entry.name)
+            m_idle, m_count, m_newest, m_bytes = _walk_member(entry.path, tick)
+            if m_idle is None:
+                idle[entry.name], items[entry.name] = None, 0
+            else:
+                seen = _stamp_time(root, name, entry.name)
+                if seen is not None:
+                    m_idle = max(m_idle, seen)
+                idle[entry.name], items[entry.name] = max(0, int(now - m_idle)), m_count
+            total += m_bytes
+            if m_newest is not None and (newest is None or m_newest > newest):
+                newest = m_newest
         else:
             strays.append(entry.name)
-    newest, total = _files_below(path, tick, True)
-    chain = charter.chain(path)
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                total += st.st_size
+                if newest is None or st.st_mtime > newest:
+                    newest = st.st_mtime
+            elif stat.S_ISDIR(st.st_mode):
+                s_newest, s_total = _files_below(entry.path, tick, True)
+                total += s_total
+                if s_newest is not None and (newest is None or s_newest > newest):
+                    newest = s_newest
+    chain = charter.Chain(charters)
     info = {"name": name, "members": members, "fields": fields, "leaders": leaders,
             "strays": strays, "newest": newest, "bytes": total, "created": None, "made": made,
             "idle": idle, "items": items,
             "leader": chain.leader, "term": chain.term if chain.charters else None,
             "tied": chain.tied}
     if chain.leader is not None:
-        text = charter.read_text(os.path.join(path, chain.leader))
+        text = charter_texts[chain.leader]
         info.update(charter.parse(text, chain.leader))
         info["created"] = charter.created(text, chain.leader)
     else:
@@ -426,23 +481,10 @@ def member_idle(root, channel, name, now, tick=_no_tick):
     it only asks whether a leader wrote in the last 30 min, where a folder's rename moves its
     mtime. A removal deletes a folder, so this takes the newest trace of any kind, and no
     stamp that isn't a watcher's."""
-    top = os.path.join(root, channel, name)
-    try:
-        st = os.lstat(top)
-    except OSError:
+    newest, count, _file_newest, _file_bytes = _walk_member(os.path.join(root, channel, name),
+                                                            tick)
+    if newest is None:
         return None, 0
-    if fsops.kind(st) != fsops.DIR:
-        return None, 0
-    newest, count = _changed(st), 1
-    for dirpath, dirnames, filenames in os.walk(top):
-        tick()
-        for n in dirnames + filenames:
-            try:
-                one = os.lstat(os.path.join(dirpath, n))
-            except OSError:
-                continue
-            count += 1
-            newest = max(newest, _changed(one))
     seen = _stamp_time(root, channel, name)
     if seen is not None:
         newest = max(newest, seen)
@@ -552,15 +594,17 @@ def claim(root, channel, name, create, tick=_no_tick, lobby=False, claimer=None)
 
 
 def _write_charter(root, channel, name):
-    """A lobby's CHANNEL.md in the just-made <root>/<channel>/<name>/, as create writes a
-    work channel's (entries.post); its text. On a failure, the file, the member's folder and
-    the channel's folder go again, as a failed member mkdir removes the channel's."""
+    """A lobby's CHANNEL.md in the just-made <root>/<channel>/<name>/, written directly (no
+    post lock, which would leave an orphaned lock file in the server's state dir); its text. On
+    a failure, the file, the member's folder and the channel's folder go again, as a failed
+    member mkdir removes the channel's."""
     own = os.path.join(root, channel, name)
     path = os.path.join(own, CHANNEL_FILE)
+    now = time.time()
     title, to, header = charter.charter_entry(channel, name, VERSION, charter.LOBBY_LIMITS,
-                                              time.time(), charter.LOBBY_KIND)
+                                              now, charter.LOBBY_KIND)
     try:
-        entries.post(path, own, name, title, to, header=header, number=2)
+        entries.append(path, entries.build(entries.stamp(now), name, 2, title, to, header=header))
         with open(path, "rb") as f:
             return f.read().decode("utf-8")
     except BaseException as e:
@@ -1394,6 +1438,21 @@ def _lead_reply(path, name, top):
     steps, cut = _steps_of(path, before, info.get("limits") or {})
     return {"term": top.term, "after": "%s#%d" % top.after, "from": before,
             "charter": data.decode("utf-8"), "steps": steps, "steps_cut": cut}
+
+
+def has_left(root, channel, name, tick=_no_tick):
+    """Whether <root>/<channel>/<name> holds a LEAVE of name numbered after its last JOIN or
+    REJOIN (entries.has_left), on live server state. Returns {"left": bool}. Used on demand by
+    lead --to so a remote leader doesn't rely on a stale local copy."""
+    _check_names(channel, name)
+    path = os.path.join(root, channel)
+    if not _is_real_dir(path):
+        raise no_channel(channel)
+    member = os.path.join(path, name)
+    if not _is_real_dir(member):
+        return {"left": False}
+    tick()
+    return {"left": entries.has_left(member, name)}
 
 
 def lead(root, channel, name, number, mode, when, tick=_no_tick, now=None):

@@ -1096,6 +1096,7 @@ HINT_VALUES = {
     ('skill/__init__.py', '_ours', 0): (),
     ('ssh.py', 'classify_exit.err', 0): ('dev',),
     ('state.py', 'reset_hint', 0): ('game', 'up', FLAGS, 'game', FLAGS),
+    ('sync.py', 'MAILBOX_DELETES_HINT', 0): ('game', FLAGS),
     ('sync.py', 'MAILBOX_DOWN_HINT', 0): ('removes or renames it',),
 }
 

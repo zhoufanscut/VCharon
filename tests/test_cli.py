@@ -320,6 +320,20 @@ class CliTest(FakeSshCase):
         self.assertLessEqual(len(out.splitlines()), 50)
         # each verb's own --help: test_commands' FixRoundTripTest parses its example
 
+    def test_bundled_unknown_short_flag_is_usage_error(self):
+        for argv, want_fix in (
+            (("read", "myapp", "-vx"), "vcharon read --help"),
+            (("read", "myapp", "-vxyz"), "vcharon read --help"),
+            (("-vx", "read", "myapp"), cli.TOP_HELP),
+        ):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, out), (3, ""), err)
+                lines = err.splitlines()
+                self.assertTrue(lines[0].startswith("ERROR config: unrecognized arguments:"),
+                                lines)
+                self.assertEqual(lines[1], "  fix: " + platform.runnable(want_fix))
+
 
 def verb_parsers(parser, path=()):
     """(verb path, its parser) of every command the parser takes: a verb with sub-verbs (skill)
@@ -2610,13 +2624,29 @@ class MailboxTest(FakeSshCase):
                 code, out, err = self.run_cli(*SYNC + tuple(argv))
                 self.assertEqual((code, out), (3, ""))
                 self.assertTrue(err.startswith("ERROR config: argument --reset: "), err)
-        for flag in (["--full"], ["--dry-run"], ["--repeat", "2"]):
+        for flag in (["--full"], ["--dry-run"], ["--repeat", "2"], ["--allow-deletes"]):
             with self.subTest(flag=flag):
                 code, out, err = self.run_cli(*SYNC + ("--reset", "up") + tuple(flag))
                 self.assertEqual((code, out), (3, ""))
                 self.assertEqual(err.splitlines()[:2], [
                     "ERROR config: --reset doesn't go with %s" % flag[0],
                     "  fix: run the reset on its own, then sync"])
+        code, out, err = self.run_cli(*SYNC + ("--repeat", "2", "--allow-deletes"))
+        self.assertEqual((code, out), (3, ""))
+        self.assertEqual(err.splitlines()[:2], [
+            "ERROR config: --repeat doesn't go with --allow-deletes",
+            "  fix: leave one of them out"])
+
+    def test_corrupt_up_state_does_not_create_empty_own_folder(self):
+        shutil.rmtree(self.local)
+        st_path = state.path("mb.windows.up")
+        os.makedirs(os.path.dirname(st_path), exist_ok=True)
+        with open(st_path, "wb") as f:
+            f.write(b"{not json")
+        code, _out, err = self.run_cli(*SYNC)
+        self.assertEqual(code, 3)
+        self.assertIn("state_mismatch", err)
+        self.assertFalse(os.path.exists(self.own))
 
     def test_doctor_before_the_first_run_through_doctor(self):
         shutil.rmtree(self.local)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import time
 import unittest
@@ -462,6 +463,33 @@ class SharedMoreTest(SharedCase):
         # no --shared: the record's root, where the channel is
         self.assertEqual(self.refused("create", "game", "--server", "fake-dest"),
                          "ERROR channel: the channel game already exists")
+
+    def test_shared_record_does_not_inherit_across_servers(self):
+        # record is for --server fake-dest --shared; trying --local must not inherit
+        # shared=True (which would look in the empty shared root or fail off Linux)
+        self.lead("game", where=("--server", "fake-dest", "--shared"))
+        self.ok("join", "game", "--server", "fake-dest", "--shared")
+        self.lead("game", where=("--local",), box="win")
+        shutil.rmtree(os.path.join(self.shared, "game"))
+        self.use_box("mac")
+        self.assertEqual(self.refused("join", "game", "--local"),
+                         "ERROR channel: you are in game on another server")
+        with mock.patch.object(fsops, "LINUX", False):
+            self.assertEqual(self.refused("join", "game", "--local"),
+                             "ERROR channel: you are in game on another server")
+            self.assertEqual(self.refused("create", "game", "--local"),
+                             "ERROR channel: you are in game on another server")
+
+    def test_full_sync_touch_preserves_shared_file_mode(self):
+        # a file already at the target in the shared root whose mode was tightened to 0600 gets
+        # SHARED_FILE_MODE (0666) restored on full-sync touch
+        self.lead("game", where=("--server", "fake-dest", "--shared"))
+        self.ok("join", "game", "--server", "fake-dest", "--shared")
+        self.ok("post", "game", "--to", "@laptop-ui", "--title", "hi", "--body", "b")
+        target = os.path.join(self.shared, "game", "mac-web", "RESULTS.md")
+        os.chmod(target, 0o600)
+        self.ok("sync", "game", "--full")
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), fsops.SHARED_FILE_MODE)
 
 
 class NotLinuxTest(SharedCase):

@@ -865,6 +865,11 @@ class Session:
         and both sides are still in step. Proxies check it before a call they may skip."""
         return self.hello is not None and not self._closed and self._healthy
 
+    def mark_unhealthy(self):
+        """Marks the session out of step after a client-side protocol error on a malformed
+        reply, so callers skip follow-up RPCs (sink.abort, source.state_after, bye)."""
+        self._healthy = False
+
     def call(self, fn, args=None, upload=None, receive=None, timeout=None):
         """One call. upload: [(index, opener)] to stream after it. receive: (indexes, stage) for
         a stream that follows the ok. Returns the result."""
@@ -892,8 +897,10 @@ class Session:
             # The helper may have exited with an err first: read to the end for it.
             self.log.debug("writing call %s stopped: %s" % (fn, e))
             self._healthy = False
+            deadline = None if timeout is None else time.monotonic() + timeout
             while True:
-                kind, msg = self._next()
+                left = None if deadline is None else max(0.0, deadline - time.monotonic())
+                kind, msg = self._next(left)
                 if kind == proto.J and msg["t"] == "err":
                     err = VCharonError.from_json(msg.get("error"))
                     err.reply = msg
@@ -948,13 +955,13 @@ class Session:
             except Exception as e:  # noqa: BLE001
                 self.log.debug("bye failed: %s" % e)
         self._closed = True
+        self._stop.set()
+        self._queue.close()
         try:
             proc.stdin.close()
         except OSError:
             pass
         self._wait_exit(5)
-        self._stop.set()
-        self._queue.close()
         threads = [t for t in (self._stdout_thread, self._stderr_thread, self._watchdog) if t]
         for thread in threads:
             thread.join(2)

@@ -358,7 +358,7 @@ class StagerCases:
     def test_links_at_check(self):
         os.symlink(self.outside, self.path("l"))
         for entries in ([put_file("l/x", 1, MTIME)], [delete("l/z.txt")],
-                        [delete("l"), put_file("l/x", 1, MTIME)]):
+                        [delete("l"), put_file("l/x", 1, MTIME)], [put_dir("l")]):
             with self.subTest(entries=entries):
                 e = self.refused_at_check(entries, "unsafe_path")
                 self.assertEqual(e.message,
@@ -544,12 +544,14 @@ class StagerCases:
     # 13
     def test_stale_stage_dirs(self):
         write_tree(self.root, {PREFIX + "unlocked/lock": b"", PREFIX + "unlocked/3": b"3",
+                               PREFIX.upper() + "upper/1": b"1",
                                PREFIX + "nolock/sub/7": b"7", PREFIX + "f": b"a file",
                                PREFIX + "live/lock": b""})
         if POSIX:
             os.symlink(self.outside, self.path(PREFIX + "x"))
-        for name in ("unlocked", "nolock", "f", "live") + (("x",) if POSIX else ()):
-            self.backdate(PREFIX + name)
+        for name in (PREFIX + "unlocked", PREFIX.upper() + "upper", PREFIX + "nolock",
+                     PREFIX + "f", PREFIX + "live") + ((PREFIX + "x",) if POSIX else ()):
+            self.backdate(name)
         child = hold_in_child(self.path(PREFIX + "live/lock"))
         try:
             _checked, done = self.run_plan(*fputs({"n": b"n"}))
@@ -1185,6 +1187,27 @@ class WindowsStagerTest(unittest.TestCase):
             self.run_plan([delete("held.txt")])
         self.assertEqual(cm.exception.code, "in_use")
         self.assertEqual(sleep.call_count, 3)
+
+
+class WindowsRetryCodesTest(unittest.TestCase):
+    def test_rename_and_open_to_touch_pass_held_codes(self):
+        tmp = tempfile.mkdtemp(prefix="vcharon-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        seen = []
+
+        def fake_retry(fn, *args, codes=(32,)):
+            seen.append((fn, codes))
+            return 0
+
+        d = fsops.PathDir.open_root(tmp)
+        try:
+            with mock.patch.object(fsops, "WINDOWS", True), \
+                    mock.patch.object(fsops, "retry_in_use", side_effect=fake_retry):
+                d.rename("a", "b")
+                fsops._open_to_touch(os.path.join(tmp, "a"), ("a",))
+        finally:
+            d.close()
+        self.assertEqual(seen, [(os.rename, fsops.HELD_CODES), (os.open, fsops.HELD_CODES)])
 
 
 if __name__ == "__main__":

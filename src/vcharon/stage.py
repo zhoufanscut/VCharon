@@ -301,11 +301,13 @@ class Stager:
                 # missing, or gone once the deletes are done: so is everything below
                 if st is None or removed.get(key, False):
                     break
-                is_dir = fsops.kind(st) == DIR
+                kind = fsops.kind(st)
                 if k < len(p) or e.kind == "dir":
-                    if not is_dir:
+                    if kind == LINK:
+                        raise _link("/".join(p[:k]))
+                    if kind != DIR:
                         raise _needs_dir("/".join(p[:k]))
-                elif is_dir:
+                elif kind == DIR:
                     raise _puts_file(e.path)
 
         count = 0
@@ -635,7 +637,7 @@ class Stager:
             self._note("couldn't look for old stage dirs: %s" % _why(e))
             return
         for name in names:
-            if name == self._stage_name or not name.startswith(pathrules.STAGE_PREFIX):
+            if name == self._stage_name or not name.casefold().startswith(pathrules.STAGE_PREFIX):
                 continue
             try:
                 st = root.lstat(name)

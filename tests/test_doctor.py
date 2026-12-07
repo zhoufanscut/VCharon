@@ -411,8 +411,8 @@ class DoctorTest(DoctorCase):
         at = lines.index("  warn  ssh-agent  none: %s" % keys.no_agent_why())
         self.assertEqual(lines[at + 1], "                   fix: " + NO_AGENT_FIX)
         self.assertEqual(lines[5], "  ok    config     %s: 0 jobs" % self.config)
-        self.assertEqual(lines[6], "                   note: no channels joined over ssh; to check "
-                                   "a server: vcharon doctor --server ALIAS")
+        self.assertEqual(lines[6], "                   note: " + platform.runnable(
+            "no channels joined over ssh; to check a server: vcharon doctor --server ALIAS"))
         self.assertRegex(lines[-1], r"\AOK  nothing failed, 1 warning  \(\d+\.\d s\)\Z")
 
     # the client
@@ -437,10 +437,17 @@ class DoctorTest(DoctorCase):
         # on Windows the socket isn't what answers: the agent is a service (keys.no_agent_why)
         self.assertEqual(self.of(lines, "ssh-agent"),
                          [("warn", "none: %s" % keys.no_agent_why())])
-        if platform.os_name() != "windows":
+        if platform.os_name() == "linux":
             self.assertIn("fix: a forwarded agent ends with its ssh login; log in again",
                           lines[lines.index("  warn  ssh-agent  none: nothing answers at %s" % sock)
                                 + 1])
+        self.os_name("darwin")
+        lines = self.doctor(code=0)
+        self.assertEqual(self.of(lines, "ssh-agent"),
+                         [("warn", "none: nothing answers at %s" % sock)])
+        self.assertIn("fix: " + platform.runnable(keys.MAC_AGENT_HINT),
+                      lines[lines.index("  warn  ssh-agent  none: nothing answers at %s" % sock)
+                            + 1])
         self.os_name("windows")
         lines = self.doctor(code=0)
         self.assertEqual(self.of(lines, "ssh-agent"),
@@ -677,6 +684,27 @@ class DoctorTest(DoctorCase):
             lines = self.doctor(code=1)
         self.assertIn(("FAIL", "the connection closed; see ~/client.log"), self.of(lines, "pull"))
 
+    def test_malformed_plugin_doctor_marks_session_unhealthy(self):
+        real = ssh.Session.call
+        seen = []
+        calls = []
+
+        def call(session, fn, *args, **kw):
+            calls.append(fn)
+            if fn == "plugin.doctor":
+                seen.append(session)
+                return "not-a-dict"
+            return real(session, fn, *args, **kw)
+
+        self.patch(ssh.Session, "call", new=call)
+        lines = self.doctor(code=1)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0].usable)
+        self.assertEqual(calls.count("plugin.doctor"), 1)
+        self.assertNotIn("bye", calls)
+        self.assertIn(('FAIL', 'a malformed plugin.doctor result: "not-a-dict"'),
+                      self.of(lines, "push"))
+
     def test_remote_sink_root(self):
         text = CONFIG.format(src=self.src, dst=self.dst).replace("to.path   = inbox",
                                                                   "to.path   = new/inbox")
@@ -719,6 +747,20 @@ class DoctorTest(DoctorCase):
         self.assertEqual(self.of(lines, "ssh"), [("FAIL", why)])
         at = lines.index("  FAIL  ssh        " + why)
         self.assertEqual(lines[at + 1], "                   fix: " + ssh.START_HINT)
+
+    def test_ssh_version_times_out(self):
+        with mock.patch.object(fsops, "run", return_value=fsops.Ran(None, b"", b"")):
+            lines = self.doctor(code=1)
+        why = "%s -V timed out" % platform.default_ssh_path()
+        self.assertEqual(self.of(lines, "ssh"), [("FAIL", why)])
+
+    def test_no_jobs_note_uses_runnable(self):
+        self.write_config("")
+        with mock.patch.object(platform, "self_command",
+                               return_value="/opt/py -m vcharon"):
+            lines = self.doctor(code=0)
+        self.assertTrue(any("/opt/py -m vcharon doctor --server ALIAS" in line for line in lines),
+                        lines)
 
     def test_bad_option(self):
         text = CONFIG.format(src=self.src, dst=self.dst).replace("to.path   = inbox",

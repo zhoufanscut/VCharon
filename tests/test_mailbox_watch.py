@@ -3500,6 +3500,8 @@ class CommandTest(WatchCase):
             self.assertFalse(kw.pop("orphaned")())
             # the run's printer, which notes an EXIT line (test_no_second_exit_line)
             self.assertTrue(callable(kw.pop("out")))
+            self.assertIsNone(kw.pop("note"))
+            self.assertTrue(callable(kw.pop("on_start")))
             calls.append((args, kw))
             raise KeyboardInterrupt
 
@@ -4294,12 +4296,24 @@ class StaleSkillTest(WatchCase):
         self.assertEqual([l for l in lines if "skill" in l], [self.note])
         self.assertEqual(lines[-1], "EXIT change (exit 0)")
 
-    def test_a_remote_member(self):
+    def watch_remote(self, *argv):
+        real = watch.watch_job
+        clock = Clock()
         started = []
-        with mock.patch.object(watch, "watch_job", lambda *a, **kw: started.append(a) or 0):
-            code, out, err = self.cli("--until-change", project="p")
-        self.assertEqual((code, err, len(started)), (0, "", 1))
-        self.assertEqual(self.said(out.splitlines()), [self.note])
+
+        def zero_rounds(*a, **kw):
+            started.append(a)
+            return real(*a, run=lambda *_: (0, None, None), sleep=lambda _: None, clock=clock,
+                        timer=clock, rounds=0, **kw)
+
+        with mock.patch.object(watch, "watch_job", zero_rounds):
+            code, out, err = self.cli(*argv, project="p")
+        return code, self.said(out.splitlines()), err, len(started)
+
+    def test_a_remote_member(self):
+        code, lines, err, count = self.watch_remote("--until-change")
+        self.assertEqual((code, err, count), (0, "", 1))
+        self.assertEqual(lines[0], self.note)
 
     def test_not_in_a_check(self):
         # a --once check runs between every two steps: join and every watcher start say it
@@ -4307,6 +4321,34 @@ class StaleSkillTest(WatchCase):
         with mock.patch.object(watch, "watch_job", lambda *a, **kw: started.append(a) or 16):
             code, out, err = self.cli("--once", project="p")
         self.assertEqual((code, out, err, len(started)), (16, "", "", 1))
+
+    def test_refused_and_locked_starts_emit_no_note_and_leave_member_md_untouched(self):
+        # stale version in MEMBER.md must stay untouched on refused exit-3 and locked exit-12 runs
+        local_member = os.path.join(self.tree, "debian", "MEMBER.md")
+        entries.set_header(local_member, os.path.join(self.tree, "debian"), "debian", 1,
+                           "vcharon", "0.0.9")
+        with open(local_member, "rb") as f:
+            before = f.read()
+        # exit 3: --no-stream on local, --every > 300 streaming, --once without snapshot
+        for argv, project in ((("--no-stream",), "q"), (("--every", "301"), "p"),
+                              (("--once",), "q")):
+            with self.subTest(argv=argv, project=project):
+                code, out, err = self.cli(*argv, project=project)
+                self.assertEqual((code, out), (3, ""), err)
+                self.assertNotIn("skill", err)
+        with open(local_member, "rb") as f:
+            self.assertEqual(f.read(), before)
+        # exit 12: watcher lock already held
+        lock = watch.snapshot_path(self.tree, "debian") + ".lock"
+        child = util.hold(self, lock)
+        try:
+            code, out, err = self.cli("--until-change", project="q")
+        finally:
+            util.release(child)
+        self.assertEqual((code, err), (watch.EXIT_LOCKED, ""))
+        self.assertNotIn("skill", out)
+        with open(local_member, "rb") as f:
+            self.assertEqual(f.read(), before)
 
     def test_no_note(self):
         # this version's copies, and the user's own file
@@ -4331,30 +4373,27 @@ class StaleSkillTest(WatchCase):
         os.environ.update(HOME=home, USERPROFILE=home)
         target = util.write_skill("claude", util.OLD_SKILL)
         self.assertIn("\x1b", target)
-        started = []
-        with mock.patch.object(watch, "watch_job", lambda *a, **kw: started.append(a) or 0):
-            code, out, err = self.cli("--until-change", project="p")
+        code, lines, err, _ = self.watch_remote("--until-change")
         self.assertEqual((code, err), (0, ""))
-        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x1b", "\n".join(lines))
         # under the home, the control character is in the part shown as ~
-        self.assertEqual(self.said(out.splitlines()), [
+        self.assertEqual(lines[0],
             "note: your vcharon skill at %s is from another version: %s"
             % (os.path.join("~", ".claude", "skills", "vcharon", "SKILL.md"),
-               platform.runnable("vcharon skill install --claude"))])
+               platform.runnable("vcharon skill install --claude")))
         # a path shown whole, here with the home seen as another folder, is escaped
         real = skill.path
         with mock.patch.object(skill, "path",
                                lambda agent: target if agent == "claude" else real(agent)), \
                 mock.patch.object(platform, "home",
-                                  return_value=os.path.join(self.tmp, "elsewhere")), \
-                mock.patch.object(watch, "watch_job", lambda *a, **kw: 0):
-            code, out, err = self.cli("--until-change", project="p")
+                                  return_value=os.path.join(self.tmp, "elsewhere")):
+            code, lines, err, _ = self.watch_remote("--until-change")
         self.assertEqual((code, err), (0, ""))
-        self.assertNotIn("\x1b", out)
-        self.assertEqual(self.said(out.splitlines()), [
+        self.assertNotIn("\x1b", "\n".join(lines))
+        self.assertEqual(lines[0],
             "note: your vcharon skill at %s is from another version: %s"
             % (target.replace("\x1b", "\\x1b"),
-               platform.runnable("vcharon skill install --claude"))])
+               platform.runnable("vcharon skill install --claude")))
 
     def test_never_into_the_channel(self):
         # stdout in the channel: refused before the note, which names this machine's home

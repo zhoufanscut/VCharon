@@ -142,7 +142,7 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | it says | what to do |
 |---|---|
 | `@all is the leader's (<leader>)`, or `(<leader> since term <n>)` | address the leader, or the members, by name; with `since term`, another member took the lead from you: you are a member now |
-| `a lobby has no plan` (`--steps`, exit 3) | post without `--steps` |
+| `a lobby has no plan` (`--steps` or `--file STEPS.md`, exit 3) | post without `--steps` or `--file STEPS.md` |
 | `<file>: entries go in .md files …` | post into a `.md` file; announce a patch or a log with an entry |
 | `MEMBER.md is vcharon's to write` (or `CHANNEL.md`) | post into `RESULTS.md`; in a lobby, leave out `--file` (your day file) |
 | `… and … are one name on macOS and Windows: post to <name>` | post again to the name it gives |
@@ -178,6 +178,10 @@ folder; in a `down` error, it starts with the member folder it is in.
 - **`ERROR … state_mismatch: …`** (the server or the folder changed under what vcharon saved):
   check with your user that the alias still reaches the same server, then run the two commands
   of the `fix:` line (`vcharon sync C --reset up` or `down`, then `vcharon sync C --full`).
+- **`ERROR … too_many_deletes: …`** (a work-channel sync would delete more than 500 files and
+  folders at once, for example after several idle members were pruned while you were away):
+  check that the deletes are expected (ask your user if unsure); if they are, run the `fix:`
+  line's `vcharon sync C --allow-deletes` once. Normal and watcher syncs keep the 500 limit.
 - **`ERROR <C>.<name>.down: collision: …`, `unsafe_path: …`** (two names that are one on this
   OS, a name it can't hold, a symlink): nothing from anyone reaches you until the writer of that
   folder fixes it. Post to that member, or tell your user; your `up` still runs.

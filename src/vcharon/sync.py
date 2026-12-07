@@ -45,12 +45,12 @@ from .proto import VCharonError
 LIST_MAX = 50
 
 
-def run_jobs(names, full=False, dry_run=False, repeat=None, verbose=False, run=None,
-             held=None):
+def run_jobs(names, full=False, dry_run=False, repeat=None, allow_deletes=False,
+             verbose=False, run=None, held=None):
     """The jobs named, as vcharon sync runs a section's two (_run_job); its exit code. Errors
     are raised, for the caller's _guarded. held: a _Held that takes the console lines."""
     args = argparse.Namespace(job=list(names), full=full, dry_run=dry_run, repeat=repeat,
-                              verbose=verbose, held=held)
+                              allow_deletes=allow_deletes, verbose=verbose, held=held)
     return _run_job(args, run if run is not None else _Run())
 
 
@@ -335,6 +335,7 @@ def _run_job(args, run):
                 run.job_name = job.name
             raise
     flags = ((" --full" if args.full else "") + (" --dry-run" if args.dry_run else "")
+             + (" --allow-deletes" if getattr(args, "allow_deletes", False) else "")
              + (" --repeat %d" % args.repeat if args.repeat is not None else ""))
     names = " ".join(job.name for job in jobs)
     todo = []
@@ -419,7 +420,8 @@ REPEAT_SUMMARY = 600
 
 def _repeat_flags(args, run):
     """--repeat's refusals of the flags it can't go with, before the config loads."""
-    for flag, on in (("--full", args.full), ("--dry-run", args.dry_run)):
+    for flag, on in (("--full", args.full), ("--dry-run", args.dry_run),
+                     ("--allow-deletes", getattr(args, "allow_deletes", False))):
         if on:
             raise VCharonError("config", "--repeat doesn't go with %s" % flag,
                                hint="leave one of them out")
@@ -720,11 +722,13 @@ def _own_folder(job, log, dry_run):
     so it wouldn't make the folder again. Nothing is made in a dry run."""
     path = plugin.Ctx("local").resolve(job.mailbox.own_folder, "mailbox.local")
     up = job.mailbox.section + ".up"
+    state_bad = False
     try:
         saved = state.load(up)
     except VCharonError:
-        # up's own run reports that
+        # up's own run reports that; don't treat a corrupt state as "nothing sent"
         saved = None
+        state_bad = True
     sent = saved.source.get("sent") if saved is not None and isinstance(saved.source,
                                                                           dict) else None
     if os.path.isdir(path):
@@ -747,6 +751,8 @@ def _own_folder(job, log, dry_run):
                            "files from it" % (path, up),
                            channel_cmd.rejoin_hint(job.mailbox.channel, job.ssh,
                                                    job.mailbox.me))
+    if state_bad:
+        return
     if dry_run:
         log.info("a real run would create %s, the mailbox's own folder" % path)
         return
@@ -768,6 +774,9 @@ MAILBOX_DOWN_HINT = ("the writer of each folder named above %s; your up still ru
 MAILBOX_UP_HINT = "%s in your own folder (%s/)"
 # kept in channel_cmd: a local member's watch prints it too
 CHANNEL_GONE_HINT = channel_cmd.CHANNEL_GONE_HINT
+# a work channel's max_deletes cap (500) hit on up or down: one-shot recovery command
+MAILBOX_DELETES_HINT = ("check that the deletes are expected; if they are, run: "
+                        "vcharon sync %s --allow-deletes %s")
 
 
 def channel_gone_hint(job, code, hint):
@@ -790,6 +799,11 @@ def _mailbox_hint(e, job):
     gone = channel_gone_hint(job, e.code, e.hint)
     if gone is not None:
         e.hint = gone
+        return
+    if e.code == "too_many_deletes" and e.hint == stage.DELETES_HINT:
+        e.hint = MAILBOX_DELETES_HINT % (
+            job.mailbox.channel,
+            channel_cmd.name_flags(job.mailbox.channel, job.mailbox.me))
         return
     up = job.name == job.mailbox.section + ".up"
     if e.code in ("unsafe_path", "collision") and e.hint in SOURCE_HINTS:
@@ -834,7 +848,9 @@ def _run_one(args, jr, conn, stack):
             console(line)
         log.info(line)
 
-    mode = [word for word, on in (("full", args.full), ("dry run", args.dry_run)) if on]
+    allow_deletes = getattr(args, "allow_deletes", False)
+    mode = [word for word, on in (("full", args.full), ("dry run", args.dry_run),
+                                  ("allow deletes", allow_deletes)) if on]
     # a local side's home as ~; a remote side is the server's path, which the client's home
     # doesn't name (a mailbox's is spelled from ~ already)
     say("vcharon: %s  %s -> %s%s" % (name, platform.tilde(shown[0]), platform.tilde(shown[1]),
@@ -872,8 +888,13 @@ def _run_one(args, jr, conn, stack):
 
     down = job.mailbox is not None and name == job.mailbox.section + ".down"
     section = job.mailbox.section if down else None
-    eng = engine.Engine(session, job.source, job.sink, log, after_check=after_check,
-                        after_plan=after_plan, plan_args=_down_args(down, session, section))
+    sink = job.sink
+    if allow_deletes and sink.plugin == "dir":
+        # one-shot override for this run only; job and state.fingerprint stay unchanged
+        sink = engine.Side(sink.end, sink.plugin, dict(sink.options, max_deletes="0"))
+    eng = engine.Engine(session, job.source, sink, log, after_check=after_check,
+                        after_plan=after_plan,
+                        plan_args=None if args.dry_run else _down_args(down, session, section))
     # a first run, or a source that saved nothing: {}
     source_state = saved.source if saved is not None and saved.source is not None else {}
     try:
@@ -918,7 +939,6 @@ def _run_one(args, jr, conn, stack):
                                   int(job.source.options["max_files"]))
         except OSError as e:
             log.warn("couldn't save the members left out: %s" % e)
-    if down:
         if "seen" in eng.plan_reply:
             session.seen_at[section] = time.monotonic()
         _save_seen(section, eng.plan_reply, log)

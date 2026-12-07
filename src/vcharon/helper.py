@@ -539,6 +539,11 @@ def channel_prune(h, call_id, args):
                                  args["days"], args["budget"], h.tick))
 
 
+def channel_has_left(h, call_id, args):
+    _check_args("channel.has_left", args, _root(args, {"channel": _is_str, "name": _is_str}))
+    h.ok(call_id, channels.has_left(_root_of(args), args["channel"], args["name"], h.tick))
+
+
 def channel_lead(h, call_id, args):
     _check_args("channel.lead", args, _root(args, {"channel": _is_str, "name": _is_str,
                                                    "number": _is_int, "mode": _is_str,
@@ -556,7 +561,7 @@ HANDLERS = {"echo": echo, "bye": bye, "plugin.doctor": plugin_doctor,
             "job.reset": job_reset, "channel.list": channel_list,
             "channel.claim": channel_claim, "channel.release": channel_release,
             "channel.remove": channel_remove, "channel.lead": channel_lead,
-            "channel.prune": channel_prune}
+            "channel.has_left": channel_has_left, "channel.prune": channel_prune}
 
 
 def serve(h):

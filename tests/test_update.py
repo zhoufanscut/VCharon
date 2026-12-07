@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -794,6 +795,120 @@ class ApplyTest(UpdateCase):
         self.assertEqual(caught.exception.kind, "network")
         self.assert_untouched()
 
+    def test_mid_download_os_and_ssl_errors_are_network(self):
+        for err in (TimeoutError("timed out"), ConnectionResetError("reset"),
+                    ssl.SSLError("tls broken"), urllib.error.URLError("dropped")):
+            with self.subTest(err=type(err).__name__):
+                class Failing(io.BytesIO):
+                    def __init__(self, exc):
+                        super().__init__(b"")
+                        self._exc = exc
+
+                    def read(self, *args):
+                        raise self._exc
+
+                self.patch(update, "_open", new=lambda url, timeout, exc=err: Failing(exc))
+                release = update.Release("v9.9.9", "9.9.9", "u", "", {TARBALL: DOWNLOAD})
+                with self.assertRaises(update.UpdateError) as caught:
+                    update.apply_update(release, self.inst)
+                self.assertEqual((caught.exception.kind, caught.exception.fix),
+                                 ("network", update.NETWORK_FIX))
+                self.assert_untouched()
+
+    def test_forged_zip_size_past_max_binary_is_bad_asset(self):
+        # a zip whose header claims 10 bytes while carrying more bytes, and a stream that
+        # yields past MAX_BINARY across chunks so _copy_out's own byte counter stops it
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("vcharon.exe", b"A" * 100)
+        raw = bytearray(buf.getvalue())
+        packed_100 = (100).to_bytes(4, "little")
+        packed_10 = (10).to_bytes(4, "little")
+        self.assertEqual(raw.count(packed_100), 2)
+        archive = os.path.join(self.tmp, "forged.zip")
+        with open(archive, "wb") as f:
+            f.write(bytes(raw).replace(packed_100, packed_10))
+        self.patch(update, "MAX_BINARY", new=50)
+        with self.assertRaises(update.UpdateError) as caught:
+            update._extract_zip(archive, os.path.join(self.tmp, "out.exe"))
+        self.assertEqual((caught.exception.kind, caught.exception.fix),
+                         ("bad_asset", update.BROKEN_FIX))
+        # multi-chunk overflow through _copy_out when header file_size <= MAX_BINARY
+        small = os.path.join(self.tmp, "small.zip")
+        with zipfile.ZipFile(small, "w") as zf:
+            zf.writestr("vcharon.exe", b"A" * 10)
+        limit = update._DOWNLOAD_CHUNK
+        self.patch(update, "MAX_BINARY", new=limit)
+        stream = io.BytesIO(b"A" * (limit + 1))
+        with mock.patch.object(zipfile.ZipFile, "open", return_value=stream), \
+                self.assertRaises(update.UpdateError) as caught:
+            update._extract_zip(small, os.path.join(self.tmp, "out2.exe"))
+        self.assertEqual((caught.exception.kind, caught.exception.fix),
+                         ("bad_asset", update.BROKEN_FIX))
+        self.assertIn("more than %d bytes" % limit, caught.exception.message)
+
+    def test_disk_full_during_download_is_write_failed(self):
+        import errno
+        net, release = self.serving()
+        self.serve(net)
+        real_open = open
+
+        class FullFile:
+            def __init__(self, f):
+                self._f = f
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return self._f.__exit__(*a)
+
+            def write(self, data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        def fail_archive(path, mode="r", *a, **kw):
+            if "w" in mode and str(path).endswith(TARBALL):
+                return FullFile(real_open(path, mode, *a, **kw))
+            return real_open(path, mode, *a, **kw)
+
+        with mock.patch("builtins.open", side_effect=fail_archive), \
+                self.assertRaises(update.UpdateError) as caught:
+            update.apply_update(release, self.inst, windows=False)
+        self.assertEqual(caught.exception.kind, "write_failed")
+        self.assertIn(TARBALL, caught.exception.message)
+        self.assert_untouched()
+
+    def test_disk_full_during_extraction_is_write_failed(self):
+        import errno
+        net, release = self.serving()
+        self.serve(net)
+        real_open = open
+
+        def fail_staged(path, mode="r", *a, **kw):
+            if "w" in mode and str(path).endswith("vcharon.new"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_open(path, mode, *a, **kw)
+
+        with mock.patch("builtins.open", side_effect=fail_staged), \
+                self.assertRaises(update.UpdateError) as caught:
+            update.apply_update(release, self.inst, windows=False)
+        self.assertEqual(caught.exception.kind, "write_failed")
+        self.assertIn("vcharon.new", caught.exception.message)
+        self.assert_untouched()
+
+    def test_apply_mode_oserror_is_write_failed_naming_staged(self):
+        import errno
+        net, release = self.serving()
+        self.serve(net)
+        with mock.patch.object(update.os, "chmod",
+                               side_effect=OSError(errno.EIO, "Input/output error")), \
+                self.assertRaises(update.UpdateError) as caught:
+            update.apply_update(release, self.inst, windows=False)
+        self.assertEqual(caught.exception.kind, "write_failed")
+        self.assertIn("vcharon.new", caught.exception.message)
+        self.assertNotIn(TARBALL, caught.exception.message)
+        self.assert_untouched()
+
     def test_a_failed_replace_changes_nothing(self):
         net, release = self.serving()
         self.serve(net)
@@ -1399,7 +1514,7 @@ class WindowsSwapTest(unittest.TestCase):
         # the binary is prose in the fix: printed with the home as ~, whole elsewhere
         case, release = self.apply_case()
         home = os.path.dirname(case.target)
-        with mock.patch.object(update, "_smoke_test", side_effect=OSError(5, "held")), \
+        with mock.patch.object(update, "swap_windows", side_effect=OSError(5, "held")), \
                 mock.patch.object(platform, "home", return_value=home), \
                 self.assertRaises(update.UpdateError) as caught:
             update.apply_update(release, case.inst, windows=True)

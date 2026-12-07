@@ -660,10 +660,12 @@ class Nexts:
         """The lines after e's (read in folder, whose @all counts by chain), or []."""
         title = e.title.strip()
         to_all = entries.ALL in e.to and chain.counts_all(folder, e.number)
-        if title == CLOSED_TITLE and to_all and self.me != chain.leader:
+        if title == CLOSED_TITLE and to_all and folder == chain.leader and self.me != chain.leader:
             return [self.closed]
+        top = chain.top()
+        low = 0 if top is None or top.term == charter.FIRST_TERM else top.number
         if (title == channels.HANDOFF_TITLE and "@" + self.me in e.to
-                and folder == chain.leader
+                and folder == chain.leader and e.number > low
                 and dict(reversed(e.header)).get(channels.HANDOFF_KEY) == self.me):
             return [platform.runnable(HANDOFF_NEXT % (folder, self.channel, self.channel,
                                                       self.flags, self.channel, self.flags))]
@@ -1711,7 +1713,7 @@ def _locked(w, state, channel, flags_of):
 def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time,
               timer=time.monotonic, fresh=False, until_change=False, max_minutes=None,
               max_errors=10, folder_limits=None, updated=None, orphaned=None, once=False,
-              kind_=None, presence=False):
+              kind_=None, presence=False, note=None, on_start=None):
     """Server mode: a server member's channel as it is on disk; root is the channel's
     folder, as main passes it. rounds: stop after that many (tests). folder_limits: (max
     bytes, max files) of each other member's folder; one over them is held as it was, with a
@@ -1756,6 +1758,10 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
             # again under the lock, where no writer can change it: one spoilt since the check
             # above is refused before the start saves a baseline over it
             _need_snapshot(state, root, me, os.path.basename(root), flags)
+        if note is not None:
+            out("%s %s" % (stamp(clock()), pathrules.printable(note)))
+        if on_start is not None:
+            on_start()
         at_once = w.start(fresh)
 
         def step():
@@ -2396,7 +2402,8 @@ def is_gone(fix):
 def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
               clock=time.time, timer=time.monotonic, fresh=False, until_change=False,
               max_minutes=None, max_errors=10, stream=False, spawn=_spawn, stop_wait=STOP_WAIT,
-              updated=None, orphaned=None, once=False, kind_=kinds.WORK, presence=False):
+              updated=None, orphaned=None, once=False, kind_=kinds.WORK, presence=False,
+              note=None, on_start=None):
     """A remote member: sync the channel section job, then compare the local tree with the
     round before. Returns the exit code. sync_args: what follows `vcharon sync` for this
     membership. stream: the rounds are those of one long-lived `vcharon sync C --repeat
@@ -2435,6 +2442,10 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
             # again under the lock, where no writer can change it: one spoilt since the check
             # above is refused before the start saves a baseline over it
             _need_snapshot(state, local, me, sync_args[0], flags)
+        if note is not None:
+            out("%s %s" % (stamp(clock()), pathrules.printable(note)))
+        if on_start is not None:
+            on_start()
         # before the first run, so what it brings shows as new
         restored = w.start(fresh)
         if once and not restored:

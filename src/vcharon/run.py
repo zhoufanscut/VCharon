@@ -102,6 +102,8 @@ class Engine:
         for i in checked.have:
             e = p.entries[i] if 0 <= i < len(p.entries) else None
             if e is None or e.op != "put" or e.kind != "file" or e.sha256 is None:
+                if sink.remote:
+                    self.session.mark_unhealthy()
                 raise VCharonError("protocol", "the sink says entry %d is already at the target, "
                                    "but the plan doesn't hash it" % i)
         log.info("check: root %s, %d deletes, %d already there"

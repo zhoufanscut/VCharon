@@ -252,6 +252,29 @@ class LockTest(EntriesCase):
                          clock=lambda: next(clock))
         self.assertEqual(cm.exception.code, "busy")
 
+    def test_lock_open_error_uses_fsops_error(self):
+        import errno
+
+        from vcharon import fsops
+        with mock.patch.object(entries.Lock, "open",
+                               side_effect=OSError(errno.EROFS, "Read-only file system")), \
+                self.assertRaises(VCharonError) as cm:
+            entries.lock(self.own)
+        self.assertEqual(cm.exception.code, "permission")
+        self.assertIn("sandbox", str(cm.exception.hint))
+        self.assertEqual(fsops.error(OSError(errno.EROFS, "Read-only file system"),
+                                     entries.lock_path(self.own)).code, cm.exception.code)
+
+    def test_md_files_skips_stage_prefix_case_insensitively(self):
+        write_tree(self.own, {
+            "RESULTS.md": b"# RESULTS\n",
+            ".VCHARON-STAGE-upper.md": b"# tmp\n",
+            ".VCHARON-STAGE-dir/RESULTS.md": b"# tmp\n",
+        })
+        found = [os.path.relpath(p, self.own).replace(os.sep, "/")
+                 for p in entries.md_files(self.own)]
+        self.assertEqual(found, ["MEMBER.md", "RESULTS.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
