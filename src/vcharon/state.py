@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-from . import fsops, platform
+from . import fsops, membership, platform
 from .lock import Lock
 from .proto import VCharonError, no_json_constant, quote
 
@@ -36,9 +36,8 @@ def reset_hint(name):
     job = split_job(name)
     if job is None:
         return "check the target; then reset the job's state, and sync it with --full"
-    from . import channel_cmd
     channel, me, which = job
-    flags = channel_cmd.name_flags(channel, me)
+    flags = membership.name_flags(channel, me)
     # two commands, set apart by " ; " so that no mark sticks to a flag's value
     return ("check the target, then run both: vcharon sync %s --reset %s %s ; vcharon sync %s "
             "--full %s" % (channel, which, flags, channel, flags))

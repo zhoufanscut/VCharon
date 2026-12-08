@@ -5,6 +5,7 @@ it's given."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import re
@@ -17,13 +18,13 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, cli, command, entries, fsops, platform, plugin
+from vcharon import cli, command, entries, fsops, membership, platform, plugin, state
 from vcharon.mailbox import post as post_mod
 from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
 
 from tests import util
-from tests.util import TEST_MACHINE_ID, write_tree
+from tests.util import TEST_MACHINE_ID, ChannelCase, write_tree
 
 # 2026-10-01 09:05:46 on this machine's clock, whatever its zone
 T0 = time.mktime((2026, 10, 1, 9, 5, 46, 0, 0, -1))
@@ -56,7 +57,7 @@ class PostCase(unittest.TestCase):
         write_tree(self.tree, {"windows/MEMBER.md": member_md("windows", "debian"),
                                "debian/MEMBER.md": member_md("debian", "debian")})
         for name, project in (("windows", "p"), ("debian", "q")):
-            channel_cmd.write_record({"version": 1, "channel": "mb", "name": name,
+            membership.write_record({"version": 1, "channel": "mb", "name": name,
                                       "leader": "debian", "ssh": None, "remote": self.tree,
                                       "machine": TEST_MACHINE_ID, "project": project,
                                       "role": None, **util.record_format()})
@@ -683,6 +684,326 @@ class RealRunTest(PostCase):
         when = time.mktime(time.strptime(heading[3:22], "%Y-%m-%d %H:%M:%S"))
         self.assertTrue(int(before) <= when <= after, (before, heading, after))
         self.assertEqual(heading[22:], " — windows#2 — mañana")
+
+
+
+class PostSendTest(ChannelCase):
+    """A remote member's post goes to the server at once (its up job), unless --no-sync; a
+    failed send never fails the post."""
+
+    TEMPLATE = True
+
+    def setUp(self):
+        ChannelCase.setUp(self)
+        self.from_template(self.joined_game)
+        self.srv = os.path.join(self.root, "game", "mac-web", "RESULTS.md")
+
+    def joined_game(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest")
+
+    def post(self, *extra):
+        return self.run_cli("post", "game", "--to", "@laptop-ui", "--title", "done", "--body",
+                            "b", *extra)
+
+    def titles(self):
+        return [e.title for e in entries.parse_file(self.srv)] if os.path.exists(self.srv) \
+            else []
+
+    def test_sent_at_once_or_by_the_next_sync(self):
+        code, out, err = self.post("--no-sync")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertNotIn("done", self.titles())
+        self.assertEqual(self.run_cli("sync", "game")[0], 0)
+        self.assertEqual(self.titles().count("done"), 1)
+        code, out, err = self.post()
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertRegex(lines[0], r"\Aposted mac-web#\d+ — done into mac-web/RESULTS.md, "
+                                   r"to @laptop-ui at ")
+        self.assertEqual(lines[1:], ["sent to fake-dest"])
+        self.assertEqual(self.titles().count("done"), 2)
+
+    def test_a_failed_send_warns(self):
+        os.environ.update(FAKE_SSH_EXIT="255", FAKE_SSH_STDERR="kex_exchange_identification: "
+                          "read: Connection reset by peer\n")
+        code, out, err = self.post()
+        del os.environ["FAKE_SSH_EXIT"], os.environ["FAKE_SSH_STDERR"]
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.splitlines()), 1)
+        lines = err.splitlines()
+        self.assertTrue(lines[0].startswith("WARN not sent to fake-dest: "), lines)
+        self.assertIn("Connection reset by peer", lines[0])
+        self.assertEqual(lines[1], platform.runnable(
+            "  fix: the entry is saved in your folder; your watcher sends it, or once the "
+            "server answers, run: vcharon sync game --project web"))
+        # saved here, and the next sync sends it
+        self.assertNotIn("done", self.titles())
+        self.assertEqual(self.run_cli("sync", "game")[0], 0)
+        self.assertIn("done", self.titles())
+
+    def test_a_running_sync_sends_it(self):
+        # a watcher's round holds the up job's lock: no second sync, a note
+        held = state.lock("game.mac-web.up")
+        try:
+            code, out, err = self.post()
+        finally:
+            held.release()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertEqual(err, "note: a sync of game is running (your watcher's): it sends the "
+                              "entry\n")
+
+    def test_a_closed_channel_gives_the_leave_fix(self):
+        # the server's channel is gone: no later sync can send the entry, so the WARN's fix is
+        # the job's own, never "your watcher sends it"
+        shutil.rmtree(os.path.join(self.root, "game"))
+        code, out, err = self.post()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.splitlines()), 1)
+        lines = err.splitlines()
+        self.assertTrue(lines[0].startswith("WARN not sent to fake-dest: not_found: "), lines)
+        self.assertEqual(lines[1:], [
+            platform.runnable("  fix: the entry is saved in your folder, but no sync sends it "
+                              "until: " + membership.CHANNEL_GONE_HINT
+                              % ("game", "--project web")),
+            "  log: " + os.path.join(os.environ["VCHARON_HOME"], "logs", "game.mac-web.up.log")])
+        self.assertNotIn("your watcher sends it", err)
+
+    def test_a_short_lived_failure_waits_for_the_next_sync(self):
+        # a file changed during the send, or an aborted run: the next round sends the entry,
+        # so the fix never makes "run again" or the log's pointer a condition for sending
+        later = platform.runnable(
+            "  fix: the entry is saved in your folder; your watcher sends it, or once the "
+            "server answers, run: vcharon sync game --project web")
+        for error in (VCharonError("vanished", "x changed while it was being listed",
+                                   "run again"),
+                      VCharonError("aborted", "the run stopped")):
+            with self.subTest(code=error.code), \
+                    mock.patch("vcharon.sync.run_jobs", side_effect=error):
+                code, out, err = self.post()
+                self.assertEqual(code, 0, err)
+                self.assertEqual(len(out.splitlines()), 1)
+                lines = err.splitlines()
+                self.assertTrue(lines[0].startswith("WARN not sent to fake-dest: %s: "
+                                                    % error.code), lines)
+                self.assertIn(later, lines)
+                self.assertNotIn("no sync sends it", err)
+                self.assertNotIn("log has the rest", err)
+
+    def test_an_error_with_only_a_log_waits_for_the_next_sync(self):
+        # an error with no fix of its own but a log: the later-send fix, and the log on its own
+        # line, never the log's pointer as a condition for sending
+        log = os.path.join(self.tmp, "game.mac-web.up.log")
+        record = {"channel": "game", "name": "mac-web", "ssh": "fake-dest"}
+        err = io.StringIO()
+        with mock.patch("vcharon.sync.run_quiet",
+                        return_value=(1, "aborted", "the run stopped", None, log)), \
+                contextlib.redirect_stderr(err):
+            post_mod.send_post("game", record, ["--project", "web"])
+        self.assertEqual(err.getvalue().splitlines(), [
+            "WARN not sent to fake-dest: aborted: the run stopped",
+            platform.runnable("  fix: the entry is saved in your folder; your watcher sends it, "
+                              "or once the server answers, run: vcharon sync game --project "
+                              "web"),
+            "  log: " + log])
+
+    def test_a_local_member_after_the_close(self):
+        # the leader closed the channel: its folder is gone, and only a leave helps
+        self.lead("local", where=("--local",), box="pc")
+        self.ok("join", "local", "--local")
+        self.use_box("pc")
+        self.ok("close", "local", "--project", "ui")
+        self.use_box("mac")
+        gone = os.path.join(self.root, "local")
+        for argv in (["read", "local"], ["read", "local", "--json"],
+                     ["post", "local", "--to", "@pc-ui", "--title", "t", "--body", "b"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.refusal(*argv), (
+                    "ERROR not_found: the channel folder %s is gone" % gone,
+                    platform.runnable(membership.CHANNEL_GONE_HINT
+                                      % ("local", "--project web"))))
+
+    def test_a_local_member_s_own_folder_gone(self):
+        # join refuses the record of a folder the channel no longer has, so post and the
+        # watcher give the leave fix too, never a rejoin that join would refuse
+        self.lead("local", where=("--local",), box="pc")
+        self.ok("join", "local", "--local")
+        own = os.path.join(self.root, "local", "mac-web")
+        shutil.rmtree(own)
+        fix = platform.runnable(membership.CHANNEL_GONE_HINT % ("local", "--project web"))
+        for argv in (["post", "local", "--to", "@pc-ui", "--title", "t", "--body", "b"],
+                     ["watch", "local"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.refusal(*argv), (
+                    "ERROR not_found: your folder %s in the channel is gone" % own, fix))
+        line, join_fix = self.refusal("join", "local", "--local")
+        self.assertIn("is of an earlier channel", line)
+        self.assertIn(platform.runnable("vcharon leave local --project web"), join_fix)
+        self.assertFalse(os.path.exists(own))
+
+    @unittest.skipIf(os.name == "nt", "a folder's search permission is POSIX's")
+    def test_a_local_member_s_unsearchable_parent_is_not_gone(self):
+        # only a channel folder that isn't there is gone: a parent the stat can't search is
+        # its own error, never the leave fix that would drop the membership
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root searches any folder")
+        self.lead("local", where=("--local",), box="pc")
+        self.ok("join", "local", "--local")
+        os.chmod(self.root, 0o600)
+        try:
+            for argv in (["read", "local"],
+                         ["post", "local", "--to", "@pc-ui", "--title", "t", "--body", "b"]):
+                with self.subTest(argv=argv):
+                    line, fix = self.refusal(*argv)
+                    self.assertTrue(line.startswith("ERROR permission: "), line)
+                    self.assertNotIn("is gone", line)
+                    self.assertNotIn("leave", fix or "")
+        finally:
+            os.chmod(self.root, 0o700)
+
+    def test_a_local_member_has_nothing_to_send(self):
+        self.lead("local", where=("--local",), box="pc")
+        self.ok("join", "local", "--local")
+        code, out, err = self.run_cli("post", "local", "--to", "@pc-ui", "--title", "t",
+                                      "--body", "b")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+        code, out, err = self.run_cli("post", "local", "--to", "@pc-ui", "--title", "t",
+                                      "--body", "b", "--no-sync")
+        self.assertEqual(code, 3)
+        self.assertIn("--no-sync is for a remote member", err)
+
+
+class PostHostWarnTest(ChannelCase):
+    """A post whose title or body names an ssh alias or host name this machine's vcharon uses
+    gets a WARN with a fix line; the entry posts all the same, exit 0."""
+
+    TEMPLATE = True
+
+    def setUp(self):
+        ChannelCase.setUp(self)
+        self.from_template(self.joined_game)
+
+    def joined_game(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest")
+
+    def warned(self, title="done", body="b"):
+        """(the ID, the stderr lines) of a post that must succeed."""
+        code, out, err = self.run_cli("post", "game", "--to", "@laptop-ui", "--title", title,
+                                      "--body", body, "--no-sync")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"\Aposted mac-web#\d+ — ")
+        return out.split()[1], err.splitlines()
+
+    def test_an_alias_in_the_body_or_the_title(self):
+        for title, body in (("done", "sent to fake-dest and back"),
+                            ("ran --server fake-dest", "b"),
+                            ("done", "line one\nfake-dest."),
+                            ("done", "已发送到fake-dest。")):
+            with self.subTest(title=title, body=body):
+                id_, lines = self.warned(title, body)
+                self.assertEqual(lines, [
+                    "WARN entry %s names fake-dest: an ssh alias or host name this machine "
+                    "uses; the rules keep ssh aliases and host names out of the channel" % id_,
+                    "  fix: if that is the ssh alias, post a correction entry without it, "
+                    "with --re %s; if it names something else here, nothing to do" % id_])
+        # the entries are written all the same
+        titles = [e.title for e in entries.parse_file(
+            os.path.join(self.joined("game.mac-web"), "mac-web", "RESULTS.md"))]
+        self.assertIn("ran --server fake-dest", titles)
+
+    def test_case_is_ignored(self):
+        _id, lines = self.warned(body="see FAKE-Dest")
+        self.assertEqual(len(lines), 2)
+        self.assertIn(" names fake-dest: ", lines[0])
+
+    def test_only_a_whole_word(self):
+        for body in ("fake-dest2", "my-fake-dest", "fake-dest-2", "fake-dest.example.com",
+                     "x.fake-dest", "fake-dest_x", "fake", "fakedest"):
+            with self.subTest(body=body):
+                self.assertEqual(self.warned(body=body)[1], [])
+        for body in ("me@fake-dest:22", "(fake-dest)", "`fake-dest`", "ssh://fake-dest/"):
+            with self.subTest(body=body):
+                self.assertEqual(len(self.warned(body=body)[1]), 2)
+        # a word ends at a character that isn't ASCII: Chinese text runs on with no space
+        hosts = {"gugu"}
+        for text in ("已发送到gugu。", "gugu的日志", "GUGU，"):
+            with self.subTest(text=text):
+                self.assertEqual(post_mod.hosts_in(text, hosts), ["gugu"])
+        for text in ("x.gugu", "gugu-2", "gugu.example.com", "win-gugu#3", "gugu_x"):
+            with self.subTest(text=text):
+                self.assertEqual(post_mod.hosts_in(text, hosts), [])
+
+    def test_server_tilde_is_not_an_alias(self):
+        # vcharon's lines show the server's home as server:~; an agent quoting one names no
+        # host, even when an alias is spelled server. Elsewhere that word still warns
+        hosts = {"server", "devbox"}
+        quoted = "ERROR C.mac-web.down: not_found: the root server:~/x doesn't exist"
+        self.assertEqual(post_mod.hosts_in(quoted, hosts), [])
+        for text in ("synced to server", "server:/home/x", "ssh server; " + quoted):
+            with self.subTest(text=text):
+                self.assertEqual(post_mod.hosts_in(text, hosts), ["server"])
+
+    def test_names_the_channel_has_anyway(self):
+        # an alias that is also the channel's name, a box, project or role in a member's name,
+        # or this box: entries name those anyway
+        hosts = {"game", "laptop", "UI", "web", "mac", "mac-web", "devbox"}
+        with mock.patch("vcharon.mailbox.post._ssh_hosts", return_value=hosts):
+            _id, lines = self.warned(body="game laptop ui web mac mac-web devbox")
+        self.assertEqual(len(lines), 2)
+        self.assertIn(" names devbox: ", lines[0])
+
+    def test_another_channel_s_names_still_warn(self):
+        # another channel's membership on this machine, on server devbox from project devbox:
+        # its project and name are never in this channel's entries, so devbox still warns
+        self.write_record("other", "mac-devbox", "laptop-devbox", ssh="devbox",
+                          project="devbox", role="devbox")
+        _id, lines = self.warned(body="see devbox")
+        self.assertEqual(len(lines), 2)
+        self.assertIn(" names devbox: ", lines[0])
+
+    def test_an_unreadable_record_never_breaks_the_post(self):
+        # a record that can't be read, sorted before the good one: only its own name is left
+        # out, and the good record's alias still warns
+        records = os.path.join(os.environ["VCHARON_HOME"], "state", "channels")
+        with open(os.path.join(records, "aaa.mac-web.json"), "wb") as f:
+            f.write(b"{not json")
+        self.assertEqual([r["name"] for r in membership.records(skip_unreadable=True)],
+                         ["mac-web"])
+        with self.assertRaises(VCharonError):
+            membership.records()
+        with mock.patch("vcharon.mailbox.post._ssh_hosts", wraps=post_mod._ssh_hosts) as seen:
+            _id, lines = self.warned(body="fake-dest")
+        self.assertEqual(len(lines), 2)
+        self.assertEqual([r["name"] for r in seen.call_args.args[1]], ["mac-web"])
+        with mock.patch("os.listdir", side_effect=PermissionError("denied")):
+            self.assertEqual(membership.records(skip_unreadable=True), [])
+
+    def test_a_local_member_with_no_aliases(self):
+        # no remote membership and no section with ssh on this box: nothing to warn about
+        self.use_box("solo")
+        self.lead("local", where=("--local",), box="pc")
+        self.use_box("solo")
+        self.ok("join", "local", "--local")
+        code, out, err = self.run_cli("post", "local", "--to", "@pc-ui", "--title",
+                                      "fake-dest", "--body", "sent to fake-dest")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+
+    def test_the_host_of_each_destination(self):
+        jobs = {str(i): mock.Mock(ssh=d) for i, d in enumerate(
+            ["me@devbox", "ssh://me@server.example.com:2222", "[::1]:22", "x", "lab:2200",
+             "DevBox"])}
+        hosts = post_mod._ssh_hosts(mock.Mock(jobs=jobs), [])
+        # one of each name whatever its case
+        self.assertEqual({h.casefold() for h in hosts},
+                         {"devbox", "server.example.com", "::1", "lab"})
+        self.assertEqual(len(hosts), 4)
+        self.assertEqual(post_mod.hosts_in("on Server.Example.com.", hosts), ["server.example.com"])
+        self.assertEqual(post_mod.hosts_in("devbox2 and server.example.community", hosts), [])
 
 
 if __name__ == "__main__":

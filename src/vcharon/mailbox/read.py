@@ -1,6 +1,6 @@
 """vcharon read C: a whole channel, every member's entries merged in one order (the guide's
 read topic). It only reads, apart from the version note it keeps in the state folder
-(charter_state.version_note_path, cli.py's read), and starts no sync.
+(charter_state.version_note_path, main), and starts no sync.
 
 A local member reads the channel's folder in the channel root on this machine; a remote member
 reads this box's copy of the channel, as of its last sync (a watch, or vcharon sync C).
@@ -22,8 +22,8 @@ marks the folder. Lines, in this order:
                                    `to you:` or `to all:` (to_me)
     note: <text>                   after the list, one line each (below)
       note: to see the bodies: vcharon read <C> --full ...
-                                   last, without --full, when an entry is listed (cli.py's
-                                   READ_FULL_HINT, with the command's own --last and
+                                   last, without --full, when an entry is listed
+                                   (READ_FULL_HINT, with the command's own --last and
                                    membership flags)
 
 The order: an entry whose time is missing or doesn't parse (entries.TIME_FORMAT) comes first,
@@ -45,13 +45,13 @@ after this box's current minute; one stamped before the entry its re: names, eve
 (clocks differ?); a re: naming an ID not in the tree (not synced yet, or a typo); re: lines that
 make a cycle within a minute, which then goes by number only; last, when the members'
 MEMBER.md give two or more vcharon versions, each member's (unknown for one with none): in
-cli.py's read, once per join until the versions change (view's versions).
+main, once per join until the versions change (view's versions).
 
 Every text line goes through pathrules.printable: entries are other members' text, and a
 control or format character in one is shown escaped, never sent to the terminal.
 
 Exit 0; 1 when the channel's folder can't be read: an ERROR line with its code and a fix line
-on stderr (cli.py's _read; a local member's channel folder that is gone gives the leave
+on stderr (main; a local member's channel folder that is gone gives the leave
 command, as the watcher does). With IDs, an ID no placed entry has is exit 1 too, after the
 view is printed: `ERROR not_found: no entry <ids> in <C>` and its fix line.
 
@@ -82,9 +82,26 @@ import datetime
 import heapq
 import itertools
 import os
+import re
+import sys
+import time
 
-from .. import VERSION, channels, charter, entries, pathrules, platform, proto
+from .. import (
+    VERSION,
+    channels,
+    charter,
+    charter_state,
+    entries,
+    fsops,
+    membership,
+    pathrules,
+    platform,
+    plugin,
+    proto,
+)
 from .. import kind as kinds
+from ..command import load_config, print_json, say
+from ..proto import VCharonError
 
 INDENT = "    "
 
@@ -217,7 +234,7 @@ def order(items, now):
     minutes = {}
     for item in items:
         when = item.e.time
-        # headings carry local time with no zone; compared with _now(), also naive
+        # headings carry local time with no zone; compared with now(), also naive
         item.when = entries.parse_time(when)
         if item.when is None:
             item.notes.append("note: %s has %s: listed first"
@@ -286,7 +303,7 @@ def lines(items, full):
     return [pathrules.printable(line) for line in out]
 
 
-def _now():
+def now():
     """This box's current time (tests fake it)."""
     # naive local time on purpose: headings are written in local time, with no zone
     return datetime.datetime.now()  # noqa: DTZ005
@@ -423,18 +440,24 @@ VERSION_NOTE_ONCE = (" (this note shows once after each join or create of yours,
                      "the versions change)")
 
 
-def _collect(root, now, skip=None, notes=(), seen=None):
+def _collect(root, now_time, skip=None, notes=(), seen=None):
     """(member folders, items in the view's order, notes, member_info, the version note or
     None) of the tree root; OSError when the root can't be read. notes: more notes' texts,
     first; the version note is the caller's to add, last. seen: member_info's."""
     folders, items, read_notes = read_tree(root, skip)
     read_notes = ["note: %s" % n for n in notes] + read_notes
-    if now is None:
-        now = _now()
-    ordered, minute_notes = order(items, now)
+    if now_time is None:
+        now_time = now()
+    ordered, minute_notes = order(items, now_time)
     notes = read_notes + [n for item in ordered for n in item.notes] + minute_notes
     info = member_info(root, folders, seen, items)
     return folders, ordered, notes, info, version_note(info)
+
+
+def addressed_to(e, folder, me, chain, kind_=kinds.WORK):
+    """Whether entry e in folder is addressed to me directly or via @all under kind_."""
+    return "@" + me in e.to or (entries.ALL in e.to
+                                and kind_.may_post_all(folder, e.number, chain))
 
 
 def to_me(item, me, chain, kind_=kinds.WORK):
@@ -443,11 +466,9 @@ def to_me(item, me, chain, kind_=kinds.WORK):
     terms (chain, a charter.Chain; in a lobby, from any member: kind_.may_post_all). Its own
     folder is never watched, and a work channel member's @all is ignored, so neither is here
     either."""
-    e = item.e
     if not item.placed or item.folder == me:
         return False
-    return "@" + me in e.to or (entries.ALL in e.to
-                                and kind_.may_post_all(item.folder, e.number, chain))
+    return addressed_to(item.e, item.folder, me, chain, kind_)
 
 
 def pick(ordered, last=None, ids=None, mine=None):
@@ -522,3 +543,400 @@ def view_json(root, channel, synced=False, full=False, last=None, now=None, skip
             "synced": synced, "members": folders,
             "member_info": info, "count": len(ordered), "entries": items,
             "notes": [n.removeprefix("note: ") for n in notes], "missing": missing}
+
+
+# --- vcharon read and vcharon whoami ---
+
+# a lobby's members whoami lists without --all: those seen in this many seconds
+SEEN_DAY = 24 * 3600
+# the marks a lobby join's members line names, in its order; gone ones it leaves out
+JOIN_PRESENCE = ("here", "away", "left")
+# the short read's last line: it lists titles only, and agents in a channel run didn't find
+# how to see an entry's body. The same --last and membership flags, so it shows those entries
+READ_FULL_HINT = "  note: to see the bodies: vcharon read %s --full %s"
+# an ID read can't find: the list shows every entry, and a remote member's copy may not hold
+# one just posted. " ; " sets the commands apart, so that no mark sticks to a flag's value
+READ_MISSING_HINT = "check the ID in the whole list: vcharon read %s %s"
+READ_MISSING_SYNC_HINT = ("if it was just posted, sync, then read it again: vcharon sync %s %s "
+                          "; else check the ID in the whole list: vcharon read %s %s")
+# a number alone (19, #19): every member numbers its own entries, so it names no entry
+# (capped: a longer one is no entry's number, and gets the usual fix line)
+_BARE_NUMBER = re.compile(r"\A#?([1-9][0-9]{0,17})\Z")
+
+
+def over_limit(limits, me):
+    """skip(folder path, member name): a local member's read's note for another member's
+    folder over the channel's limits, or None to read it."""
+    max_bytes, max_files = limits["max_mb"] * charter.MB, limits["max_files"]
+
+    def skip(path, member):
+        if member == me:
+            return None
+        text = charter.over(*charter.folder_total(path), max_bytes, max_files)
+        return None if text is None else charter.skipped_note(member, text, pulled=False)
+
+    return skip
+
+
+def member_doc(cfg, record):
+    """whoami's object of one membership (see whoami)."""
+    name = record["name"]
+    try:
+        tree, _ = membership.tree_of(cfg, record)
+    except VCharonError:
+        # the section is gone; where it would be
+        tree = plugin.Ctx("local").resolve(membership.local_text(membership.section_of(record)),
+                                           "mailbox.local")
+    kind_ = kinds.of(record)
+    # a lobby has no leader: the record's leader is its founder, who leads nothing
+    lobby = kind_ is kinds.LOBBY
+    # a work channel's by the charters' terms in the tree (the record's while it holds none):
+    # a handoff moves the lead, and only the taker's record follows it
+    chain = None if lobby else membership.chain_of(record, tree)
+    return {"channel": record["channel"], "name": name, "project": record["project"],
+            "role": record["role"], "leader": None if lobby else chain.leader,
+            "term": None if lobby else chain.term_of(chain.leader),
+            "founder": record["leader"] if lobby else None,
+            "leads": not lobby and chain.leader == name,
+            "mode": "local" if record["ssh"] is None else "remote", "server": record["ssh"],
+            "shared": membership.is_shared(record),
+            "folder": os.path.join(tree, name), "tree": tree, "kind": kind_.name}
+
+
+def _members_of(tree, leader, seen, skip=None):
+    """(whoami C's members of the tree, member_list's; None and why when the tree
+    can't be read). whoami says who you are first: a tree it can't list is a line, not an
+    error."""
+    try:
+        return member_list(tree, leader, seen, skip), None
+    except OSError as e:
+        return None, e.strerror or str(e)
+
+
+def _whoami_skip(record):
+    """member_list's skip for whoami C: the folders whose entries it doesn't read for
+    "left", as read leaves them out. A remote member's copy: none (its pull left out a folder
+    over the limits already). A local member: another member's folder over the channel's
+    limits (over_limit); when the record's limits can't be read, every other member's, since
+    whoami never fails on the channel and has no limit to go by."""
+    if record["ssh"] is not None:
+        return None
+    try:
+        limits = membership.channel_limits(record)
+    except VCharonError:
+        me = record["name"]
+        return lambda path, member: None if member == me else "no limits"
+    return over_limit(limits, record["name"])
+
+
+def watched(record, tree):
+    """The members' last-watched stamps, {name: (time on this box, --every seconds)}: a remote
+    member's as its last pull brought them (charter_state.load_seen), a local member's from the
+    stamps beside the channel root; {} for none, or when they can't be read (they only add
+    to whoami and read --json)."""
+    if record["ssh"] is not None:
+        return charter_state.load_seen(membership.section_of(record))
+    now_time = time.time()
+    try:
+        got = channels.list_seen(os.path.dirname(tree), record["channel"], now_time)
+    except OSError:
+        return {}
+    return {name: (now_time - age, channels.parse_pace(pace)[1])
+            for name, (age, pace) in got.items()}
+
+
+def _members_lines(doc, members, unread, seen):
+    """whoami C's members, one line each: who writes in the channel (of the members' files it
+    shows only MEMBER.md #1's fields, and of their entries only whether each one left), and
+    when each one's watcher last pulled it (watched_text), or "left". A remote member's are
+    this box's copy, the ages as of its last sync."""
+    copy = " (this box's copy, as of its last sync)" if doc["mode"] == "remote" else ""
+    if members is None:
+        say("  members  can't read %s: %s" % (platform.tilde(doc["tree"]), unread))
+        return
+    say("  members  %d%s" % (len(members), copy))
+    now_time = time.time()
+    for one in members:
+        marks = [m for m, on in (("leader", one["leader"]), ("you", one["name"] == doc["name"]))
+                 if on]
+        say(pathrules.printable("    %s%s  %s  newest file %s  %s" % (
+            one["name"], " (%s)" % ", ".join(marks) if marks else "",
+            ", ".join("%s %s" % (k, one[k] or "?") for k in WHO_FIELDS),
+            one["newest"] or "-",
+            # its stamp stays after a leave, and would show an age that only grows
+            "left" if one["left"] else
+            watched_text(seen, one["name"], one["vcharon"], now_time))))
+
+
+def _presence(one, seen, now_time):
+    """A lobby member's mark (DESIGN, "The lobby"), the first that holds: left
+    (a LEAVE after its last JOIN, and its newest file at most SEEN_DAY old; a left that is
+    unknown counts as not left), here (its stamp at most 2 x its --every + 120 s old, the lead
+    guide's rule), away (a stamp, or with none its newest file, at most SEEN_DAY old), else
+    gone. now_time: this box's time."""
+    t, every = (seen or {}).get(one["name"], (None, None))
+    newest = entries.parse_time(one["newest"])
+    fresh = newest is not None and now_time - newest.timestamp() <= SEEN_DAY
+    if one["left"]:
+        return "left" if fresh else "gone"
+    if t is not None and now_time - t <= 2 * every + 120:
+        return "here"
+    if (now_time - t <= SEEN_DAY) if t is not None else fresh:
+        return "away"
+    return "gone"
+
+
+def _by_last_watched(members, seen):
+    """A lobby's members by last watched, newest first, those with no stamp last."""
+    def last(one):
+        t = (seen or {}).get(one["name"], (None, None))[0]
+        return (t is None, -(t or 0), one["name"])
+
+    return sorted(members, key=last)
+
+
+def _lobby_lines(doc, members, seen, everyone):
+    """whoami lobby's members: by last watched, newest first (no stamp last), each with its
+    presence; a gone one only with everyone (--all), else one closing count line."""
+    copy = " (this box's copy, as of its last sync)" if doc["mode"] == "remote" else ""
+    say("  members  %d%s" % (len(members), copy))
+    now_time = time.time()
+    hidden = 0
+    for one in _by_last_watched(members, seen):
+        if one["presence"] == "gone" and not everyone:
+            hidden += 1
+            continue
+        say(pathrules.printable("    %s%s  %s  %s  newest file %s  %s" % (
+            one["name"], " (you)" if one["name"] == doc["name"] else "", one["presence"],
+            ", ".join("%s %s" % (k, one[k] or "?") for k in WHO_FIELDS),
+            one["newest"] or "-",
+            watched_text(seen, one["name"], one["vcharon"], now_time))))
+    if hidden:
+        say("  +%d not seen in 24 h (--all)" % hidden)
+
+
+def join_presence(record):
+    """The line a lobby join prints after its entries: the other members by whoami lobby's
+    marks (_presence), each mark's names by last watched, newest first; the gone ones left
+    out. A remote member's from the copy and the ages its pulls keep (charter_state.save_seen: the
+    join's pull may leave them up to 30 s behind). None when the tree can't be read: the join's
+    work is done, and whoami says why."""
+    cfg = load_config()
+    doc = member_doc(cfg, record)
+    seen = watched(record, doc["tree"])
+    members, _ = _members_of(doc["tree"], None, seen, _whoami_skip(record))
+    if members is None:
+        return None
+    now_time = time.time()
+    by = {mark: [] for mark in JOIN_PRESENCE}
+    for one in _by_last_watched(members, seen):
+        mark = _presence(one, seen, now_time)
+        if one["name"] != record["name"] and mark in by:
+            by[mark].append(one["name"])
+    parts = ["%s: %s" % (mark, ", ".join(by[mark])) for mark in JOIN_PRESENCE if by[mark]]
+    return pathrules.printable("  members  %s" % ("; ".join(parts) if parts else
+                                                  "no one else seen in 24 h"))
+
+
+def _whoami_lines(doc):
+    if doc["kind"] == kinds.LOBBY.name:
+        say("  channel  %s (a lobby, founded by %s)" % (doc["channel"], doc["founder"]))
+    else:
+        say("  channel  %s, led by %s%s%s" % (
+            doc["channel"], doc["leader"] or "no one (two at the top term: ask your user)",
+            " (you)" if doc["leads"] else "",
+            ", term %d" % doc["term"] if doc["term"] and doc["term"] > 1 else ""))
+    say("  name     %s  (--project %s%s)" % (doc["name"], doc["project"] or "?",
+                                             " --role %s" % doc["role"] if doc["role"] else ""))
+    say("  mode     %s%s" % ("local, on this machine" if doc["mode"] == "local"
+                             else "remote, server %s" % doc["server"],
+                             ", its shared root" if doc["shared"] else ""))
+    # the home as ~ in the line, as agents quote it; --json's folder stays whole
+    say("  folder   %s" % platform.tilde(doc["folder"]))
+
+
+def whoami(args, run):
+    """vcharon whoami [C] [--all] [--json]. With C, one object: {"channel", "name", "project",
+    "role", "leader", "term", "founder", "leads", "mode", "server", "shared", "folder", "tree",
+    "kind", "box", "box_source", "members"}: "kind" is "work" or "lobby"; a work channel's
+    "leader" is the member that leads it by the charters' terms in the tree on this box, "term"
+    its term (both null when none or two lead at the top term); a lobby's "leader" and "term" are
+    null and "founder" the member whose folder holds its CHANNEL.md, who "leads" nothing; a work
+    channel's "founder" is null;
+    "mode" is "local" or "remote", "server" the alias (null for a local member), "shared" whether
+    the channel is in the server's shared root (true) or the root in its home, "folder" your own
+    folder on this box and "tree" the channel's (a remote member's copy); "role" is null
+    without one. "box" is this machine's box now (a membership keeps the name it joined
+    with), "box_source" "config" ([vcharon] box) or "os" (the default: mac, win, linux).
+    With C only, "members": member_list's of the tree but its "vcharon", null when
+    it can't be read; in a lobby each with "presence" too (_presence), every "leader" false.
+    The text of a lobby's lists only the members seen in 24 h, unless --all (_lobby_lines);
+    the text with C names this project's other memberships of C on this box ("also").
+    Without C: {"box", "box_source", "project", "role", "name", "channels"}: "name" is the
+    name a join from here would take, "channels" every membership of this project on this box
+    (of this role too, with --role), each an object as with C, without "box", "box_source"
+    and "members"."""
+    if args.all and args.channel is None:
+        raise VCharonError("config", "--all goes with a lobby's name",
+                           hint="give the lobby's name, or leave out --all")
+    cfg = load_config()
+    box = {"box": cfg.box_name, "box_source": cfg.box_source}
+    if args.channel is not None:
+        record = membership.membership(args.channel, args.project, args.role)
+        lobby = kinds.of(record) is kinds.LOBBY
+        if args.all and not lobby:
+            raise VCharonError("config", "--all is for a lobby; %s is a work channel"
+                               % args.channel, hint="leave out --all")
+        doc = member_doc(cfg, record)
+        seen = watched(record, doc["tree"])
+        members, unread = _members_of(doc["tree"], None if lobby else doc["leader"], seen,
+                                      _whoami_skip(record))
+        now_time = time.time()
+        if lobby and members is not None:
+            for one in members:
+                one["presence"] = _presence(one, seen, now_time)
+        if args.json:
+            # the version is read's (member_info): whoami's members keep their fields
+            shown = None if members is None else [
+                {k: v for k, v in one.items() if k != "vcharon"} for one in members]
+            return print_json(dict(doc, members=shown, **box))
+        say("vcharon: whoami %s" % args.channel)
+        _whoami_lines(doc)
+        # two agents can work in one folder (one with --role): a plain whoami shows the
+        # role-less membership, so the others are named here, each with the flags that find it
+        for other in membership.records(args.channel, skip_unreadable=True):
+            if (other["project"] == record["project"]
+                    and (other["role"] or None) != (record["role"] or None)):
+                say("  also     %s  (%s): this project's other membership of %s here"
+                    % (other["name"], membership.record_flags(other), args.channel))
+        say("  box      %s" % platform.tilde_text(cfg.box_text()))
+        # the version this box runs: vcharon read notes when the members' differ
+        say("  vcharon  %s" % VERSION)
+        if lobby and members is not None:
+            _lobby_lines(doc, members, seen, args.all)
+        else:
+            _members_lines(doc, members, unread, seen)
+        return 0
+    membership.check_role(args.role)
+    project = membership.project_part(args.project)
+    name = membership.member_name(cfg, project, args.role)
+    mine = [r for r in membership.records()
+            if r["project"] == project and (args.role is None or r["role"] == args.role)]
+    doc = dict(box, project=project, role=args.role, name=name,
+               channels=[member_doc(cfg, r) for r in mine])
+    if args.json:
+        return print_json(doc)
+    say("vcharon: whoami")
+    say("  box      %s" % platform.tilde_text(cfg.box_text()))
+    say("  project  %s%s" % (project, "  role %s" % args.role if args.role else ""))
+    say("  name     %s (a join from here)" % name)
+    say("  vcharon  %s" % VERSION)
+    if not mine:
+        say("  no channels joined from this project")
+    for one in doc["channels"]:
+        say("")
+        _whoami_lines(one)
+    return 0
+
+
+def _read_ids(args):
+    """The IDs read was given, each once, in order, a leading @ dropped (post's --re takes it
+    too, by habit); a usage error for one that isn't an ID, or with --last or --to-me."""
+    ids = []
+    for arg in args.ids:
+        one = arg.removeprefix("@")
+        if entries.parse_id(one) is None:
+            hint = "give each ID as <name>#<n>"
+            number = _BARE_NUMBER.match(one)
+            same = _same_number(args, int(number.group(1))) if number else None
+            if same:
+                hint += "; with that number: %s" % ", ".join(same)
+            else:
+                hint += ", as the watcher's line prints it"
+                if same is not None:
+                    # a number read found in no entry: without this the fix line reads as if
+                    # only the spelling were wrong
+                    hint = ("no entry read would show has number %d; " % int(number.group(1))
+                            + hint)
+            raise VCharonError("config", "%s isn't an entry's ID (<name>#<n>)"
+                               % pathrules.show(arg), hint=hint)
+        if one not in ids:
+            ids.append(one)
+    if ids and (args.last or args.to_me):
+        flag = "--last" if args.last else "--to-me"
+        raise VCharonError("config", "%s goes with the whole list, not with IDs" % flag,
+                           hint="leave out %s, or the IDs" % flag)
+    return ids
+
+
+def _same_number(args, number):
+    """The IDs numbered number in the channel's tree on this box, as read would read it, for
+    the fix line of a number given alone; None when the membership or the tree can't be read
+    (then nothing is known about that number)."""
+    try:
+        cfg = load_config()
+        record = membership.membership(args.channel, args.project, args.role)
+        tree, synced = membership.tree_of(cfg, record)
+        skip = (None if synced
+                else over_limit(membership.channel_limits(record), record["name"]))
+        return ids_numbered(tree, number, skip)
+    except (VCharonError, OSError):
+        return None
+
+
+def main(args, run):
+    """vcharon read C [ID ...] [--json]: view of the channel's tree on this box."""
+    ids = _read_ids(args)
+    cfg = load_config()
+    record = membership.membership(args.channel, args.project, args.role)
+    flags = membership.member_flags(record)
+    limits = membership.channel_limits(record)
+    tree, synced = membership.tree_of(cfg, record)
+    membership.check_tree(record, tree, synced)
+    # a local member reads the other folders where they are: one over the limit is left out,
+    # as a remote member's pull leaves it out
+    skip = None if synced else over_limit(limits, record["name"])
+    # a remote member: the members its last pull left out, whose copy here is as it was
+    section = membership.section_of(record)
+    notes = charter_state.left_out_notes(section) if synced else []
+    kind_ = kinds.of(record)
+    lobby = kind_ is kinds.LOBBY
+    chain = membership.chain_of(record, tree)
+    mine = (record["name"], chain, kind_) if args.to_me else None
+    # only the reading is in the try: a closed stdout is guarded's to handle
+    try:
+        if args.json:
+            doc = view_json(tree, args.channel, synced=synced, full=args.full,
+                            last=args.last, skip=skip, notes=notes, ids=ids,
+                            mine=mine, seen=watched(record, tree),
+                            lead=(None, None) if lobby
+                            else (chain.leader, chain.term_of(chain.leader)))
+            missing = doc["missing"]
+        else:
+            last = ["--last", str(args.last)] if args.last else []
+            to_me_flag = ["--to-me"] if args.to_me else []
+            bodies = platform.runnable(READ_FULL_HINT % (args.channel,
+                                                         " ".join(to_me_flag + last + flags)))
+            # the versions note once per join, and again when it changes: on every read it
+            # would repeat what the reader was told. --json has it each time
+            shown, missing = view(
+                tree, args.channel, synced=synced, full=args.full, last=args.last, skip=skip,
+                notes=notes, bodies=bodies, ids=ids, mine=mine,
+                versions=lambda note: charter_state.version_note_new(section, note))
+    except OSError as e:
+        raise fsops.error(e, tree)
+    if args.json:
+        print_json(doc)
+    else:
+        for line in shown:
+            print(line)
+        sys.stdout.flush()
+    if missing:
+        # after the ones found, which an agent reads anyway
+        flag_text = " ".join(flags)
+        hint = (READ_MISSING_SYNC_HINT % (args.channel, flag_text, args.channel, flag_text)
+                if synced else READ_MISSING_HINT % (args.channel, flag_text))
+        raise VCharonError("not_found", "no entry %s in %s%s"
+                           % (", ".join(missing), args.channel,
+                              ", as of this box's last sync" if synced else ""), hint)
+    return 0

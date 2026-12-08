@@ -180,7 +180,8 @@ src/vcharon/
   cli.py           the command line: verbs, output, exit codes                       client
   command.py       the run context, error output and signals                         client
   sync.py          the sync runner: jobs, state, sessions and repeated rounds         client
-  channel_cmd.py   list, create, join, leave, close: names, records, sections         client
+  channel_cmd/     list_cmd.py, join_cmd.py, leave_cmd.py, lead_cmd.py                client
+  membership.py    member names, records, sections, watcher locks, channel client     client
   channels.py      the channel root: list, claim, release, remove                    both
   charter.py       a channel's format and limits, from CHANNEL.md                    both
   charter_state.py client caches: skipped folders, watched ages and version notes     client
@@ -204,7 +205,7 @@ src/vcharon/
   platform.py      OS name, folders, machine and client id, how this install runs     both
   log.py           log files                                                          client
   plugins/         path.py (source), dir.py (sink)                                    both
-  mailbox/         post.py, read.py, watch.py: the verbs behind post, read, watch     client
+  mailbox/         snapshot.py, post.py, read.py, watch.py: mailbox verbs & snapshots client
   guide/           the agent guide, one .md file per topic                            client
   skill/           SKILL.md, which vcharon skill install writes                       client
 tests/             unittest, standard library only; shared helpers in util.py
@@ -2431,7 +2432,7 @@ line of text>` for the agent or its user.
 - A server's fix line that points at `list` is the client's to word: the helper never knows the
   alias it was reached by, so it sends a plain text (`channels.NO_CHANNEL_FIX` and the two
   beside it), and the client puts `vcharon list --server ALIAS` or `vcharon list --local` in
-  its place (`channel_cmd.LIST_FIXES`). Why: `vcharon list` alone doesn't run.
+  its place (`membership.LIST_FIXES`). Why: `vcharon list` alone doesn't run.
 - The tests parse every command-form fix line back with the command line's own parser.
 
 ### Running watchers

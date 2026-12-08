@@ -35,12 +35,12 @@ HIDDEN = ("symlinks", "mailbox_me", "max_bytes", "max_files")
 
 NAME_HINT = "rename it at the source"
 LINKS_HINT = "remove them at the source"
-# a directory below the root it can't list; a mailbox job swaps this one (cli._mailbox_hint),
+# a directory below the root it can't list; a mailbox job swaps this one (sync._mailbox_hint),
 # which tells it from ROOT_LIST_HINT by its text, so the two must differ
 LIST_HINT = "fix its permissions at the source"
 # the root itself, which no mailbox writer fixes
 ROOT_LIST_HINT = "fix its permissions"
-# a missing root; a channel section's down swaps it (channel_cmd.CHANNEL_GONE_HINT)
+# a missing root; a channel section's down swaps it (membership.CHANNEL_GONE_HINT)
 MISSING_HINT = "check the path"
 # a sync gives every state_mismatch its own hint, which names the job
 STATE_HINT = "check the target; then reset the job's state, and run it with --full"

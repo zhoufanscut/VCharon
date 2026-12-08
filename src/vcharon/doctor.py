@@ -46,6 +46,7 @@ from . import (
     fsops,
     install,
     keys,
+    membership,
     platform,
     plugin,
     skill,
@@ -427,14 +428,13 @@ SHARED_NOT_MADE = ("not made yet; the first create --shared (or a lobby's first 
 
 
 def shared_check(rep, server):
-    """The shared row of this machine or a server (a channel_cmd server object): read through
-    list's own listing (channel_cmd._shared_listing), which checks the folders and creates
+    """The shared row of this machine or a server (a membership server object): read through
+    list's own listing (membership.shared_listing), which checks the folders and creates
     nothing (DESIGN, "The shared root"). No row on a host that can't have one. A folder that
     fails the checks is a warn, as in list: only a user of --shared needs it, and its owner
     fixes it."""
-    from . import channel_cmd
     try:
-        twin, listing, problem = channel_cmd._shared_listing(server)
+        twin, listing, problem = membership.shared_listing(server)
     except VCharonError as e:
         twin, listing, problem = None, None, e
     where = ("this machine's shared root" if server.ssh is None
@@ -655,12 +655,11 @@ def _made_by_the_run(job, level, message, fix):
         saved = state.load(section + ".up")
     except VCharonError:
         saved = None
-    from . import channel_cmd
     channel = job.mailbox.channel
-    flags = channel_cmd.name_flags(channel, job.mailbox.me)
+    flags = membership.name_flags(channel, job.mailbox.me)
     if saved is not None and isinstance(saved.source, dict) and saved.source.get("sent"):
         return (level, "%s, but %s.up has sent files from it" % (message, section),
-                channel_cmd.rejoin_hint(channel, job.ssh, job.mailbox.me))
+                membership.rejoin_hint(channel, job.ssh, job.mailbox.me))
     return "ok", "%s yet; vcharon sync %s %s makes it" % (message, channel, flags), None
 
 
@@ -706,10 +705,9 @@ def main(args, run):
     _agent(rep, agent, dests)
     _dirs(rep)
     claimer_source = _machine(rep)
-    from . import channel_cmd
     if fsops.LINUX:
         # only Linux can have a shared root; elsewhere no row, and no second machine id read
-        shared_check(rep, channel_cmd._Local(log))
+        shared_check(rep, membership.LocalServer(log))
     servers = []
     for d in dests:
         # a locked key's FAIL line says to run vcharon key: the doctor never prompts
@@ -719,7 +717,7 @@ def main(args, run):
             hello = _server(rep, d, session) if logged_in else None
             if hello is not None:
                 servers.append(server_json(d.dest, hello))
-                shared_check(rep, channel_cmd._Remote(session, d.dest, hello, log))
+                shared_check(rep, membership.RemoteServer(session, d.dest, hello, log))
             for job in d.jobs:
                 _job(rep, job, session if hello is not None else None, hello, log)
     say(rep.last_line(time.monotonic() - started))

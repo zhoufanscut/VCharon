@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import string
 import sys
 import time
@@ -15,8 +14,6 @@ from . import (
     channel_cmd,
     channels,
     charter,
-    charter_state,
-    command,
     config,
     doctor,
     entries,
@@ -24,10 +21,10 @@ from . import (
     guide,
     install,
     keys,
+    membership,
     pathrules,
     platform,
     plugin,
-    proto,
     skill,
     ssh,
     sync,
@@ -35,7 +32,7 @@ from . import (
 
 # `run` is the name of Run objects here.
 from . import kind as kinds
-from .command import Run, guarded, load_config, print_json, say, utf8_output
+from .command import Run, guarded, load_config, say, utf8_output
 from .log import Log
 from .mailbox import post as post_mod
 from .mailbox import read as read_mod
@@ -514,296 +511,12 @@ def _usage(message, hint):
 def _membership(args):
     """(the record of the membership args mean, the flags that find it again): DESIGN,
     "Which membership"."""
-    record = channel_cmd.membership(args.channel, args.project, args.role)
-    role = record["role"]
-    return record, ["--project", record["project"]] + (["--role", role] if role else [])
-
-
-def _section(record):
-    return "%s.%s" % (record["channel"], record["name"])
-
-
-def _tree(cfg, record):
-    """(the channel's tree on this box, whether it's a remote member's copy): a local member's
-    channel folder, or a remote member's local tree."""
-    if record["ssh"] is None:
-        return os.path.abspath(os.path.expanduser(record["remote"])), False
-    return config.mailbox_of(_section(record), cfg)[0], True
-
-
-def _member_doc(cfg, record):
-    """whoami's object of one membership (see _whoami)."""
-    name = record["name"]
-    try:
-        tree, _ = _tree(cfg, record)
-    except VCharonError:
-        # the section is gone; where it would be
-        tree = plugin.Ctx("local").resolve(channel_cmd.local_text(_section(record)),
-                                           "mailbox.local")
-    kind_ = kinds.of(record)
-    # a lobby has no leader: the record's leader is its founder, who leads nothing
-    lobby = kind_ is kinds.LOBBY
-    # a work channel's by the charters' terms in the tree (the record's while it holds none):
-    # a handoff moves the lead, and only the taker's record follows it
-    chain = None if lobby else _chain(record, tree)
-    return {"channel": record["channel"], "name": name, "project": record["project"],
-            "role": record["role"], "leader": None if lobby else chain.leader,
-            "term": None if lobby else chain.term_of(chain.leader),
-            "founder": record["leader"] if lobby else None,
-            "leads": not lobby and chain.leader == name,
-            "mode": "local" if record["ssh"] is None else "remote", "server": record["ssh"],
-            "shared": channel_cmd._is_shared(record),
-            "folder": os.path.join(tree, name), "tree": tree, "kind": kind_.name}
-
-
-def _chain(record, tree):
-    """The work channel's charter.Chain of the tree on this box, the record's leader while it
-    holds no charter (a remote member before its first pull)."""
-    return charter.chain(tree, record["leader"])
+    record = membership.membership(args.channel, args.project, args.role)
+    return record, membership.member_flags(record)
 
 
 def _whoami(args, run):
-    """vcharon whoami [C] [--all] [--json]. With C, one object: {"channel", "name", "project",
-    "role", "leader", "term", "founder", "leads", "mode", "server", "folder", "tree", "kind",
-    "box", "box_source", "members"}: "kind" is "work" or "lobby"; a work channel's "leader" is
-    the member that leads it by the charters' terms in the tree on this box, "term" its term
-    (both null when none or two lead at the top term); a lobby's "leader" and "term" are null
-    and "founder" the member whose folder holds its CHANNEL.md, who "leads" nothing; a work
-    channel's "founder" is null;
-    "mode" is "local" or "remote", "server" the alias (null for a local member), "shared" whether
-    the channel is in the server's shared root (true) or the root in its home, "folder" your own
-    folder on this box and "tree" the channel's (a remote member's copy); "role" is null
-    without one. "box" is this machine's box now (a membership keeps the name it joined
-    with), "box_source" "config" ([vcharon] box) or "os" (the default: mac, win, linux).
-    With C only, "members": read_mod.member_list's of the tree but its "vcharon", null when
-    it can't be read; in a lobby each with "presence" too (_presence), every "leader" false.
-    The text of a lobby's lists only the members seen in 24 h, unless --all (_lobby_lines);
-    the text with C names this project's other memberships of C on this box ("also").
-    Without C: {"box", "box_source", "project", "role", "name", "channels"}: "name" is the
-    name a join from here would take, "channels" every membership of this project on this box
-    (of this role too, with --role), each an object as with C, without "box", "box_source"
-    and "members"."""
-    if args.all and args.channel is None:
-        raise _usage("--all goes with a lobby's name", "give the lobby's name, or leave out "
-                     "--all")
-    cfg = load_config()
-    box = {"box": cfg.box_name, "box_source": cfg.box_source}
-    if args.channel is not None:
-        record, _ = _membership(args)
-        lobby = kinds.of(record) is kinds.LOBBY
-        if args.all and not lobby:
-            raise _usage("--all is for a lobby; %s is a work channel" % args.channel,
-                         "leave out --all")
-        doc = _member_doc(cfg, record)
-        seen = _watched(record, doc["tree"])
-        members, unread = _members_of(doc["tree"], None if lobby else doc["leader"], seen,
-                                      _whoami_skip(record))
-        now = time.time()
-        if lobby and members is not None:
-            for one in members:
-                one["presence"] = _presence(one, seen, now)
-        if args.json:
-            # the version is read's (member_info): whoami's members keep their fields
-            shown = None if members is None else [
-                {k: v for k, v in one.items() if k != "vcharon"} for one in members]
-            return print_json(dict(doc, members=shown, **box))
-        say("vcharon: whoami %s" % args.channel)
-        _whoami_lines(doc)
-        # two agents can work in one folder (one with --role): a plain whoami shows the
-        # role-less membership, so the others are named here, each with the flags that find it
-        for other in channel_cmd.records(args.channel, skip_unreadable=True):
-            if (other["project"] == record["project"]
-                    and (other["role"] or None) != (record["role"] or None)):
-                say("  also     %s  (%s): this project's other membership of %s here"
-                    % (other["name"], channel_cmd.record_flags(other), args.channel))
-        say("  box      %s" % platform.tilde_text(cfg.box_text()))
-        # the version this box runs: vcharon read notes when the members' differ
-        say("  vcharon  %s" % VERSION)
-        if lobby and members is not None:
-            _lobby_lines(doc, members, seen, args.all)
-        else:
-            _members_lines(doc, members, unread, seen)
-        return 0
-    channel_cmd.check_role(args.role)
-    project = channel_cmd.project_part(args.project)
-    name = channel_cmd.member_name(cfg, project, args.role)
-    mine = [r for r in channel_cmd.records()
-            if r["project"] == project and (args.role is None or r["role"] == args.role)]
-    doc = dict(box, project=project, role=args.role, name=name,
-               channels=[_member_doc(cfg, r) for r in mine])
-    if args.json:
-        return print_json(doc)
-    say("vcharon: whoami")
-    say("  box      %s" % platform.tilde_text(cfg.box_text()))
-    say("  project  %s%s" % (project, "  role %s" % args.role if args.role else ""))
-    say("  name     %s (a join from here)" % name)
-    say("  vcharon  %s" % VERSION)
-    if not mine:
-        say("  no channels joined from this project")
-    for one in doc["channels"]:
-        say("")
-        _whoami_lines(one)
-    return 0
-
-
-def _members_of(tree, leader, seen, skip=None):
-    """(whoami C's members of the tree, read_mod.member_list's; None and why when the tree
-    can't be read). whoami says who you are first: a tree it can't list is a line, not an
-    error."""
-    try:
-        return read_mod.member_list(tree, leader, seen, skip), None
-    except OSError as e:
-        return None, e.strerror or str(e)
-
-
-def _whoami_skip(record):
-    """member_list's skip for whoami C: the folders whose entries it doesn't read for
-    "left", as read leaves them out. A remote member's copy: none (its pull left out a folder
-    over the limits already). A local member: another member's folder over the channel's
-    limits (_over_limit); when the record's limits can't be read, every other member's, since
-    whoami never fails on the channel and has no limit to go by."""
-    if record["ssh"] is not None:
-        return None
-    try:
-        limits = channel_cmd.channel_limits(record)
-    except VCharonError:
-        me = record["name"]
-        return lambda path, member: None if member == me else "no limits"
-    return _over_limit(limits, record["name"])
-
-
-def _watched(record, tree):
-    """The members' last-watched stamps, {name: (time on this box, --every seconds)}: a remote
-    member's as its last pull brought them (charter_state.load_seen), a local member's from the
-    stamps beside the channel root; {} for none, or when they can't be read (they only add
-    to whoami and read --json)."""
-    if record["ssh"] is not None:
-        return charter_state.load_seen(_section(record))
-    now = time.time()
-    try:
-        got = channels.list_seen(os.path.dirname(tree), record["channel"], now)
-    except OSError:
-        return {}
-    return {name: (now - age, channels.parse_pace(pace)[1])
-            for name, (age, pace) in got.items()}
-
-
-def _members_lines(doc, members, unread, seen):
-    """whoami C's members, one line each: who writes in the channel (of the members' files it
-    shows only MEMBER.md #1's fields, and of their entries only whether each one left), and
-    when each one's watcher last pulled it (read_mod.watched_text), or "left". A remote member's are
-    this box's copy, the ages as of its last sync."""
-    copy = " (this box's copy, as of its last sync)" if doc["mode"] == "remote" else ""
-    if members is None:
-        say("  members  can't read %s: %s" % (platform.tilde(doc["tree"]), unread))
-        return
-    say("  members  %d%s" % (len(members), copy))
-    now = time.time()
-    for one in members:
-        marks = [m for m, on in (("leader", one["leader"]), ("you", one["name"] == doc["name"]))
-                 if on]
-        say(pathrules.printable("    %s%s  %s  newest file %s  %s" % (
-            one["name"], " (%s)" % ", ".join(marks) if marks else "",
-            ", ".join("%s %s" % (k, one[k] or "?") for k in read_mod.WHO_FIELDS),
-            one["newest"] or "-",
-            # its stamp stays after a leave, and would show an age that only grows
-            "left" if one["left"] else
-            read_mod.watched_text(seen, one["name"], one["vcharon"], now))))
-
-
-# a lobby's members whoami lists without --all: those seen in this many seconds
-SEEN_DAY = 24 * 3600
-
-
-def _presence(one, seen, now):
-    """A lobby member's mark (DESIGN, "The lobby"), the first that holds: left
-    (a LEAVE after its last JOIN, and its newest file at most SEEN_DAY old; a left that is
-    unknown counts as not left), here (its stamp at most 2 x its --every + 120 s old, the lead
-    guide's rule), away (a stamp, or with none its newest file, at most SEEN_DAY old), else
-    gone. now: this box's time."""
-    t, every = (seen or {}).get(one["name"], (None, None))
-    newest = entries.parse_time(one["newest"])
-    fresh = newest is not None and now - newest.timestamp() <= SEEN_DAY
-    if one["left"]:
-        return "left" if fresh else "gone"
-    if t is not None and now - t <= 2 * every + 120:
-        return "here"
-    if (now - t <= SEEN_DAY) if t is not None else fresh:
-        return "away"
-    return "gone"
-
-
-def _by_last_watched(members, seen):
-    """A lobby's members by last watched, newest first, those with no stamp last."""
-    def last(one):
-        t = (seen or {}).get(one["name"], (None, None))[0]
-        return (t is None, -(t or 0), one["name"])
-
-    return sorted(members, key=last)
-
-
-def _lobby_lines(doc, members, seen, everyone):
-    """whoami lobby's members: by last watched, newest first (no stamp last), each with its
-    presence; a gone one only with everyone (--all), else one closing count line."""
-    copy = " (this box's copy, as of its last sync)" if doc["mode"] == "remote" else ""
-    say("  members  %d%s" % (len(members), copy))
-    now = time.time()
-    hidden = 0
-    for one in _by_last_watched(members, seen):
-        if one["presence"] == "gone" and not everyone:
-            hidden += 1
-            continue
-        say(pathrules.printable("    %s%s  %s  %s  newest file %s  %s" % (
-            one["name"], " (you)" if one["name"] == doc["name"] else "", one["presence"],
-            ", ".join("%s %s" % (k, one[k] or "?") for k in read_mod.WHO_FIELDS),
-            one["newest"] or "-",
-            read_mod.watched_text(seen, one["name"], one["vcharon"], now))))
-    if hidden:
-        say("  +%d not seen in 24 h (--all)" % hidden)
-
-
-# the marks a lobby join's members line names, in its order; gone ones it leaves out
-JOIN_PRESENCE = ("here", "away", "left")
-
-
-def join_presence(record):
-    """The line a lobby join prints after its entries: the other members by whoami lobby's
-    marks (_presence), each mark's names by last watched, newest first; the gone ones left
-    out. A remote member's from the copy and the ages its pulls keep (charter_state.save_seen: the
-    join's pull may leave them up to 30 s behind). None when the tree can't be read: the join's
-    work is done, and whoami says why."""
-    cfg = load_config()
-    doc = _member_doc(cfg, record)
-    seen = _watched(record, doc["tree"])
-    members, _ = _members_of(doc["tree"], None, seen, _whoami_skip(record))
-    if members is None:
-        return None
-    now = time.time()
-    by = {mark: [] for mark in JOIN_PRESENCE}
-    for one in _by_last_watched(members, seen):
-        mark = _presence(one, seen, now)
-        if one["name"] != record["name"] and mark in by:
-            by[mark].append(one["name"])
-    parts = ["%s: %s" % (mark, ", ".join(by[mark])) for mark in JOIN_PRESENCE if by[mark]]
-    return pathrules.printable("  members  %s" % ("; ".join(parts) if parts else
-                                                  "no one else seen in 24 h"))
-
-
-def _whoami_lines(doc):
-    if doc["kind"] == kinds.LOBBY.name:
-        say("  channel  %s (a lobby, founded by %s)" % (doc["channel"], doc["founder"]))
-    else:
-        say("  channel  %s, led by %s%s%s" % (
-            doc["channel"], doc["leader"] or "no one (two at the top term: ask your user)",
-            " (you)" if doc["leads"] else "",
-            ", term %d" % doc["term"] if doc["term"] and doc["term"] > 1 else ""))
-    say("  name     %s  (--project %s%s)" % (doc["name"], doc["project"] or "?",
-                                             " --role %s" % doc["role"] if doc["role"] else ""))
-    say("  mode     %s%s" % ("local, on this machine" if doc["mode"] == "local"
-                             else "remote, server %s" % doc["server"],
-                             ", its shared root" if doc["shared"] else ""))
-    # the home as ~ in the line, as agents quote it; --json's folder stays whole
-    say("  folder   %s" % platform.tilde(doc["folder"]))
+    return read_mod.whoami(args, run)
 
 
 def _stdin_bytes():
@@ -811,366 +524,11 @@ def _stdin_bytes():
 
 
 def _post(args, run):
-    """vcharon post C: an entry into a .md file of your own folder: RESULTS.md (a lobby's day
-    file), --file's, or the leader's STEPS.md (--steps). post() checks the file
-    (mailbox/post.py)."""
-    to, title, re_ = post_mod.check_args(args.to, args.title, args.re, args.body, args.file)
-    if args.steps and args.file is not None:
-        raise _usage("--steps is --file %s: give one of them" % post_mod.STEPS_FILE,
-                     "leave out --file, or --steps")
-    file = (post_mod.STEPS_FILE if args.steps
-            else post_mod.RESULTS_FILE if args.file is None else args.file)
-    parts = post_mod.file_parts(file)
-    if args.body is None and command.stdin_is_terminal():
-        # never wait for a body typed on the terminal: an agent would hang
-        raise _usage("no --body, and stdin is a terminal", "give --body TEXT, or the body on "
-                     "stdin: a file, or a quoted heredoc (<<'EOF')")
-    cfg = load_config()
-    record, flags = _membership(args)
-    kind_ = kinds.of(record)
-    steps = len(parts) == 1 and parts[0].casefold() == post_mod.STEPS_FILE.casefold()
-    if steps and not kind_.has_plan:
-        # a lobby has no plan: a usage error, as close and create of it are
-        raise _usage("a lobby has no plan",
-                     "post without %s" % ("--steps" if args.steps else "--file %s" % file))
-    # a lobby's day file is named here from this clock reading, for post()'s checks; the
-    # entry goes into the one of its heading's date, chosen under the post lock
-    today = kind_.day_file(entries.stamp(time.time()))
-    day = args.file is None and not args.steps and today is not None
-    if day:
-        parts = [today]
-    if args.no_sync and record["ssh"] is None:
-        raise _usage("--no-sync is for a remote member; you are a local member of %s"
-                     % args.channel, "leave out --no-sync")
-    limits = channel_cmd.channel_limits(record)
-    name = record["name"]
-    tree, synced = _tree(cfg, record)
-    if steps:
-        chain = _chain(record, tree)
-        if chain.leader != name:
-            # --steps, or --file STEPS.md at the top of the own folder: the leader's by the
-            # charters' terms, so a former leader's plan stays as it was
-            if chain.tied:
-                leader = charter.tied_text(args.channel, chain.tied, chain.term)
-            else:
-                leader = chain.leader or "MEMBER.md names none"
-            raise channel_cmd.channels.refused(
-                "%s is the leader's (%s): its plan" % (post_mod.STEPS_FILE, leader),
-                "leave out %s: your entries go into %s"
-                % ("--steps" if args.steps else "--file %s" % file, post_mod.RESULTS_FILE))
-    own = os.path.join(tree, name)
-    _check_tree(record, tree, synced, own)
-    post_mod.check_own(own, tree if synced else None)
-    # a remote member's missing own folder is post()'s to refuse, with the rejoin as its fix
-    path = (post_mod.file_below(own, parts, kind_) if os.path.isdir(own)
-            else os.path.join(own, *parts))
-    body = args.body if args.body is not None else post_mod.body_from(_stdin_bytes())
-    done = {}
-    id_, when = post_mod.post(path, name, to, title, re_, body, limits=limits,
-                              channel=args.channel, kind_=kind_, day=day, done=done)
-    if day:
-        parts = [os.path.basename(done["path"])]
-    # "into" the file, "to" the addressees, as leave's LEAVE line, so the file isn't read as
-    # an address
-    print("posted %s — %s into %s, to %s at %s" % (id_, title, "/".join([name] + parts),
-                                                   " ".join(done["to"]), when))
-    for removed in done["removed"]:
-        print(channel_cmd.REMOVED_OLD % (removed, kinds.KEEP_DAYS))
-    sys.stdout.flush()
-    for failed, why in done["failed"]:
-        print(channel_cmd.REMOVE_FAILED % (failed, kinds.KEEP_DAYS, why), file=sys.stderr)
-    sys.stderr.flush()
-    _warn_hosts(cfg, record, tree, id_, title, body)
-    if record["ssh"] is not None and not args.no_sync:
-        _send_post(args.channel, record, flags)
-    return 0
-
-
-def _ssh_hosts(cfg, records):
-    """The ssh aliases and host names this machine's vcharon uses: the host part of each join
-    record's server (records) and of each config job's destination (user@, ssh:// and :port
-    taken off), one of each name whatever its case."""
-    dests = [job.ssh for job in cfg.jobs.values()] + [r["ssh"] for r in records]
-    hosts = {}
-    for dest in dests:
-        if not isinstance(dest, str):
-            continue
-        host = dest.removeprefix("ssh://").rpartition("@")[2]
-        if host.startswith("["):
-            host = host[1:].partition("]")[0]
-        elif host.count(":") == 1:
-            host = host.partition(":")[0]
-        # a one-letter alias would match every "a" in a sentence
-        if len(host) > 1:
-            hosts.setdefault(host.casefold(), host)
-    return set(hosts.values())
-
-
-def _channel_words(cfg, channel, records, tree):
-    """The casefolded words a channel's entries name anyway: the channel's name, this box's,
-    and each '-'-joined run of parts of every member name (the tree's folders, records' names
-    and leaders), so a box, project or role is in it whole, plus the records' projects and
-    roles. records: this machine's records of the channel only. An alias that is one of these
-    is no news in an entry."""
-    names = [r[k] for r in records for k in ("name", "leader")]
-    try:
-        names += [n for n in os.listdir(tree) if os.path.isdir(os.path.join(tree, n))]
-    except OSError:
-        pass
-    words = {channel, cfg.box_name}
-    words.update(r[k] for r in records for k in ("project", "role") if r[k])
-    for name in names:
-        parts = name.split("-")
-        words.update("-".join(parts[i:j]) for i in range(len(parts))
-                     for j in range(i + 1, len(parts) + 1))
-    return {w.casefold() for w in words}
-
-
-def hosts_in(text, hosts):
-    """The names among hosts that text holds as a whole word, case-insensitively, as written in
-    hosts, sorted. A word goes on through ASCII letters, digits, '_' and '-', and through a '.'
-    with one of those after it: "devbox" is in "sent to devbox.", "me@devbox:22" and
-    "已发送到devbox。", but not in "devbox-2", "my-devbox" or "devbox.example.com" (a name of
-    its own, whose own entry in hosts matches it); never at a server:~ (platform.SERVER_HOME),
-    vcharon's own word for the server's home."""
-    found = set()
-    for host in hosts:
-        pattern = r"(?<![\w-])(?<![\w-]\.)%s(?![\w-])(?!\.[\w-])" % re.escape(host)
-        # ASCII: a name written next to Chinese text (no space between) is still a word
-        for m in re.finditer(pattern, text, re.IGNORECASE | re.ASCII):
-            # vcharon's own server:~ (a path under the server's home, quoted from its lines)
-            # names no host, even for an alias spelled "server"
-            if not text.startswith(platform.SERVER_HOME, m.start()):
-                found.add(host)
-                break
-    return sorted(found)
-
-
-# the rules keep machine details out of a channel (the guide's rules topic); a post's own
-# command line is the one place vcharon can see one going in, so it warns there
-HOST_WARN = ("WARN entry %s names %s: an ssh alias or host name this machine uses; the rules keep "
-             "ssh aliases and host names out of the channel")
-HOST_FIX = ("  fix: if that is the ssh alias, post a correction entry without it, with --re %s; "
-            "if it names something else here, nothing to do")
-
-
-def _warn_hosts(cfg, record, tree, id_, title, body):
-    """A WARN on stderr when the posted entry's title or body names an ssh alias or host
-    name of this machine's vcharon (_ssh_hosts), other than a word the channel names anyway
-    (_channel_words): the entry stands, and a correction is a new entry. The user sees the
-    name on its own terminal only. Never fails: a record that can't be read only leaves its
-    names out, since the entry is written already."""
-    records = channel_cmd.records(skip_unreadable=True)
-    # only this channel's: a project or role of another channel's membership isn't named in
-    # this one's entries, so an alias equal to it still warns
-    known = _channel_words(cfg, record["channel"],
-                           [r for r in records if r["channel"] == record["channel"]], tree)
-    hosts = {h for h in _ssh_hosts(cfg, records) if h.casefold() not in known}
-    found = hosts_in("%s\n%s" % (title, body), hosts)
-    if found:
-        print(HOST_WARN % (id_, ", ".join(found)), file=sys.stderr)
-        print(HOST_FIX % id_, file=sys.stderr)
-        sys.stderr.flush()
-
-
-def _check_tree(record, tree, synced, own=None):
-    """A local member's channel folder that is gone (the channel closed), or its own folder own
-    in it (a post's): refused with the leave command, as the watcher refuses it. A rejoin can't
-    bring either back (join refuses a record whose folder the channel no longer has), and
-    reading or posting into nothing would only say "no such file". A remote member's copy stays
-    until its leave."""
-    if synced:
-        return
-    channel, name = record["channel"], record["name"]
-    # the own folder is lstat'ed: a link there, dangling or not, is check_own's to refuse
-    for path, what, look in [(tree, "the channel folder %s is gone", os.stat),
-                             (own, "your folder %s in the channel is gone", os.lstat)]:
-        if path is None:
-            continue
-        # only a folder that isn't there is gone, as the watcher decides: a stat refused for
-        # another reason (a parent's permissions) is that error, never the leave fix
-        try:
-            look(path)
-            continue
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            raise fsops.error(e, path) from None
-        raise VCharonError("not_found", what % path,
-                           channel_cmd.CHANNEL_GONE_HINT
-                           % (channel, channel_cmd.name_flags(channel, name, record)))
-
-
-# a failed send's fix when the server may answer later: the entry waits for the next sync
-SEND_LATER_HINT = ("  fix: the entry is saved in your folder; your watcher sends it, or once the "
-                   "server answers, run: vcharon sync %s")
-# any other failure's: the up job's own fix, since no sync can send it until that is done
-SEND_BLOCKED_HINT = "  fix: the entry is saved in your folder, but no sync sends it until: %s"
-
-
-def _send_post(channel, record, flags):
-    """A remote member's post goes to the server at once: its section's up job, in this
-    process, its sync lines kept back. The entry is written already, so nothing here fails the
-    post: a running watcher's round holds the job's lock and sends it itself (a note), and any
-    other failure is a WARN with its error. A short-lived failure (command.RETRYABLE_CODES:
-    the connection, a file changed during the run, an aborted run) or one with no fix says the
-    entry waits for the next sync; any other, such as a closed channel or a name the
-    server refuses, gives the job's own fix, since no later sync gets past it."""
-    job = _section(record) + ".up"
-    code, error_code, message, hint, log = sync.run_quiet(job)
-    if code == 0:
-        say("sent to %s" % record["ssh"])
-        return
-    if code == proto.EXIT["busy"]:
-        print("note: a sync of %s is running (your watcher's): it sends the entry"
-              % channel, file=sys.stderr)
-        return
-    if error_code is not None:
-        first = (platform.tilde_text(message).splitlines() or [""])[0] if message else ""
-        summary = "%s: %s" % (error_code, first)
-    else:
-        summary = "vcharon sync of %s exited with %d" % (job, code)
-    print("WARN not sent to %s: %s" % (record["ssh"], summary), file=sys.stderr)
-    # the short-lived errors (the connection, a file changed during the run, an aborted run)
-    # go away by themselves, so the next sync sends the entry
-    if hint is None or error_code in command.RETRYABLE_CODES:
-        fix = SEND_LATER_HINT % " ".join([channel] + flags)
-    else:
-        fix = SEND_BLOCKED_HINT % proto.shown_hint(hint)
-    print(platform.runnable(fix), file=sys.stderr)
-    if log:
-        print("  log: %s" % platform.tilde(log), file=sys.stderr)
-
-
-# the short read's last line: it lists titles only, and agents in a channel run didn't find
-# how to see an entry's body. The same --last and membership flags, so it shows those entries
-READ_FULL_HINT = "  note: to see the bodies: vcharon read %s --full %s"
-
-
-# an ID read can't find: the list shows every entry, and a remote member's copy may not hold
-# one just posted. " ; " sets the commands apart, so that no mark sticks to a flag's value
-READ_MISSING_HINT = "check the ID in the whole list: vcharon read %s %s"
-READ_MISSING_SYNC_HINT = ("if it was just posted, sync, then read it again: vcharon sync %s %s "
-                          "; else check the ID in the whole list: vcharon read %s %s")
-
-
-# a number alone (19, #19): every member numbers its own entries, so it names no entry
-# (capped: a longer one is no entry's number, and gets the usual fix line)
-_BARE_NUMBER = re.compile(r"\A#?([1-9][0-9]{0,17})\Z")
-
-
-def _read_ids(args):
-    """The IDs read was given, each once, in order, a leading @ dropped (post's --re takes it
-    too, by habit); a usage error for one that isn't an ID, or with --last or --to-me."""
-    ids = []
-    for arg in args.ids:
-        one = arg.removeprefix("@")
-        if entries.parse_id(one) is None:
-            hint = "give each ID as <name>#<n>"
-            number = _BARE_NUMBER.match(one)
-            same = _same_number(args, int(number.group(1))) if number else None
-            if same:
-                hint += "; with that number: %s" % ", ".join(same)
-            else:
-                hint += ", as the watcher's line prints it"
-                if same is not None:
-                    # a number read found in no entry: without this the fix line reads as if
-                    # only the spelling were wrong
-                    hint = ("no entry read would show has number %d; " % int(number.group(1))
-                            + hint)
-            raise _usage("%s isn't an entry's ID (<name>#<n>)" % pathrules.show(arg), hint)
-        if one not in ids:
-            ids.append(one)
-    if ids and (args.last or args.to_me):
-        flag = "--last" if args.last else "--to-me"
-        raise _usage("%s goes with the whole list, not with IDs" % flag,
-                     "leave out %s, or the IDs" % flag)
-    return ids
-
-
-def _same_number(args, number):
-    """The IDs numbered number in the channel's tree on this box, as read would read it, for
-    the fix line of a number given alone; None when the membership or the tree can't be read
-    (then nothing is known about that number)."""
-    try:
-        cfg = load_config()
-        record, _ = _membership(args)
-        tree, synced = _tree(cfg, record)
-        skip = (None if synced
-                else _over_limit(channel_cmd.channel_limits(record), record["name"]))
-        return read_mod.ids_numbered(tree, number, skip)
-    except (VCharonError, OSError):
-        return None
+    return post_mod.main(args, run, _stdin_bytes)
 
 
 def _read(args, run):
-    """vcharon read C [ID ...] [--json]: read_mod's view of the channel's tree on this box."""
-    ids = _read_ids(args)
-    cfg = load_config()
-    record, flags = _membership(args)
-    limits = channel_cmd.channel_limits(record)
-    tree, synced = _tree(cfg, record)
-    _check_tree(record, tree, synced)
-    # a local member reads the other folders where they are: one over the limit is left out,
-    # as a remote member's pull leaves it out
-    skip = None if synced else _over_limit(limits, record["name"])
-    # a remote member: the members its last pull left out, whose copy here is as it was
-    notes = charter_state.left_out_notes(_section(record)) if synced else []
-    lobby = kinds.of(record) is kinds.LOBBY
-    chain = _chain(record, tree)
-    mine = (record["name"], chain, kinds.of(record)) if args.to_me else None
-    # only the reading is in the try: a closed stdout is guarded's to handle
-    try:
-        if args.json:
-            doc = read_mod.view_json(tree, args.channel, synced=synced, full=args.full,
-                                     last=args.last, skip=skip, notes=notes, ids=ids,
-                                     mine=mine, seen=_watched(record, tree),
-                                     lead=(None, None) if lobby
-                                     else (chain.leader, chain.term_of(chain.leader)))
-            missing = doc["missing"]
-        else:
-            last = ["--last", str(args.last)] if args.last else []
-            to_me = ["--to-me"] if args.to_me else []
-            bodies = platform.runnable(READ_FULL_HINT % (args.channel,
-                                                         " ".join(to_me + last + flags)))
-            # the versions note once per join, and again when it changes: on every read it
-            # would repeat what the reader was told. --json has it each time
-            section = _section(record)
-            shown, missing = read_mod.view(
-                tree, args.channel, synced=synced, full=args.full, last=args.last, skip=skip,
-                notes=notes, bodies=bodies, ids=ids, mine=mine,
-                versions=lambda note: charter_state.version_note_new(section, note))
-    except OSError as e:
-        raise fsops.error(e, tree)
-    if args.json:
-        print_json(doc)
-    else:
-        for line in shown:
-            print(line)
-        sys.stdout.flush()
-    if missing:
-        # after the ones found, which an agent reads anyway
-        flag_text = " ".join(flags)
-        hint = (READ_MISSING_SYNC_HINT % (args.channel, flag_text, args.channel, flag_text)
-                if synced else READ_MISSING_HINT % (args.channel, flag_text))
-        raise VCharonError("not_found", "no entry %s in %s%s"
-                           % (", ".join(missing), args.channel,
-                              ", as of this box's last sync" if synced else ""), hint)
-    return 0
-
-
-def _over_limit(limits, me):
-    """skip(folder path, member name): a local member's read's note for another member's
-    folder over the channel's limits, or None to read it."""
-    max_bytes, max_files = limits["max_mb"] * charter.MB, limits["max_files"]
-
-    def skip(path, member):
-        if member == me:
-            return None
-        text = charter.over(*charter.folder_total(path), max_bytes, max_files)
-        return None if text is None else charter.skipped_note(member, text, pulled=False)
-
-    return skip
+    return read_mod.main(args, run)
 
 
 def _watch(args, run):
@@ -1205,7 +563,7 @@ def _stop_watcher(args):
             raise _usage("--stop doesn't go with %s" % flag, "leave out %s" % flag)
     record, flags = _membership(args)
     name, channel = record["name"], args.channel
-    snapshot = channel_cmd.record_snapshot(record)
+    snapshot = membership.record_snapshot(record)
 
     def asked(pid):
         # before the wait, so a stop that takes seconds isn't silent
@@ -1224,7 +582,7 @@ def _stop_watcher(args):
         print("the watcher of %s in %s stopped%s" % (name, channel, held_by) if taken
               else watch_mod.STOP_NOT_TAKEN + held_by)
         return 0
-    raise channel_cmd.channels.refused(
+    raise channels.refused(
         "the watcher of %s in %s didn't stop within %d s (%s.lock is still held)%s"
         % (name, channel, watch_mod.STOP_TIMEOUT, snapshot, held_by),
         watch_mod.STOP_FIX % (channel, " ".join(flags)))
@@ -1257,7 +615,7 @@ def _watch_member(args, run, say, out):
     # an update made without a rejoin (a leader never rejoins). Before the watchdog's start, so
     # nothing it reads counts as an import after the start
     try:
-        tree, _ = _tree(cfg, record)
+        tree, _ = membership.tree_of(cfg, record)
     except VCharonError:
         # a missing section: the watch refuses it below, with its own fix
         tree = None
@@ -1278,7 +636,7 @@ def _watch_member(args, run, say, out):
             hint = fix % "that file"
         raise _usage("the watcher's output goes to %s, a file in the channel: every member "
                      "gets that file" % shown, hint)
-    channel_limits = channel_cmd.channel_limits(record)
+    channel_limits = membership.channel_limits(record)
     if record["ssh"] is None:
         if args.no_stream:
             raise _usage("--no-stream is for a remote member; you are a local member of %s"
@@ -1297,11 +655,13 @@ def _watch_member(args, run, say, out):
 
     def on_start():
         if tree is not None:
-            channel_cmd.refresh_version(os.path.join(tree, record["name"]), record["name"])
-            if kinds.of(record) is kinds.WORK:
+            channel_cmd.join_cmd.refresh_version(os.path.join(tree, record["name"]),
+                                                 record["name"])
+            if kinds.of(record).has_leader:
                 # MEMBER.md's leader: follows a handoff the same way, by the charters' terms
-                channel_cmd.refresh_leader(os.path.join(tree, record["name"]), record["name"],
-                                           _chain(record, tree).leader)
+                channel_cmd.join_cmd.refresh_leader(
+                    os.path.join(tree, record["name"]), record["name"],
+                    membership.chain_of(record, tree).leader)
 
     dog = run.watch_code(say)
     limits = {"fresh": args.fresh, "until_change": args.until_change,
@@ -1315,14 +675,13 @@ def _watch_member(args, run, say, out):
     if args.presence:
         limits["presence"] = True
     if record["ssh"] is None:
-        return watch_mod.watch_dir(channel_cmd.local_root(record),
+        return watch_mod.watch_dir(membership.local_root(record),
                                    record["name"], args.every or watch_mod.DIR_EVERY, out=out,
                                    folder_limits=(channel_limits["max_mb"] * charter.MB,
                                                   channel_limits["max_files"]), **limits)
     every = args.every or (watch_mod.STREAM_EVERY if stream else watch_mod.RUN_EVERY)
-    return watch_mod.watch_job(_section(record), [args.channel] + flags, every, out=out,
-                               stream=stream,
-                               **limits)
+    return watch_mod.watch_job(membership.section_of(record), [args.channel] + flags, every,
+                               out=out, stream=stream, **limits)
 
 
 def _sync(args, run):
@@ -1338,17 +697,17 @@ def _sync(args, run):
         raise _usage("--repeat doesn't go with --allow-deletes", "leave one of them out")
     cfg = load_config()
     record, flags = _membership(args)
-    channel_cmd.channel_limits(record)
+    membership.channel_limits(record)
     if record["ssh"] is None:
-        raise channel_cmd.channels.refused(
+        raise channels.refused(
             "you are a local member of %s: your folder is in the channel itself, so there is "
             "nothing to sync" % args.channel,
             "vcharon read %s %s" % (args.channel, " ".join(flags)))
-    section = _section(record)
+    section = membership.section_of(record)
     if args.reset == "up":
         _own_folder_intact(cfg, record)
     if args.reset is not None:
-        return sync._reset("%s.%s" % (section, args.reset), args.verbose, run)
+        return sync.reset("%s.%s" % (section, args.reset), args.verbose, run)
     return sync.run_jobs([section], full=args.full, dry_run=args.dry_run, repeat=args.repeat,
                          allow_deletes=args.allow_deletes, verbose=args.verbose, run=run)
 
@@ -1357,15 +716,15 @@ def _own_folder_intact(cfg, record):
     """--reset up's refusal while the own folder lacks MEMBER.md: forgotten, up's state can't
     guard the server's copy any more, and the next sync makes the folder again, empty; a
     rejoin brings the files back instead."""
-    jobs = cfg.named(_section(record))
+    jobs = cfg.named(membership.section_of(record))
     if not jobs:
         return
     own = plugin.Ctx("local").resolve(jobs[0].mailbox.own_folder, "mailbox.local")
     if fsops.missing(os.path.join(own, entries.MEMBER_FILE)):
-        raise channel_cmd.channels.refused(
+        raise channels.refused(
             "your own folder %s has no %s: forgetting what up has sent would leave it so"
             % (own, entries.MEMBER_FILE),
-            channel_cmd.rejoin_hint(record["channel"], record["ssh"], record["name"]))
+            membership.rejoin_hint(record["channel"], record["ssh"], record["name"]))
 
 
 def _doctor(args, run):
@@ -1383,7 +742,7 @@ def _setup(args, run):
     if args.box is None and cfg.box is None:
         say(platform.runnable("  note: to name this machine otherwise (laptop, a name each "
                               "of your machines has its own of): vcharon setup --box NAME"))
-    if args.box is not None and channel_cmd.records():
+    if args.box is not None and membership.records():
         say("  note: your channels keep the names you joined with")
     say("OK")
     return 0

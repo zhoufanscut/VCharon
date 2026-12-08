@@ -26,7 +26,6 @@ import unittest
 from unittest import mock
 
 from vcharon import (
-    channel_cmd,
     channels,
     charter,
     charter_state,
@@ -35,10 +34,11 @@ from vcharon import (
     fsops,
     install,
     kind,
+    membership,
     platform,
     skill,
 )
-from vcharon.mailbox import read, watch
+from vcharon.mailbox import read, snapshot, watch
 from vcharon.proto import VCharonError
 
 from tests import util
@@ -657,7 +657,7 @@ class SnapshotTest(WatchCase):
             def full(*args):
                 raise OSError(28, "No space left on device")
 
-            with mock.patch.object(watch, "save_snapshot", full):
+            with mock.patch.object(snapshot, "save_snapshot", full):
                 lines = self.run_dir(rounds=0, fresh=True)[1]
         self.assertIn("ERROR can't save the snapshot %s: No space left on device" % short(path),
                       lines)
@@ -739,7 +739,7 @@ class SnapshotTest(WatchCase):
             with self.subTest(extra=extra):
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump(dict(doc, **extra), f)
-                loaded = watch.load_snapshot(path, self.tree, "debian")
+                loaded = snapshot.load_snapshot(path, self.tree, "debian")
                 self.assertEqual(loaded[:6], ({}, "then", None, [], error, []))
                 self.assertEqual(loaded[6].doc(), {"seen": {}, "heads": {}, "loose": []})
                 self.assertEqual(loaded[7], fix)
@@ -749,7 +749,7 @@ class SnapshotTest(WatchCase):
             with self.subTest(bad=bad):
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump(dict(doc, **bad), f)
-                self.assertEqual(watch.load_snapshot(path, self.tree, "debian")[2],
+                self.assertEqual(snapshot.load_snapshot(path, self.tree, "debian")[2],
                                  "it has another shape")
 
     def test_fresh(self):
@@ -774,7 +774,7 @@ class SnapshotTest(WatchCase):
 
         # the process dies between the round's lines and its save
         lines = []
-        with mock.patch.object(watch, "save_snapshot", crash), self.assertRaises(Crash):
+        with mock.patch.object(snapshot, "save_snapshot", crash), self.assertRaises(Crash):
             watch.watch_dir(self.tree, "debian", 10, out=lines.append, sleep=never, rounds=1)
         self.assertEqual(self.said(lines)[1:], ["new mac/y"])
         # printed again at the next start, never lost
@@ -783,7 +783,7 @@ class SnapshotTest(WatchCase):
     def test_an_unchanged_snapshot_isnt_written_again(self):
         # a streaming watch has a round every 2 s; a quiet one doesn't fsync each
         write_tree(self.tree, {"mac/x": b"x"})
-        real = watch.save_snapshot
+        real = snapshot.save_snapshot
         saves = []
 
         def save(*args, **kw):
@@ -794,7 +794,7 @@ class SnapshotTest(WatchCase):
             write_tree(self.tree, {"mac/y": b"y"})
 
         clock = Clock()
-        with mock.patch.object(watch, "save_snapshot", save):
+        with mock.patch.object(snapshot, "save_snapshot", save):
             _code, lines = self.run_dir(lambda: None, lambda: None, made, lambda: None,
                                        clock=clock, timer=clock)
         self.assertEqual(lines, [watching(self.tree, 1), "new mac/y"])
@@ -833,12 +833,12 @@ class SnapshotTest(WatchCase):
                 raise e
             return real(src, dst)
 
-        with mock.patch.object(watch.fsops, "WINDOWS", True), \
-                mock.patch.object(watch.fsops, "RETRY_DELAY", 0), \
-                mock.patch.object(watch.os, "replace", replace):
-            watch.save_snapshot(path, self.tree, "debian", {}, "then")
+        with mock.patch.object(fsops, "WINDOWS", True), \
+                mock.patch.object(fsops, "RETRY_DELAY", 0), \
+                mock.patch.object(os, "replace", replace):
+            snapshot.save_snapshot(path, self.tree, "debian", {}, "then")
         self.assertEqual(calls, [path, path, path])
-        self.assertEqual(watch.load_snapshot(path, self.tree, "debian")[1], "then")
+        self.assertEqual(snapshot.load_snapshot(path, self.tree, "debian")[1], "then")
         self.assertEqual(sorted(os.listdir(os.path.dirname(path))), [os.path.basename(path)])
 
     def test_an_older_snapshots_heads(self):
@@ -852,7 +852,7 @@ class SnapshotTest(WatchCase):
                "loose": []}
         with open(path, "w", encoding="utf-8") as f:
             json.dump(doc, f)
-        marks = watch.load_snapshot(path, self.tree, "debian")[6]
+        marks = snapshot.load_snapshot(path, self.tree, "debian")[6]
         self.assertEqual(marks.heads, {"mac#2": [None, "0123456789ab"],
                                        "mac#1": ["mac/MEMBER.md", "ba9876543210"]})
         self.assertEqual(marks.doc()["heads"], doc["heads"])
@@ -866,7 +866,7 @@ class SnapshotTest(WatchCase):
         def made():
             write_tree(self.tree, {"mac/y": b"y"})
 
-        with mock.patch.object(watch, "save_snapshot", full):
+        with mock.patch.object(snapshot, "save_snapshot", full):
             code, lines = self.run_dir(made, lambda: None)
         line = "ERROR can't save the snapshot %s: No space left on device" % self.state()
         # and a continuous watch goes on
@@ -906,7 +906,7 @@ class LockTest(WatchCase):
         # leave and close delete the lock file while they hold it: a taker that opened it just
         # before holds a lock on a deleted file, while the next one locks a new file
         state = self.state()
-        real = watch.Lock.open
+        real = snapshot.Lock.open
         opened = []
 
         def deleted_first(path, *args, **kw):
@@ -916,14 +916,14 @@ class LockTest(WatchCase):
                 os.unlink(path)
             return lk
 
-        with mock.patch.object(watch.Lock, "open", deleted_first):
-            lk = watch.take_lock(state)
+        with mock.patch.object(snapshot.Lock, "open", deleted_first):
+            lk = snapshot.take_lock(state)
         self.assertIsNotNone(lk)
         self.addCleanup(lk.release)
         self.assertEqual(len(opened), 2)
         st, held = os.stat(state + ".lock"), os.fstat(lk.fd)
         self.assertEqual((st.st_dev, st.st_ino), (held.st_dev, held.st_ino))
-        self.assertIsNone(watch.take_lock(state))
+        self.assertIsNone(snapshot.take_lock(state))
         lk.release()
 
         # deleted under it every time: none, after a few tries
@@ -934,9 +934,9 @@ class LockTest(WatchCase):
             return lk
 
         del opened[:]
-        with mock.patch.object(watch.Lock, "open", always):
-            self.assertIsNone(watch.take_lock(state))
-        self.assertEqual(len(opened), watch.LOCK_TRIES)
+        with mock.patch.object(snapshot.Lock, "open", always):
+            self.assertIsNone(snapshot.take_lock(state))
+        self.assertEqual(len(opened), snapshot.LOCK_TRIES)
 
     def test_a_second_watcher_exits(self):
         show_pid(self)
@@ -978,10 +978,10 @@ class LockTest(WatchCase):
         # killed, it leaves its PID behind; the next taker locks the same file and writes
         # over it
         stop_child(child)
-        lk = watch.take_lock(state)
+        lk = snapshot.take_lock(state)
         self.assertIsNotNone(lk)
         self.addCleanup(lk.release)
-        self.assertEqual(watch.Lock.holder_pid(state + ".lock"), os.getpid())
+        self.assertEqual(snapshot.Lock.holder_pid(state + ".lock"), os.getpid())
 
     def test_the_line_names_no_pid_but_a_decimal_one(self):
         # an older vcharon's hold writes none; anything else in the file is never printed
@@ -995,7 +995,7 @@ class LockTest(WatchCase):
             with self.subTest(data=data):
                 with open(state + ".lock", "wb") as f:
                     f.write(data)
-                lk = watch.Lock.open(state + ".lock")
+                lk = snapshot.Lock.open(state + ".lock")
                 self.assertTrue(lk.try_acquire())
                 lines = []
                 try:
@@ -1037,7 +1037,7 @@ def in_thread(case, fn):
 def until_held(case, lock, wait=30):
     """Waits until another holder (a watcher in a thread) has the lock file."""
     until = time.monotonic() + wait
-    while not channel_cmd.held(lock):
+    while not snapshot.held(lock):
         case.assertLess(time.monotonic(), until, "the watcher never took its lock")
         time.sleep(0.02)
 
@@ -1050,7 +1050,7 @@ class StopTest(WatchCase):
         WatchCase.setUp(self)
         self.local_record()
         # a waiting watcher, and the stop, look often: the tests' waits stay short
-        patcher = mock.patch.object(watch, "STOP_POLL", 0.02)
+        patcher = mock.patch.object(snapshot, "STOP_POLL", 0.02)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1062,7 +1062,7 @@ class StopTest(WatchCase):
                          (0, "no watcher of debian in mb runs on this machine\n", ""))
         self.assertFalse(os.path.exists(self.request()))
         # the stop let go of the lock at once
-        lk = watch.take_lock(self.state())
+        lk = snapshot.take_lock(self.state())
         self.assertIsNotNone(lk)
         lk.release()
 
@@ -1084,7 +1084,7 @@ class StopTest(WatchCase):
         self.assertEqual(got, [watch.EXIT_STOPPED])
         self.assertEqual(self.said(lines)[-1], "EXIT stopped (exit 17)")
         self.assertFalse(os.path.exists(self.request()))
-        lk = watch.take_lock(self.state())
+        lk = snapshot.take_lock(self.state())
         self.assertIsNotNone(lk)
         lk.release()
 
@@ -1128,7 +1128,7 @@ class StopTest(WatchCase):
         show_pid(self)
         # a create, join, leave or close (here take_lock in this process) lets go of the lock
         # on its own: the stop says so, not that a watcher stopped
-        lk = watch.take_lock(self.state())
+        lk = snapshot.take_lock(self.state())
         timer = threading.Timer(0.3, lk.release)
         timer.start()
         self.addCleanup(timer.cancel)
@@ -1157,7 +1157,7 @@ class KeyTest(WatchCase):
         # started through a link sees the one already running (exit 12)
         alias = os.path.join(self.tmp, "alias")
         os.symlink(self.tree, alias)
-        self.assertEqual(watch.snapshot_path(alias, "debian"), self.state())
+        self.assertEqual(snapshot.snapshot_path(alias, "debian"), self.state())
         seen = []
 
         def second():
@@ -1176,7 +1176,7 @@ class KeyTest(WatchCase):
         # watcher keeps its snapshot
         real = os.path.realpath(self.tree)
         old = hashlib.sha256(os.fsencode(real)).hexdigest()[:12]
-        self.assertTrue(watch.snapshot_path(real, "debian")
+        self.assertTrue(snapshot.snapshot_path(real, "debian")
                         .endswith("mailbox-watch-dir-debian-%s.json" % old))
 
     @unittest.skipUnless(util.CAN_SYMLINK, "no symlinks here")
@@ -1607,7 +1607,7 @@ class UntilChangeTest(WatchCase):
         self.member()
         # no saved time yet when the scan fails: the save uses the round's
         write_tree(self.tree, {"mac/x": b"x"})
-        real = watch.save_snapshot
+        real = snapshot.save_snapshot
         calls = []
         fail = [False]
 
@@ -1628,7 +1628,7 @@ class UntilChangeTest(WatchCase):
             fail[0] = True
 
         clock = Clock()
-        with mock.patch.object(watch, "save_snapshot", save), \
+        with mock.patch.object(snapshot, "save_snapshot", save), \
                 mock.patch.object(watch, "scan", scan):
             watch.watch_dir(self.tree, "debian", 10, out=self.lines.append,
                             sleep=Rounds(broken, clock=clock), clock=clock, rounds=1)
@@ -1842,7 +1842,7 @@ class UntilChangeTest(WatchCase):
     def test_a_failed_save_ends_it(self):
         self.member()
         write_tree(self.tree, {"mac/x": b"x"})
-        real = watch.save_snapshot
+        real = snapshot.save_snapshot
         full = [False]
 
         def save(*args):
@@ -1855,7 +1855,7 @@ class UntilChangeTest(WatchCase):
             write_tree(self.tree, {"mac/y": b"y"})
 
         line = "ERROR can't save the snapshot %s: No space left on device" % self.state()
-        with mock.patch.object(watch, "save_snapshot", save):
+        with mock.patch.object(snapshot, "save_snapshot", save):
             code = watch.watch_dir(self.tree, "debian", 10, out=self.lines.append,
                                    sleep=Rounds(made), until_change=True, max_minutes=25)
             # the next start prints mac/y again, since it wasn't saved
@@ -1947,9 +1947,9 @@ class ClientModeTest(WatchCase):
     def test_the_command_exits_12(self):
         # a remote member's fix line names its stop with the record's flags, --role too
         show_pid(self)
-        record = channel_cmd.read_record("mb", "windows")
-        channel_cmd.write_record(dict(record, role="r"))
-        lk = watch.take_lock(self.state("windows", "mb.windows"))
+        record = membership.read_record("mb", "windows")
+        membership.write_record(dict(record, role="r"))
+        lk = snapshot.take_lock(self.state("windows", "mb.windows"))
         self.addCleanup(lk.release)
         out, err = io.StringIO(), io.StringIO()
         # a lock that let it through fails here, not by syncing
@@ -2434,7 +2434,7 @@ class StreamTest(StreamCase):
 
     def test_exit_closed_from_a_streamed_round(self):
         error = "ERROR mb.windows.up: not_found: the root x doesn't exist"
-        gone = channel_cmd.CHANNEL_GONE_PREFIX + "vcharon leave mb --role w"
+        gone = membership.CHANNEL_GONE_PREFIX + "vcharon leave mb --role w"
         code, lines = self.watch([["out", "ROUND 0"], ["out", error], ["out", "  fix: " + gone],
                                   ["out", "  log: l"], ["out", "ROUND 1"], ["out", "ROUND 0"]])
         self.assertEqual((code, lines[1:]), (watch.EXIT_CLOSED, [
@@ -2646,7 +2646,7 @@ class StopRemoteTest(WatchCase):
 
     def test_a_streaming_watcher_and_its_child(self):
         show_pid(self)
-        patcher = mock.patch.object(watch, "STOP_POLL", 0.02)
+        patcher = mock.patch.object(snapshot, "STOP_POLL", 0.02)
         patcher.start()
         self.addCleanup(patcher.stop)
         # one round, then the child waits for its stdin to close
@@ -2691,7 +2691,7 @@ class StopRemoteTest(WatchCase):
 
     def test_no_stream_with_the_default_sleep_through_the_command(self):
         show_pid(self)
-        patcher = mock.patch.object(watch, "STOP_POLL", 0.02)
+        patcher = mock.patch.object(snapshot, "STOP_POLL", 0.02)
         patcher.start()
         self.addCleanup(patcher.stop)
         lines = []
@@ -2812,8 +2812,7 @@ class EntriesTest(WatchCase):
         # a server member's leader is its record's (vcharon join --local wrote it), not
         # MEMBER.md's, while no folder holds a CHANNEL.md; once one does, the charters' terms
         # say who leads (DESIGN, "Leader handoff")
-        from vcharon import channel_cmd
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": "mac",
+        membership.write_record({"version": 1, "channel": "mb", "name": "mac",
                                   "leader": "windows", "ssh": None, "remote": self.tree,
                                   "machine": util.TEST_MACHINE_ID, "project": "p",
                                   "role": None, **util.record_format()})
@@ -2864,7 +2863,7 @@ class EntriesTest(WatchCase):
                                      "to you: windows#2 — two  (windows/A.md)"])
         self.assertEqual(self.snapshot()["seen"]["windows"], {"low": 3, "more": []})
         # half way: what's seen is kept as low and more
-        marks = watch.Marks({"windows": {"low": 1, "more": [3]}})
+        marks = snapshot.Marks({"windows": {"low": 1, "more": [3]}})
         self.assertEqual([marks.has("windows", n) for n in (1, 2, 3, 4)],
                          [True, False, True, False])
         marks.add("windows", 2)
@@ -3098,7 +3097,7 @@ class EntriesTest(WatchCase):
         self.assertTrue(err.startswith("ERROR channel: %s isn't there: "
                                        % os.path.join(self.tree, "mac", "MEMBER.md")), err)
         self.assertIn("\n  fix: ask the user: ", err)
-        os.remove(channel_cmd.record_path("mb", "mac"))
+        os.remove(membership.record_path("mb", "mac"))
         # a MEMBER.md without a leader, and no record: refused too
         write_tree(self.tree, {"mac/MEMBER.md": b"# MEMBER\n"})
         with self.assertRaises(VCharonError) as cm:
@@ -3115,10 +3114,10 @@ class ClosingTest(WatchCase):
         WatchCase.setUp(self)
         self.member("mac", "debian")
         self.member("windows", "debian")
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": "mac",
-                                  "leader": "debian", "ssh": None, "remote": self.tree,
-                                  "machine": util.TEST_MACHINE_ID, "project": "web",
-                                  "role": "b", **util.record_format()})
+        membership.write_record({"version": 1, "channel": "mb", "name": "mac",
+                                 "leader": "debian", "ssh": None, "remote": self.tree,
+                                 "machine": util.TEST_MACHINE_ID, "project": "web",
+                                 "role": "b", **util.record_format()})
 
     @staticmethod
     def next_line(flags):
@@ -3225,17 +3224,17 @@ class ClosedTest(WatchCase):
                              "then run: vcharon leave mb --project web --role b")
 
     def record(self):
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": "debian",
-                                  "leader": "debian", "ssh": None, "remote": self.tree,
-                                  "machine": util.TEST_MACHINE_ID, "project": "web",
-                                  "role": "b", **util.record_format()})
+        membership.write_record({"version": 1, "channel": "mb", "name": "debian",
+                                 "leader": "debian", "ssh": None, "remote": self.tree,
+                                 "machine": util.TEST_MACHINE_ID, "project": "web",
+                                 "role": "b", **util.record_format()})
 
     def test_is_gone(self):
         # by the hint's start, after runnable() and run_vcharon's log part
-        self.assertTrue(channel_cmd.CHANNEL_GONE_HINT.startswith(channel_cmd.CHANNEL_GONE_PREFIX))
+        self.assertTrue(membership.CHANNEL_GONE_HINT.startswith(membership.CHANNEL_GONE_PREFIX))
         self.assertTrue(watch.is_gone(self.GONE))
         self.assertTrue(watch.is_gone(self.GONE + "\n/x/mb.windows.log"))
-        self.assertTrue(watch.is_gone(channel_cmd.CHANNEL_GONE_HINT % ("mb", "--project p")))
+        self.assertTrue(watch.is_gone(membership.CHANNEL_GONE_HINT % ("mb", "--project p")))
         for fix in (None, "", "the channel is closed: leave it", "vcharon channel leave mb",
                     "x " + self.GONE):
             with self.subTest(fix=fix):
@@ -3575,7 +3574,7 @@ class CommandTest(WatchCase):
                                           "(the one-minute check)")])
 
     def test_a_role_is_part_of_the_sync_args(self):
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": "windows-b",
+        membership.write_record({"version": 1, "channel": "mb", "name": "windows-b",
                                   "leader": "debian", "ssh": "devbox", "remote": "r",
                                   "machine": util.TEST_MACHINE_ID, "project": "p",
                                   "role": "b", **util.record_format()})
@@ -3671,7 +3670,7 @@ class OnceTest(WatchCase):
         self.local_record(project="web")
         self.post("mac", 2, "go")
         # before the lock: refused even while a watcher holds it
-        lk = watch.take_lock(self.state())
+        lk = snapshot.take_lock(self.state())
         self.addCleanup(lk.release)
         for text, why in (("{", "it isn't JSON"), ("[]", "it has another shape")):
             with open(self.state(), "w", encoding="utf-8") as f:
@@ -3709,7 +3708,7 @@ class OnceTest(WatchCase):
         with open(self.state(), encoding="utf-8") as f:
             self.assertEqual(f.read(), "{")
         # and the lock was let go
-        watch.take_lock(self.state()).release()
+        snapshot.take_lock(self.state()).release()
 
     def test_a_snapshot_spoilt_after_the_check(self):
         # the start can't use it though both checks could: its baseline can't tell what came
@@ -3718,7 +3717,7 @@ class OnceTest(WatchCase):
         self.local_record(project="web")
         with open(self.state(), "w", encoding="utf-8") as f:
             f.write("{")
-        with mock.patch.object(watch, "_need_snapshot", lambda *a: None):
+        with mock.patch.object(snapshot, "need_snapshot", lambda *a: None):
             code, lines = self.once()
         self.assertEqual(code, watch.EXIT_ERROR)
         self.assertTrue(lines[0].startswith("note: ignoring the saved snapshot "), lines)
@@ -3730,7 +3729,7 @@ class OnceTest(WatchCase):
     def test_another_watcher(self):
         show_pid(self)
         self.baseline()
-        lk = watch.take_lock(self.state())
+        lk = snapshot.take_lock(self.state())
         self.addCleanup(lk.release)
         self.assertEqual(self.once(),
                          (watch.EXIT_LOCKED, locked(self.state(), HELD_HERE)))
@@ -3740,7 +3739,7 @@ class OnceTest(WatchCase):
         # older vcharon's
         show_pid(self, False)
         self.baseline()
-        lk = watch.take_lock(self.state())
+        lk = snapshot.take_lock(self.state())
         self.addCleanup(lk.release)
         self.assertEqual(self.once(), (watch.EXIT_LOCKED, locked(self.state())))
 
@@ -3753,7 +3752,7 @@ class OnceTest(WatchCase):
     def test_a_failed_save(self):
         self.baseline()
         self.post("mac", 2, "go")
-        with mock.patch.object(watch, "save_snapshot", side_effect=OSError(28, "No space")):
+        with mock.patch.object(snapshot, "save_snapshot", side_effect=OSError(28, "No space")):
             code, lines = self.once()
         self.assertEqual(code, watch.EXIT_ERROR)
         self.assertEqual(lines[-3:], ["to you: mac#2 — go  (mac/RESULTS.md)",
@@ -3851,7 +3850,7 @@ class OnceRemoteTest(WatchCase):
                          "%s: it isn't JSON" % state)
         with open(state, encoding="utf-8") as f:
             self.assertEqual(f.read(), "{")
-        watch.take_lock(state).release()
+        snapshot.take_lock(state).release()
 
     def test_a_snapshot_spoilt_after_the_check(self):
         # the start can't use it though both checks could: no sync runs, and the read fix
@@ -3859,7 +3858,7 @@ class OnceRemoteTest(WatchCase):
         self.baseline()
         with open(self.state("windows", "mb.windows"), "w", encoding="utf-8") as f:
             f.write("{")
-        with mock.patch.object(watch, "_need_snapshot", lambda *a: None):
+        with mock.patch.object(snapshot, "need_snapshot", lambda *a: None):
             code, lines = self.job([])
         self.assertEqual(code, watch.EXIT_ERROR)
         self.assertTrue(lines[0].startswith("note: ignoring the saved snapshot "), lines)
@@ -3873,7 +3872,7 @@ class OnceRemoteTest(WatchCase):
         # EXIT change
         self.baseline()
         code, lines = self.job([(1, "ERROR not_found: no channel mb",
-                                 channel_cmd.CHANNEL_GONE_PREFIX + " x")])
+                                 membership.CHANNEL_GONE_PREFIX + " x")])
         self.assertEqual((code, lines[-1]), (watch.EXIT_CLOSED, "EXIT closed (exit 13)"))
 
     def test_busy_is_no_answer(self):
@@ -4004,7 +4003,7 @@ class FirstLookTest(WatchCase):
         self.local_record()
         self.post("mac", 2, "before the look")
         before = entries.stamp(time.time())
-        marks = watch.first_look(channel_cmd.read_record("mb", "debian"), None)
+        marks = watch.first_look(membership.read_record("mb", "debian"), None)
         after = entries.stamp(time.time())
         self.assertTrue(marks.has("mac", 2))
         self.assertFalse(marks.has("mac", 3))
@@ -4028,13 +4027,13 @@ class FirstLookTest(WatchCase):
         # snapshot holds as it was
         limits = {"max_mb": 1, "max_files": 10, "max_entry_kb": 1}
         self.local_record(project="q")
-        channel_cmd.write_record(dict(channel_cmd.read_record("mb", "debian"),
-                                      **util.record_format(limits)))
+        membership.write_record(dict(membership.read_record("mb", "debian"),
+                                     **util.record_format(limits)))
         self.post("mac", 2, "for you")
         self.post("mac", 3, "not its folder's", name="zed")
         write_tree(self.tree, {"stray.txt": b"x"})
         write_tree(self.tree, {"big/f%02d.txt" % i: b"y" for i in range(11)})
-        watch.first_look(channel_cmd.read_record("mb", "debian"), None)
+        watch.first_look(membership.read_record("mb", "debian"), None)
         looked = self.doc(self.state())
         self.assertEqual(len(looked["warnings"]), 2, looked["warnings"])
         self.assertTrue(looked["loose"])
@@ -4053,7 +4052,7 @@ class FirstLookTest(WatchCase):
             "big", "2.0 kB in 3 files, 1.0 kB over the limit of 1.0 kB and 10 files")],
             1000, 10)
         state = self.state("windows", "mb.windows")
-        watch.first_look(channel_cmd.read_record("mb", "windows"), "mb.windows")
+        watch.first_look(membership.read_record("mb", "windows"), "mb.windows")
         looked = self.doc(state)
         self.assertEqual(len(looked["warnings"]), 1, looked["warnings"])
         self.assertEqual(sorted(looked["seen"]), ["debian", "mac"])
@@ -4066,8 +4065,8 @@ class FirstLookTest(WatchCase):
         self.local_record()
         self.post("mac", 2, "JOIN")
         write_tree(self.tree, {"stray.txt": b"x"})
-        marks = watch.first_look(channel_cmd.read_record("mb", "debian"), None, created=True)
-        self.assertEqual(marks.doc(), watch.Marks().doc())
+        marks = watch.first_look(membership.read_record("mb", "debian"), None, created=True)
+        self.assertEqual(marks.doc(), snapshot.Marks().doc())
         looked = self.doc(self.state())
         self.assertEqual(sorted(looked["files"]), ["stray.txt"])
         self.assertEqual(looked["warnings"], [
@@ -4082,7 +4081,7 @@ class FirstLookTest(WatchCase):
 
     def test_keep_keeps_a_usable_snapshot(self):
         self.local_record()
-        record = channel_cmd.read_record("mb", "debian")
+        record = membership.read_record("mb", "debian")
         watch.watch_dir(self.tree, "debian", 10, out=[].append, sleep=never, rounds=0)
         with open(self.state(), "rb") as f:
             before = f.read()
@@ -4094,19 +4093,19 @@ class FirstLookTest(WatchCase):
         with open(self.state(), "w", encoding="utf-8") as f:
             f.write("{")
         self.assertTrue(watch.first_look(record, None, keep=True).has("mac", 2))
-        self.assertIsNotNone(watch.load_snapshot(self.state(), self.tree, "debian")[0])
+        self.assertIsNotNone(snapshot.load_snapshot(self.state(), self.tree, "debian")[0])
 
     def test_marked(self):
         self.local_record()
         self.post("mac", 2, "own")
         self.post("mac", 3, "not its folder's", name="zed")
-        marks = watch.first_look(channel_cmd.read_record("mb", "debian"), None)
+        marks = watch.first_look(membership.read_record("mb", "debian"), None)
         found = entries.parse_file(os.path.join(self.tree, "mac", "RESULTS.md"))
-        self.assertEqual([watch.marked(marks, "mac", e) for e in found], [True, True])
+        self.assertEqual([snapshot.marked(marks, "mac", e) for e in found], [True, True])
         self.post("mac", 4, "later")
         self.post("mac", 5, "later, not its folder's", name="zed")
         found = entries.parse_file(os.path.join(self.tree, "mac", "RESULTS.md"))
-        self.assertEqual([watch.marked(marks, "mac", e) for e in found],
+        self.assertEqual([snapshot.marked(marks, "mac", e) for e in found],
                          [True, True, False, False])
 
 
@@ -4339,7 +4338,7 @@ class StaleSkillTest(WatchCase):
         with open(local_member, "rb") as f:
             self.assertEqual(f.read(), before)
         # exit 12: watcher lock already held
-        lock = watch.snapshot_path(self.tree, "debian") + ".lock"
+        lock = snapshot.snapshot_path(self.tree, "debian") + ".lock"
         child = util.hold(self, lock)
         try:
             code, out, err = self.cli("--until-change", project="q")
@@ -4758,7 +4757,7 @@ class LooseTest(WatchCase):
         self.post("mac", 1, "no id", name="other")
         with open(os.path.join(self.tree, "mac", "RESULTS.md"), "a", encoding="utf-8") as f:
             f.write("\n## 2026-10-01 09:01 — an old heading\n\nbody\n")
-        marks = watch.Marks()
+        marks = snapshot.Marks()
         first = watch.read_entries(self.tree, ["mac/RESULTS.md"], marks, "debian", "debian")
         self.assertEqual(sorted(first.others), ["mac", "mac"])
         self.assertEqual(first.misplaced, ["WARN entry other#1 in mac/: not its folder's"])
@@ -4987,11 +4986,11 @@ class RemovedFolderTest(WatchCase):
             with self.subTest(bad=bad):
                 with open(self.state(), "w", encoding="utf-8") as f:
                     json.dump(dict(doc, renewed=bad), f)
-                self.assertEqual(watch.load_snapshot(self.state(), self.tree, "debian")[2],
+                self.assertEqual(snapshot.load_snapshot(self.state(), self.tree, "debian")[2],
                                  "it has another shape")
         with open(self.state(), "w", encoding="utf-8") as f:
             json.dump(dict(doc, renewed={"mac": {"high": 3, "done": [1]}}), f)
-        marks = watch.load_snapshot(self.state(), self.tree, "debian")[6]
+        marks = snapshot.load_snapshot(self.state(), self.tree, "debian")[6]
         self.assertEqual(marks.renewed, {"mac": [3, {1}]})
 
     def test_the_same_first_heading_keeps_the_marks(self):

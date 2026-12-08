@@ -27,7 +27,6 @@ from unittest import mock
 
 import vcharon
 from vcharon import (
-    channel_cmd,
     charter,
     cli,
     command,
@@ -35,6 +34,7 @@ from vcharon import (
     doctor,
     entries,
     lock,
+    membership,
     platform,
     run,
     skill,
@@ -43,7 +43,7 @@ from vcharon import (
     sync,
 )
 from vcharon.log import Log
-from vcharon.mailbox import watch
+from vcharon.mailbox import snapshot, watch
 from vcharon.proto import VCharonError
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -229,7 +229,7 @@ class FakeSshCase(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         run = command.Run()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = command.guarded(lambda: sync._reset(name, verbose, run), run)
+            code = command.guarded(lambda: sync.reset(name, verbose, run), run)
         return code, out.getvalue(), err.getvalue()
 
     def write_record(self, channel, name, leader, ssh="fake-dest", remote="vcharon_mailbox",
@@ -237,13 +237,12 @@ class FakeSshCase(unittest.TestCase):
         """A join record, as vcharon join writes it, for a membership a test made by hand: so
         the commands that find it by channel, project and role (DESIGN, "Which membership")
         find it."""
-        from vcharon import channel_cmd
-        doc = {"version": channel_cmd.RECORD_VERSION, "channel": channel, "name": name,
+        doc = {"version": membership.RECORD_VERSION, "channel": channel, "name": name,
                "leader": leader, "ssh": ssh, "remote": remote,
                "machine": os.environ.get("VCHARON_TEST_MACHINE_ID", TEST_MACHINE_ID),
                "project": project, "role": role}
         doc.update(record_format())
-        channel_cmd.write_record(doc)
+        membership.write_record(doc)
         return doc
 
     def log_text(self):
@@ -543,7 +542,7 @@ time.sleep(60)
 
 def hold_in_child(path):
     """A child process that holds the lock on path, once it has said so. path must exist: the
-    child opens it without O_CREAT (test_channel's hold makes it)."""
+    child opens it without O_CREAT (hold() makes it)."""
     child = subprocess.Popen([sys.executable, "-c", HOLDER, path], stdout=subprocess.PIPE,
                              stdin=subprocess.DEVNULL)
     try:
@@ -562,10 +561,10 @@ def hold_in_child(path):
 TAKE_LOCK = """
 import os, sys, time
 from vcharon import lock
-from vcharon.mailbox import watch
+from vcharon.mailbox import snapshot
 ns = None if sys.argv[2] == "-" else sys.argv[2]
 lock.pid_ns = lambda: ns
-lk = watch.take_lock(sys.argv[1])
+lk = snapshot.take_lock(sys.argv[1])
 print(os.getpid() if lk is not None else "not held", flush=True)
 time.sleep(60)
 """
@@ -933,15 +932,15 @@ class WatchCase(unittest.TestCase):
             return json.load(f)["saved"]
 
     def state(self, me="debian", job=None, root=None):
-        return watch.snapshot_path(self.tree if root is None else root, me, job)
+        return snapshot.snapshot_path(self.tree if root is None else root, me, job)
 
     def local_record(self, me="debian", leader="debian", project="q", role=None):
         """me's join record as a local member of mb, whose folder is self.tree: vcharon watch
         mb --project <project> then watches it as me (DESIGN, "Which membership")."""
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": me, "leader": leader,
-                                  "ssh": None, "remote": self.tree,
-                                  "machine": TEST_MACHINE_ID, "project": project,
-                                  "role": role, **record_format()})
+        membership.write_record({"version": 1, "channel": "mb", "name": me, "leader": leader,
+                                 "ssh": None, "remote": self.tree,
+                                 "machine": TEST_MACHINE_ID, "project": project,
+                                 "role": role, **record_format()})
 
     def cli(self, *argv, project="q"):
         """vcharon watch mb --project <project> ARGV in this process: (exit code, stdout,
@@ -966,7 +965,7 @@ class WatchCase(unittest.TestCase):
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "mb.windows.ini"), "w", encoding="utf-8") as f:
             f.write(MAILBOX.format(local=case.tree))
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": "windows",
+        membership.write_record({"version": 1, "channel": "mb", "name": "windows",
                                   "leader": "debian", "ssh": "devbox",
                                   "remote": "~/.local/state/vcharon/channels/mb",
                                   "machine": TEST_MACHINE_ID, "project": "p",

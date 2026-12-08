@@ -9,7 +9,6 @@ import contextlib
 import dataclasses
 import json
 import os
-import posixpath
 import sys
 import threading
 import time
@@ -17,7 +16,6 @@ import traceback
 
 from . import (
     VERSION,
-    channel_cmd,
     channels,
     charter,
     charter_state,
@@ -25,6 +23,7 @@ from . import (
     entries,
     fsops,
     install,
+    membership,
     pathrules,
     platform,
     plugin,
@@ -134,57 +133,6 @@ def run_quiet(job):
     if run.last_error is not None:
         return (code,) + run.last_error
     return code, None, None, None, None
-
-
-PULL_HINT = ("the vcharon on the server may be broken, or the server compromised; nothing was "
-             "changed")
-
-
-def pull_name(path):
-    """The name that a pull of the remote path gives its top entry, from the text alone; None
-    when the text can't tell (empty, ~, ~user, or a name that comes out "", "." or "..")."""
-    if not path or (path.startswith("~") and "/" not in path):
-        return None
-    path = path.removeprefix("~/")
-    name = posixpath.basename(posixpath.normpath(path))
-    return None if name in ("", ".", "..") else name
-
-
-def pull_guard(path):
-    """An Engine after_plan for a one-off pull of the remote path (a channel's own folder, at
-    join). The server's plan may only put what the pull asked for, under that one name, and
-    never delete: a broken or hostile server can't make a pull write elsewhere in the local
-    folder (scp's CVE-2019-6111). It runs before anything is checked or staged."""
-    name = pull_name(path)
-
-    def refuse(what):
-        raise VCharonError("unsafe_path", "the server's plan %s" % what, PULL_HINT)
-
-    def guard(p):
-        entries = p.entries
-        if not entries:
-            return
-        for e in entries:
-            if e.op != "put":
-                refuse("deletes %s, and a pull never deletes" % pathrules.show(e.path))
-        top = entries[0].path
-        if not top or "/" in top:
-            refuse("starts with %s, not with one name" % proto.quote(top))
-        if len(entries) > 1:
-            if entries[0].kind != "dir":
-                refuse("puts %s as a file, and more after it" % pathrules.show(top))
-            for e in entries[1:]:
-                if not e.path.startswith(top + "/"):
-                    refuse("puts %s, outside %s" % (pathrules.show(e.path),
-                                                    pathrules.show(top)))
-        if name is not None and top != name:
-            refuse("is for %s, but the pull asked for %s" % (pathrules.show(top),
-                                                             pathrules.show(name)))
-        if name is None and top.startswith("."):
-            refuse("is for %s, a dot name that the pull's path doesn't spell out"
-                   % pathrules.show(top))
-
-    return guard
 
 
 # the sync's sizes, and the limits' (charter)
@@ -752,8 +700,8 @@ def _own_folder(job, log, dry_run):
                 and fsops.missing(os.path.join(path, entries.MEMBER_FILE))):
             raise VCharonError("not_found", "the own folder %s has no %s, which %s has sent: it "
                                "was emptied or replaced" % (path, entries.MEMBER_FILE, up),
-                               channel_cmd.rejoin_hint(job.mailbox.channel, job.ssh,
-                                                       job.mailbox.me)
+                               membership.rejoin_hint(job.mailbox.channel, job.ssh,
+                                                      job.mailbox.me)
                                + "; MEMBER.md is vcharon's: to drop other files, delete them "
                                "one by one and keep it")
         return
@@ -762,8 +710,8 @@ def _own_folder(job, log, dry_run):
         # is what brings the files back
         raise VCharonError("not_found", "the mailbox's own folder %s is gone, but %s has sent "
                            "files from it" % (path, up),
-                           channel_cmd.rejoin_hint(job.mailbox.channel, job.ssh,
-                                                   job.mailbox.me))
+                           membership.rejoin_hint(job.mailbox.channel, job.ssh,
+                                                  job.mailbox.me))
     if state_bad:
         return
     if dry_run:
@@ -785,8 +733,8 @@ MAILBOX_DOWN_HINT = ("the writer of each folder named above %s; your up still ru
                      "vcharon guide errors")
 # with the writer's folder, since up's paths are relative to it
 MAILBOX_UP_HINT = "%s in your own folder (%s/)"
-# kept in channel_cmd: a local member's watch prints it too
-CHANNEL_GONE_HINT = channel_cmd.CHANNEL_GONE_HINT
+# kept in membership: a local member's watch prints it too
+CHANNEL_GONE_HINT = membership.CHANNEL_GONE_HINT
 # a work channel's max_deletes cap (500) hit on up or down: one-shot recovery command
 MAILBOX_DELETES_HINT = ("check that the deletes are expected; if they are, run: "
                         "vcharon sync %s --allow-deletes %s")
@@ -800,7 +748,7 @@ def channel_gone_hint(job, code, hint):
     up = job.name == job.mailbox.section + ".up"
     if hint == (stage.ROOT_HINT if up else path_plugin.MISSING_HINT):
         return CHANNEL_GONE_HINT % (job.mailbox.channel,
-                                    channel_cmd.name_flags(job.mailbox.channel, job.mailbox.me))
+                                    membership.name_flags(job.mailbox.channel, job.mailbox.me))
     return None
 
 
@@ -816,7 +764,7 @@ def _mailbox_hint(e, job):
     if e.code == "too_many_deletes" and e.hint == stage.DELETES_HINT:
         e.hint = MAILBOX_DELETES_HINT % (
             job.mailbox.channel,
-            channel_cmd.name_flags(job.mailbox.channel, job.mailbox.me))
+            membership.name_flags(job.mailbox.channel, job.mailbox.me))
         return
     up = job.name == job.mailbox.section + ".up"
     if e.code in ("unsafe_path", "collision") and e.hint in SOURCE_HINTS:
@@ -1049,7 +997,7 @@ def _show_state(name, st, why=None):
                                       proto.counted(counts[1], "dir")))
 
 
-def _reset(name, verbose, run):
+def reset(name, verbose, run):
     """vcharon sync C --reset up|down: forgets the job's saved state, under its lock, so its
     next sync plans from nothing (with --full, by content)."""
     log = run.log = Log(os.path.join(platform.log_dir(), name + ".log"), console=verbose)

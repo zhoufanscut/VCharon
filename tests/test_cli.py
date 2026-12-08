@@ -36,6 +36,7 @@ from vcharon import (
     sync,
 )
 from vcharon import run as engine
+from vcharon.channel_cmd import join_cmd
 from vcharon.log import Log
 from vcharon.plan import Plan, delete, put_dir, put_file
 from vcharon.proto import VCharonError
@@ -54,9 +55,6 @@ from tests.util import (
     stop_child,
     write_tree,
 )
-
-PULL_HINT = ("the vcharon on the server may be broken, or the server compromised; nothing was "
-             "changed")
 
 
 def json_inner(value):
@@ -2727,13 +2725,13 @@ class PullGuardTest(unittest.TestCase):
                  "": None, "~": None, "~bob": None, "~/": None, ".": None, "..": None,
                  "/": None, "a/..": None, "//": None}
         for path, name in cases.items():
-            self.assertEqual(sync.pull_name(path), name, path)
+            self.assertEqual(join_cmd.pull_name(path), name, path)
 
     def refused(self, path, entries):
         with self.assertRaises(VCharonError) as cm:
-            sync.pull_guard(path)(Plan(entries))
+            join_cmd.pull_guard(path)(Plan(entries))
         self.assertEqual(cm.exception.code, "unsafe_path")
-        self.assertEqual(cm.exception.hint, PULL_HINT)
+        self.assertEqual(cm.exception.hint, join_cmd.PULL_HINT)
         return cm.exception.message
 
     def test_passes(self):
@@ -2748,7 +2746,7 @@ class PullGuardTest(unittest.TestCase):
                 ("~", [put_dir("me")]), (".", [put_dir("me")]), ("~bob", [put_dir("bob")]),
                 ("x/..", [f])]:
             with self.subTest(path=path, entries=entries):
-                sync.pull_guard(path)(Plan(entries))
+                join_cmd.pull_guard(path)(Plan(entries))
 
     def test_refuses(self):
         f = lambda p: put_file(p, 1, 1790000000.0)

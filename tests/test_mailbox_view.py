@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, charter_state, cli, platform
+from vcharon import charter_state, cli, membership, platform
 from vcharon.mailbox import read as view
 
 from tests import util
@@ -65,7 +65,7 @@ class ViewCase(unittest.TestCase):
         self.record("zz", None, self.tree)
 
     def record(self, name, ssh, remote):
-        channel_cmd.write_record({"version": 1, "channel": "mb", "name": name, "leader": "aa",
+        membership.write_record({"version": 1, "channel": "mb", "name": name, "leader": "aa",
                                   "ssh": ssh, "remote": remote, "machine": TEST_MACHINE_ID,
                                   "project": "p", "role": None, **util.record_format()})
 
@@ -73,7 +73,7 @@ class ViewCase(unittest.TestCase):
         """vcharon read mb ARGV at NOW: (exit code, stdout lines, stderr)."""
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err), \
-                mock.patch.object(view, "_now", lambda: NOW):
+                mock.patch.object(view, "now", lambda: NOW):
             code = cli.main(READ + list(argv))
         return code, out.getvalue().splitlines(), err.getvalue()
 
@@ -352,7 +352,7 @@ class OutputTest(ViewCase):
                 self.assertEqual((code, lines), (1, []))
                 self.assertEqual(err.splitlines(), [
                     "ERROR not_found: the channel folder %s is gone" % missing,
-                    "  fix: " + platform.runnable(channel_cmd.CHANNEL_GONE_HINT
+                    "  fix: " + platform.runnable(membership.CHANNEL_GONE_HINT
                                                   % ("mb", "--project p"))])
 
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
@@ -618,7 +618,7 @@ class ToMeTest(ViewCase):
 
     def test_the_leaders_own_all_isnt_to_the_leader(self):
         # the leader's watcher skips its own folder: its @all is to the others only
-        os.remove(channel_cmd.record_path("mb", "zz"))
+        os.remove(membership.record_path("mb", "zz"))
         self.record("aa", None, self.tree)
         write_tree(self.tree, {"bb/S.md": md(entry("bb#3", "q", to="@aa"))})
         code, lines, err = self.main("--to-me")
@@ -632,7 +632,7 @@ class JobTest(ViewCase):
         write_tree(self.home, {"vcharon.ini": b"[vcharon]\n", "channels.d/mb.windows.ini":
                                MAILBOX.format(local=self.tree).encode("utf-8")})
         # a remote member, windows: its local tree, as of the last sync
-        os.remove(channel_cmd.record_path("mb", "zz"))
+        os.remove(membership.record_path("mb", "zz"))
         self.record("windows", "devbox", "~/.local/state/vcharon/channels/mb")
         write_tree(self.tree, {"debian/R.md": md(entry("debian#2", "steps")),
                                "windows/R.md": md(entry("windows#2", "mine"))})

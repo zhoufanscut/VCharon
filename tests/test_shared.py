@@ -12,7 +12,8 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, channels, fsops, helper, platform
+from vcharon import channels, fsops, helper, membership, platform
+from vcharon.channel_cmd import list_cmd
 from vcharon.proto import VCharonError
 
 from tests.util import OTHER_CLIENT, ChannelCase, hold, read_tree
@@ -315,7 +316,7 @@ class SharedMoreTest(SharedCase):
     def test_remove_idle_of_one_root(self):
         # the lobby is in both roots: --home or --shared lists and removes in that root alone
         self.lobbies()
-        charter = channel_cmd.KEPT_TEXT[channels.KEPT_CHARTER]
+        charter = list_cmd.KEPT_TEXT[channels.KEPT_CHARTER]
         group = ["  lobby", "    keep  laptop-ui%s  idle 20 d: " + charter,
                  "    remove  linux-web%s  idle 20 d"]
         home = [line.replace("%s", "") for line in group]
@@ -421,21 +422,21 @@ class SharedMoreTest(SharedCase):
         self.lead("game", where=("--server", "fake-dest"))
         self.ok("join", "game", "--server", "fake-dest")
         self.lead("game", where=("--server", "fake-dest", "--shared"), box="win")
-        hold(self, channel_cmd.watcher_snapshot(None, "game.mac-web", "mac-web") + ".lock")
+        hold(self, membership.watcher_snapshot(None, "game.mac-web", "mac-web") + ".lock")
         self.assertEqual(self.refusal("join", "game", "--server", "fake-dest", "--shared"), (
             "ERROR channel: a live session holds mac-web in game (this machine's record: a "
             "membership in that server's channel root in its home)",
             "pass --role R to join from here as another member"))
 
     def test_another_error_still_stops_list(self):
-        real = channel_cmd._Local.list
+        real = membership.LocalServer.list
 
         def listing(server):
             if server.shared:
                 raise VCharonError("io", "the shared root can't be read")
             return real(server)
 
-        with mock.patch.object(channel_cmd._Local, "list", listing):
+        with mock.patch.object(membership.LocalServer, "list", listing):
             self.assertEqual(self.refused("list", "--local"),
                              "ERROR io: the shared root can't be read")
 
@@ -518,12 +519,12 @@ class NotLinuxTest(SharedCase):
     def test_a_server_that_cant_hold_one(self):
         # a server whose helper can't hold a shared root, whatever its hello's os says (a BSD
         # says linux): list asks it nothing and shows no shared group, as off Linux
-        init = channel_cmd._Remote.__init__
+        init = membership.RemoteServer.__init__
 
         def no_shared(remote, session, alias, hello, log, shared=False):
             init(remote, session, alias, dict(hello, shared_root=False), log, shared)
 
-        with mock.patch.object(channel_cmd._Remote, "__init__", no_shared):
+        with mock.patch.object(membership.RemoteServer, "__init__", no_shared):
             self.assertEqual(self.ok("list", "--server", "fake-dest").splitlines(),
                              ["vcharon: list  (fake-dest)", "  no channels"])
             self.assertIsNone(json.loads(self.ok("list", "--server", "fake-dest",

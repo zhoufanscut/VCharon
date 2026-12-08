@@ -32,6 +32,14 @@ TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 MINUTE_FORMAT = "%Y-%m-%d %H:%M"
 MEMBER_FILE = "MEMBER.md"
 CHANNEL_FILE = "CHANNEL.md"
+# the files post writes: a member's, and the leader's plan (--steps)
+RESULTS_FILE = "RESULTS.md"
+STEPS_FILE = "STEPS.md"
+# entry titles and header keys matched across watch, lead, close and the server's channel.lead
+CLOSED_TITLE = "CLOSED"
+LEADER_TITLE = "LEADER"
+HANDOFF_TITLE = "HANDOFF"
+HANDOFF_KEY = "lead"
 # between the heading's parts
 DASH = " — "
 # a body line that would read as a Markdown heading, an entry's own included (Markdown allows
@@ -393,10 +401,10 @@ def append(path, text):
         mode = 0o666 & ~umask
     if old and not old.endswith(b"\n"):
         old += b"\n"
-    _swap(path, folder, old + text.encode("utf-8"), mode)
+    swap(path, folder, old + text.encode("utf-8"), mode)
 
 
-def _swap(path, folder, data, mode):
+def swap(path, folder, data, mode):
     """data as path's whole new content: a stage-named temp file in folder, then one replace;
     mode is the file's, with read and write for all in the shared root (DESIGN, "The shared
     root")."""
@@ -467,7 +475,7 @@ def set_header(path, own, name, number, key, value, wait=LOCK_WAIT):
             if i == len(lines) and lines and not lines[-1].endswith(b"\n"):
                 lines[-1] += end
             lines.insert(i, new)
-        _swap(path, folder, b"".join(lines), mode)
+        swap(path, folder, b"".join(lines), mode)
 
 
 def post(path, own, name, title, to, re_=None, body="", header=(), clock=time.time,

@@ -21,8 +21,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # once: the package
 .venv/bin/python -m unittest discover -s tests -t .          # the whole suite (about 8 minutes)
 CI=1 PATH=$PWD/.venv/bin:$PATH .venv/bin/python -m unittest discover -s tests -t .  # as CI (below)
 CI=1 PATH=$PWD/.venv/bin:$PATH .venv/bin/python tests/parallel.py  # quick: a class per process
-.venv/bin/python -m unittest tests.test_channel -v           # one module
-.venv/bin/python -m unittest tests.test_channel.CreateJoinTest -v  # one class
+.venv/bin/python -m unittest tests.test_channel_join -v      # one module
+.venv/bin/python -m unittest tests.test_channel_join.CreateJoinTest -v  # one class
 
 .venv/bin/ruff check src tests                               # lint; CI runs exactly this
 
@@ -85,8 +85,9 @@ works" gives the steps. What takes several files to see:
   which. `sync.py` holds the runner behind `vcharon sync` and `--repeat`.
 - **Channels are built on top.** A remote member's membership is a record plus a channel
   section, `channels.d/<C>.<name>.ini`, whose two jobs are `<C>.<name>.up` and `.down`.
-  `channel_cmd.py` does list, create, join, leave and close, and works out which membership a
-  command means (DESIGN, "Which membership"); `channels.py` does the channel root's own calls,
+  `membership.py` works out which membership a command means (DESIGN, "Which membership") and
+  manages records, sections, and channel clients; `channel_cmd/` does list, create, join,
+  leave, close and lead; `channels.py` does the channel root's own calls,
   in-process for `--local` and through the helper's `channel.*` calls for a remote member.
   `charter.py` reads a channel's format and limits from `CHANNEL.md`, `entries.py` writes and
   parses entries, `kind.py` keeps work channel and lobby apart.

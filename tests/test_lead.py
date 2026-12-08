@@ -12,7 +12,8 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, channels, charter, entries, platform, state, sync
+from vcharon import channels, charter, entries, membership, platform, state, sync
+from vcharon.channel_cmd import lead_cmd
 from vcharon.mailbox import watch
 
 from tests.util import ChannelCase, charter_text, hold, release, write_tree
@@ -369,7 +370,7 @@ class TakeTest(LeadCase):
 
     def test_the_takers_watcher_running(self):
         self.offer()
-        lock = channel_cmd.watcher_snapshot(None, "game.mac-web", "mac-web") + ".lock"
+        lock = membership.watcher_snapshot(None, "game.mac-web", "mac-web") + ".lock"
         child = hold(self, lock)
         got, _out, err = self.run_cli("lead", "game")
         self.assertEqual(got, 1)
@@ -384,7 +385,7 @@ class TakeTest(LeadCase):
         # charter; a re-run finishes the rest, each step once
         self.offer()
         self.ok("sync", "game")
-        with mock.patch.object(channel_cmd, "write_record", side_effect=OSError(5, "boom")):
+        with mock.patch.object(membership, "write_record", side_effect=OSError(5, "boom")):
             got, out, _err = self.run_cli("lead", "game")
         self.assertNotEqual(got, 0)
         self.assertEqual(out.splitlines()[-1], platform.runnable(
@@ -425,7 +426,7 @@ class TakeTest(LeadCase):
         own = os.path.join(self.tmp, "charter-own")
         os.makedirs(os.path.join(own, "CHANNEL.md"))
         with self.assertRaises(channels.VCharonError) as cm:
-            channel_cmd._write_charter_copy(own, "# CHANNEL\n")
+            lead_cmd._write_charter_copy(own, "# CHANNEL\n")
         self.assertEqual(cm.exception.code, "unsafe_path")
         os.rmdir(os.path.join(own, "CHANNEL.md"))
         if hasattr(os, "symlink"):
@@ -437,7 +438,7 @@ class TakeTest(LeadCase):
             except OSError:
                 return
             with self.assertRaises(channels.VCharonError) as cm:
-                channel_cmd._write_charter_copy(own, "# CHANNEL\n")
+                lead_cmd._write_charter_copy(own, "# CHANNEL\n")
             self.assertEqual(cm.exception.code, "unsafe_path")
             with open(target, "rb") as f:
                 self.assertEqual(f.read(), b"old")
@@ -807,7 +808,7 @@ class AfterHandoffTest(LeadCase):
     def test_close(self):
         # its watcher running: the listing's refusal, not a stop of the watcher first
         self.use_box("laptop")
-        lock = channel_cmd.watcher_snapshot(None, "game.laptop-ui", "laptop-ui") + ".lock"
+        lock = membership.watcher_snapshot(None, "game.laptop-ui", "laptop-ui") + ".lock"
         self.use_box("mac")
         child = hold(self, lock)
         _out, err = self.as_leader("close", "game", code=1)

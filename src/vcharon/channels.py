@@ -237,7 +237,7 @@ def _is_file(handle, name):
 
 # fix lines that point at list's output: the helper never knows the alias it was reached
 # by, so it can't name list's flags; the client puts the command in their place
-# (channel_cmd.LIST_FIXES), and these texts are left only for a direct caller of these
+# (membership.LIST_FIXES), and these texts are left only for a direct caller of these
 # functions
 NO_CHANNEL_FIX = "check the name against vcharon list's output"
 DELETE_LEFT_FIX = "delete it by hand; vcharon list's output notes it"
@@ -1119,9 +1119,6 @@ LEAD_WAIT = 60
 # a gone leader: no last-watched stamp and no change in its folder for this long, both by the
 # server's own clock (file mtimes are copied from the writer's machine, so they don't count)
 GONE_AFTER = 30 * 60
-# the title of the leader's offer, and its header key naming the member offered the lead
-HANDOFF_TITLE = "HANDOFF"
-HANDOFF_KEY = "lead"
 # how much of the old leader's STEPS.md the reply carries: the taker quotes it in its own
 # STEPS.md, one entry file, so it is cut below the channel's entry limit
 STEPS_MARGIN = 4000
@@ -1305,14 +1302,14 @@ def _check_offer(path, leader, name, chain):
         except OSError:
             continue
         for e in found:
-            if (e.name == leader and e.title.strip() == HANDOFF_TITLE
+            if (e.name == leader and e.title.strip() == entries.HANDOFF_TITLE
                     and (latest is None or e.number > latest.number)):
                 latest = e
     hint = OFFER_HINT % (leader, os.path.basename(path), name)
     if latest is None or latest.number <= low:
         raise refused("%s hasn't offered you the lead of %s" % (leader, os.path.basename(path)),
                       hint)
-    to = entries.entry_header(latest).get(HANDOFF_KEY)
+    to = entries.entry_header(latest).get(entries.HANDOFF_KEY)
     if to != name:
         raise refused("%s's latest offer of the lead of %s (%s) is to %s, not to you"
                       % (leader, os.path.basename(path), latest.id, pathrules.show(str(to))),

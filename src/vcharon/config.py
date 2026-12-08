@@ -673,6 +673,29 @@ def _read_mailbox(parser, section, name, hint, base):
     return [up, down]
 
 
+def section_overrides(path, section):
+    """Valid single-line JOB_SETTINGS overrides from an existing channels.d/ section file, in
+    key order. Unreadable, corrupt or invalid files and overrides are ignored."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        parser = _parse(raw, os.path.basename(path), path, "")
+    except (OSError, VCharonError):
+        return []
+    if not parser.has_section(section):
+        return []
+    kept = []
+    for key, value in parser.items(section):
+        if key not in JOB_SETTINGS or "\n" in value or "\r" in value:
+            continue
+        try:
+            _setting(Settings(), key, value, key, "")
+        except VCharonError:
+            continue
+        kept.append((key, value))
+    return kept
+
+
 def mailbox_of(job, cfg=None):
     """(local tree, me, leader, channel) of the channel section job, read through vcharon's own
     config code."""

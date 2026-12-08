@@ -60,16 +60,24 @@ up to 15 s (entries.REPLACE_WAIT) before giving up.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 
-from .. import charter, entries, fsops, pathrules, platform
+from .. import (
+    channels,
+    charter,
+    command,
+    entries,
+    fsops,
+    membership,
+    pathrules,
+    platform,
+    proto,
+    sync,
+)
 from .. import kind as kinds
 from ..proto import VCharonError
-
-# the files post writes: a member's, and the leader's plan (--steps)
-RESULTS_FILE = "RESULTS.md"
-STEPS_FILE = "STEPS.md"
 
 
 def _twins_in(folder, name):
@@ -246,7 +254,7 @@ def default_fix(kind_):
     if kind_ is kinds.LOBBY:
         return "leave out --file: a lobby post goes into your day file %sYYYY-MM-DD.md" % (
             kinds.DAY_PREFIX)
-    return "post into %s" % RESULTS_FILE
+    return "post into %s" % entries.RESULTS_FILE
 
 
 def file_parts(file):
@@ -378,6 +386,15 @@ def limit_check(own, limits, freed=None):
     return check
 
 
+def _leader_label(chain, channel, name=None, note_former=False):
+    """The leader description for a leader-only post refusal (@all or STEPS.md)."""
+    if chain.tied:
+        return charter.tied_text(channel, chain.tied, chain.term)
+    if note_former and name is not None and chain.former(name) and chain.leader is not None:
+        return "%s since term %d" % (chain.leader, chain.term)
+    return chain.leader or "MEMBER.md names none"
+
+
 def post(path, me, to, title, re_=None, body="", clock=None, limits=None, channel=None,
          kind_=kinds.WORK, day=False, done=None):
     """Posts one entry as me into the .md file path, in me's own folder; to and title as
@@ -402,7 +419,7 @@ def post(path, me, to, title, re_=None, body="", clock=None, limits=None, channe
     shown = path
     if not os.path.isdir(os.path.dirname(path)):
         # a remote member's own folder alone is gone: its rejoin finds the folder on the
-        # server. A local member's is the caller's to refuse (cli._check_tree): join refuses
+        # server. A local member's is the caller's to refuse (membership.check_tree): join refuses
         # the record of a folder the channel no longer has, so its fix is the leave
         raise _refuse("no folder for %s: post into your own folder" % shown,
                       "join the channel again, with the --project and --role you joined with")
@@ -442,13 +459,8 @@ def post(path, me, to, title, re_=None, body="", clock=None, limits=None, channe
         # remote member before its first pull): a new entry's @all is the leader's
         chain = charter.chain(tree, leader_of(own))
         if not kind_.may_post_all(name, None, chain):
-            if chain.tied:
-                leader = charter.tied_text(channel or os.path.basename(tree), chain.tied,
-                                           chain.term)
-            else:
-                leader = chain.leader or "MEMBER.md names none"
-            if chain.former(name) and chain.leader is not None:
-                leader = "%s since term %d" % (chain.leader, chain.term)
+            leader = _leader_label(chain, channel or os.path.basename(tree), name,
+                                   note_former=True)
             raise _refuse("@all is the leader's (%s)" % leader,
                           "address members by name: --to @<name> ...")
     for token in to:
@@ -491,3 +503,206 @@ def _lstat(path):
         return os.lstat(path)
     except FileNotFoundError:
         return None
+
+
+# --- post command: STEPS.md check, host-alias warning, send_post ---
+
+# the rules keep machine details out of a channel (the guide's rules topic); a post's own
+# command line is the one place vcharon can see one going in, so it warns there
+HOST_WARN = ("WARN entry %s names %s: an ssh alias or host name this machine uses; the rules keep "
+             "ssh aliases and host names out of the channel")
+HOST_FIX = ("  fix: if that is the ssh alias, post a correction entry without it, with --re %s; "
+            "if it names something else here, nothing to do")
+# a failed send's fix when the server may answer later: the entry waits for the next sync
+SEND_LATER_HINT = ("  fix: the entry is saved in your folder; your watcher sends it, or once the "
+                   "server answers, run: vcharon sync %s")
+# any other failure's: the up job's own fix, since no sync can send it until that is done
+SEND_BLOCKED_HINT = "  fix: the entry is saved in your folder, but no sync sends it until: %s"
+
+
+def _ssh_hosts(cfg, records):
+    """The ssh aliases and host names this machine's vcharon uses: the host part of each join
+    record's server (records) and of each config job's destination (user@, ssh:// and :port
+    taken off), one of each name whatever its case."""
+    dests = [job.ssh for job in cfg.jobs.values()] + [r["ssh"] for r in records]
+    hosts = {}
+    for dest in dests:
+        if not isinstance(dest, str):
+            continue
+        host = dest.removeprefix("ssh://").rpartition("@")[2]
+        if host.startswith("["):
+            host = host[1:].partition("]")[0]
+        elif host.count(":") == 1:
+            host = host.partition(":")[0]
+        # a one-letter alias would match every "a" in a sentence
+        if len(host) > 1:
+            hosts.setdefault(host.casefold(), host)
+    return set(hosts.values())
+
+
+def _channel_words(cfg, channel, records, tree):
+    """The casefolded words a channel's entries name anyway: the channel's name, this box's,
+    and each '-'-joined run of parts of every member name (the tree's folders, records' names
+    and leaders), so a box, project or role is in it whole, plus the records' projects and
+    roles. records: this machine's records of the channel only. An alias that is one of these
+    is no news in an entry."""
+    names = [r[k] for r in records for k in ("name", "leader")]
+    try:
+        names += [n for n in os.listdir(tree) if os.path.isdir(os.path.join(tree, n))]
+    except OSError:
+        pass
+    words = {channel, cfg.box_name}
+    words.update(r[k] for r in records for k in ("project", "role") if r[k])
+    for name in names:
+        parts = name.split("-")
+        words.update("-".join(parts[i:j]) for i in range(len(parts))
+                     for j in range(i + 1, len(parts) + 1))
+    return {w.casefold() for w in words}
+
+
+def hosts_in(text, hosts):
+    """The names among hosts that text holds as a whole word, case-insensitively, as written in
+    hosts, sorted. A word goes on through ASCII letters, digits, '_' and '-', and through a '.'
+    with one of those after it: "devbox" is in "sent to devbox.", "me@devbox:22" and
+    "已发送到devbox。", but not in "devbox-2", "my-devbox" or "devbox.example.com" (a name of
+    its own, whose own entry in hosts matches it); never at a server:~ (platform.SERVER_HOME),
+    vcharon's own word for the server's home."""
+    found = set()
+    for host in hosts:
+        pattern = r"(?<![\w-])(?<![\w-]\.)%s(?![\w-])(?!\.[\w-])" % re.escape(host)
+        # ASCII: a name written next to Chinese text (no space between) is still a word
+        for m in re.finditer(pattern, text, re.IGNORECASE | re.ASCII):
+            # vcharon's own server:~ (a path under the server's home, quoted from its lines)
+            # names no host, even for an alias spelled "server"
+            if not text.startswith(platform.SERVER_HOME, m.start()):
+                found.add(host)
+                break
+    return sorted(found)
+
+
+def _warn_hosts(cfg, record, tree, id_, title, body):
+    """A WARN on stderr when the posted entry's title or body names an ssh alias or host
+    name of this machine's vcharon (_ssh_hosts), other than a word the channel names anyway
+    (_channel_words): the entry stands, and a correction is a new entry. The user sees the
+    name on its own terminal only. Never fails: a record that can't be read only leaves its
+    names out, since the entry is written already."""
+    records = membership.records(skip_unreadable=True)
+    # only this channel's: a project or role of another channel's membership isn't named in
+    # this one's entries, so an alias equal to it still warns
+    known = _channel_words(cfg, record["channel"],
+                           [r for r in records if r["channel"] == record["channel"]], tree)
+    hosts = {h for h in _ssh_hosts(cfg, records) if h.casefold() not in known}
+    found = hosts_in("%s\n%s" % (title, body), hosts)
+    if found:
+        print(HOST_WARN % (id_, ", ".join(found)), file=sys.stderr)
+        print(HOST_FIX % id_, file=sys.stderr)
+        sys.stderr.flush()
+
+
+def send_post(channel, record, flags):
+    """A remote member's post goes to the server at once: its section's up job, in this
+    process, its sync lines kept back. The entry is written already, so nothing here fails the
+    post: a running watcher's round holds the job's lock and sends it itself (a note), and any
+    other failure is a WARN with its error. A short-lived failure (command.RETRYABLE_CODES:
+    the connection, a file changed during the run, an aborted run) or one with no fix says the
+    entry waits for the next sync; any other, such as a closed channel or a name the
+    server refuses, gives the job's own fix, since no later sync gets past it."""
+    job = membership.section_of(record) + ".up"
+    code, error_code, message, hint, log = sync.run_quiet(job)
+    if code == 0:
+        command.say("sent to %s" % record["ssh"])
+        return
+    if code == proto.EXIT["busy"]:
+        print("note: a sync of %s is running (your watcher's): it sends the entry"
+              % channel, file=sys.stderr)
+        return
+    if error_code is not None:
+        first = (platform.tilde_text(message).splitlines() or [""])[0] if message else ""
+        summary = "%s: %s" % (error_code, first)
+    else:
+        summary = "vcharon sync of %s exited with %d" % (job, code)
+    print("WARN not sent to %s: %s" % (record["ssh"], summary), file=sys.stderr)
+    # the short-lived errors (the connection, a file changed during the run, an aborted run)
+    # go away by themselves, so the next sync sends the entry
+    if hint is None or error_code in command.RETRYABLE_CODES:
+        fix = SEND_LATER_HINT % " ".join([channel] + flags)
+    else:
+        fix = SEND_BLOCKED_HINT % proto.shown_hint(hint)
+    print(platform.runnable(fix), file=sys.stderr)
+    if log:
+        print("  log: %s" % platform.tilde(log), file=sys.stderr)
+
+
+def main(args, run, stdin_bytes):
+    """vcharon post C: an entry into a .md file of your own folder: RESULTS.md (a lobby's day
+    file), --file's, or the leader's STEPS.md (--steps)."""
+    to, title, re_ = check_args(args.to, args.title, args.re, args.body, args.file)
+    if args.steps and args.file is not None:
+        raise VCharonError("config", "--steps is --file %s: give one of them"
+                           % entries.STEPS_FILE, hint="leave out --file, or --steps")
+    file = (entries.STEPS_FILE if args.steps
+            else entries.RESULTS_FILE if args.file is None else args.file)
+    parts = file_parts(file)
+    if args.body is None and command.stdin_is_terminal():
+        # never wait for a body typed on the terminal: an agent would hang
+        raise VCharonError("config", "no --body, and stdin is a terminal",
+                           hint="give --body TEXT, or the body on stdin: a file, or a quoted "
+                           "heredoc (<<'EOF')")
+    cfg = command.load_config()
+    record = membership.membership(args.channel, args.project, args.role)
+    flags = membership.member_flags(record)
+    kind_ = kinds.of(record)
+    steps = len(parts) == 1 and parts[0].casefold() == entries.STEPS_FILE.casefold()
+    if steps and not kind_.has_plan:
+        # a lobby has no plan: a usage error, as close and create of it are
+        raise VCharonError("config", "a lobby has no plan",
+                           hint="post without %s" % ("--steps" if args.steps
+                                                     else "--file %s" % file))
+    # a lobby's day file is named here from this clock reading, for post()'s checks; the
+    # entry goes into the one of its heading's date, chosen under the post lock
+    today = kind_.day_file(entries.stamp(time.time()))
+    day = args.file is None and not args.steps and today is not None
+    if day:
+        parts = [today]
+    if args.no_sync and record["ssh"] is None:
+        raise VCharonError("config", "--no-sync is for a remote member; you are a local member "
+                           "of %s" % args.channel, hint="leave out --no-sync")
+    limits = membership.channel_limits(record)
+    name = record["name"]
+    tree, synced = membership.tree_of(cfg, record)
+    if steps:
+        chain = membership.chain_of(record, tree)
+        if chain.leader != name:
+            # --steps, or --file STEPS.md at the top of the own folder: the leader's by the
+            # charters' terms, so a former leader's plan stays as it was
+            leader = _leader_label(chain, args.channel)
+            raise channels.refused(
+                "%s is the leader's (%s): its plan" % (entries.STEPS_FILE, leader),
+                "leave out %s: your entries go into %s"
+                % ("--steps" if args.steps else "--file %s" % file, entries.RESULTS_FILE))
+    own = os.path.join(tree, name)
+    membership.check_tree(record, tree, synced, own)
+    check_own(own, tree if synced else None)
+    # a remote member's missing own folder is post()'s to refuse, with the rejoin as its fix
+    path = (file_below(own, parts, kind_) if os.path.isdir(own)
+            else os.path.join(own, *parts))
+    body = args.body if args.body is not None else body_from(stdin_bytes())
+    done = {}
+    id_, when = post(path, name, to, title, re_, body, limits=limits,
+                     channel=args.channel, kind_=kind_, day=day, done=done)
+    if day:
+        parts = [os.path.basename(done["path"])]
+    # "into" the file, "to" the addressees, as leave's LEAVE line, so the file isn't read as
+    # an address
+    print("posted %s — %s into %s, to %s at %s" % (id_, title, "/".join([name] + parts),
+                                                   " ".join(done["to"]), when))
+    for removed in done["removed"]:
+        print(membership.REMOVED_OLD % (removed, kinds.KEEP_DAYS))
+    sys.stdout.flush()
+    for failed, why in done["failed"]:
+        print(membership.REMOVE_FAILED % (failed, kinds.KEEP_DAYS, why), file=sys.stderr)
+    sys.stderr.flush()
+    _warn_hosts(cfg, record, tree, id_, title, body)
+    if record["ssh"] is not None and not args.no_sync:
+        send_post(args.channel, record, flags)
+    return 0

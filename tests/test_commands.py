@@ -17,7 +17,6 @@ from unittest import mock
 
 from vcharon import (
     VERSION,
-    channel_cmd,
     channels,
     charter,
     cli,
@@ -25,8 +24,11 @@ from vcharon import (
     entries,
     fsops,
     keys,
+    membership,
     platform,
+    sync,
 )
+from vcharon.channel_cmd import list_cmd
 from vcharon.mailbox import read
 from vcharon.mailbox import watch as watch_mod
 from vcharon.proto import VCharonError
@@ -125,7 +127,7 @@ class IdentityTest(ChannelCase):
         self.assertIn("  took back game/mac-web; the leader is laptop-ui", out)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "game"))),
                          ["laptop-ui", "mac-web"])
-        self.assertEqual(sorted(f for f in os.listdir(channel_cmd.records_dir())),
+        self.assertEqual(sorted(f for f in os.listdir(membership.records_dir())),
                          ["game.mac-web.json"])
         self.assertEqual(self.run_cli("sync", "game")[0], 0)
         # whoami without a channel: the name a new join would take, and the one kept
@@ -146,7 +148,7 @@ class IdentityTest(ChannelCase):
         self.lead()
         self.ok("join", "game", "--server", "fake-dest")
         doc = dict(self.record("game.mac-web"), name="mac2-web")
-        channel_cmd.write_record(doc)
+        membership.write_record(doc)
         self.assertEqual(self.refusal("sync", "game"), (
             "ERROR channel: 2 records on this box are for game --project web: mac-web, mac2-web",
             "ask the user which membership is this one"))
@@ -154,11 +156,11 @@ class IdentityTest(ChannelCase):
     def test_a_broken_record_is_an_error(self):
         self.lead()
         self.ok("join", "game", "--server", "fake-dest")
-        with open(channel_cmd.record_path("game", "x"), "w") as f:
+        with open(membership.record_path("game", "x"), "w") as f:
             f.write("{")
         line = self.refused("sync", "game", code=3)
         self.assertTrue(line.startswith("ERROR config: the record %s can't be read"
-                                        % channel_cmd.record_path("game", "x")), line)
+                                        % membership.record_path("game", "x")), line)
 
 
 class WhoamiTest(ChannelCase):
@@ -405,7 +407,7 @@ class WhoamiMembersTest(ChannelCase):
         # its entries either, so it can't say
         write_tree(self.tree, {"linux-big/RESULTS.md": "## t \u2014 linux-big#2 \u2014 LEAVE\n"
                                .encode()})
-        with mock.patch.object(channel_cmd, "channel_limits",
+        with mock.patch.object(membership, "channel_limits",
                                return_value={"max_mb": 1, "max_files": 0,
                                              "max_entry_kb": 64}):
             got = {m["name"]: m["left"] for m in self.members()}
@@ -425,7 +427,7 @@ class WhoamiMembersTest(ChannelCase):
         self.use_box("linux")
         self.assertEqual({m["name"]: m["left"] for m in self.members()},
                          {"linux-d": False, "mac-web": True})
-        with mock.patch.object(channel_cmd, "channel_limits",
+        with mock.patch.object(membership, "channel_limits",
                                side_effect=VCharonError("channel", "no limits")):
             got = {m["name"]: m["left"] for m in self.members()}
             code, out, err = self.run_cli("whoami", "docs", "--project", "d")
@@ -462,14 +464,14 @@ class WhoamiLeftRemoteTest(ChannelCase):
         self.assertEqual({m["name"]: m["left"] for m in info}, want)
         # limits it would leave a local member's folder out by: a remote member's copy is
         # read all the same
-        with mock.patch.object(channel_cmd, "channel_limits",
+        with mock.patch.object(membership, "channel_limits",
                                return_value={"max_mb": 1, "max_files": 0,
                                              "max_entry_kb": 64}):
             doc = json.loads(self.run_cli("whoami", "game", "--json")[1])
         self.assertEqual({m["name"]: m["left"] for m in doc["members"]}, want)
         # limits that can't be read leave a local member's other folders unknown; a remote
         # member never reads them, so every folder still has true or false
-        with mock.patch.object(channel_cmd, "channel_limits",
+        with mock.patch.object(membership, "channel_limits",
                                side_effect=VCharonError("channel", "no limits")):
             code, out, err = self.run_cli("whoami", "game", "--json")
         self.assertEqual((code, err), (0, ""))
@@ -733,7 +735,7 @@ class ListJsonTest(ChannelCase):
                               ("2026-10-03 11:00:00", "12 d"), ("2026-10-15 12:30:00", "0 min"),
                               (None, "-"), ("2026-10-15 11:00", "-")):
             with self.subTest(created=created):
-                self.assertEqual(channel_cmd.age_text(created, now), want)
+                self.assertEqual(list_cmd.age_text(created, now), want)
         # only a created: time in a heading's shape: a minute one isn't
         for value, want in (("2026-10-01 09:00:00", "2026-10-01 09:00:00"),
                             ("2026-10-01 09:00", None)):
@@ -877,12 +879,12 @@ class FixRoundTripTest(ChannelCase):
         self.use_box("mac")
         self.lines("close", "game", "--role", "b", code=1)
         # a record in another shape
-        broken = channel_cmd.record_path("game", "x")
+        broken = membership.record_path("game", "x")
         write_tree(os.path.dirname(broken), {os.path.basename(broken): b"{}"})
         self.lines("sync", "game", "--role", "b", code=3)
         os.remove(broken)
         # a sync that fails after a join, a create, a leave
-        with mock.patch.object(channel_cmd, "_run_section", lambda *a, **kw: 4):
+        with mock.patch.object(sync, "sync_section", lambda *a, **kw: 4):
             self.lines("join", "game", "--server", "fake-dest", "--role", "c", code=4)
             self.lines("create", "docs", "--server", "fake-dest", "--role", "c", code=4)
             self.lines("leave", "game", "--role", "c", code=4)
@@ -995,66 +997,50 @@ def source_hints(root=PACKAGE_DIR):
 # changing its wording leaves the sample here alone.
 FLAGS = "--project web --role b"
 HINT_VALUES = {
-    ('channel_cmd.py', 'CLOSE_LOBBY_FIX', 0): ('lobby', FLAGS),
-    ('channel_cmd.py', 'CLOSE_LOBBY_TEXT', 0): ('lobby', FLAGS),
-    ('channel_cmd.py', 'CLOSE_UNTOLD_NOTE', 0): ('game',),
-    ('channel_cmd.py', 'FIRST_CHECK', 0): None,  # section pointer
-    ('channel_cmd.py', 'GONE_STEPS', 0): ('game', FLAGS),
-    ('channel_cmd.py', 'KEEP_TURN', 0): None,  # guide topic named in prose
-    ('channel_cmd.py', 'LEADER_LEAVE_FIX', 0): ('game',),
-    ('channel_cmd.py', 'LEAD_NEXT', 0): ('game', 2, 'game', FLAGS),
-    ('channel_cmd.py', 'LEAD_UNFINISHED', 0): ('game', 2, 'game', FLAGS),
-    ('channel_cmd.py', 'LIST_FIXES', 0): ('--server dev',),
-    ('channel_cmd.py', 'LIST_FIXES', 1): ('--local',),
-    ('channel_cmd.py', 'LIST_FIXES', 2): ('--server dev',),
-    ('channel_cmd.py', 'LIVE_SESSION_STOP_FIX', 0): ('game', FLAGS),
-    ('channel_cmd.py', 'LOBBY_FIRST_CHECK', 0): None,  # section pointer
-    ('channel_cmd.py', 'LOBBY_NEXT_WATCH', 0): ('lobby', FLAGS),
-    ('channel_cmd.py', 'LOBBY_NOTE', 0): None,  # guide topic named in prose
-    ('channel_cmd.py', 'NEXT_PLAN', 0): None,  # template; the create output is checked separately
-    ('channel_cmd.py', 'NEXT_WATCH', 0): ('game', FLAGS),
-    ('channel_cmd.py', 'NOT_SHOWN', 0):
+    ('channel_cmd/__init__.py', 'main', 0): ('lobby', '--server devbox', ' --shared', FLAGS),
+    ('channel_cmd/join_cmd.py', 'FIRST_CHECK', 0): None,  # section pointer
+    ('channel_cmd/join_cmd.py', 'KEEP_TURN', 0): None,  # guide topic named in prose
+    ('channel_cmd/join_cmd.py', 'LIVE_SESSION_STOP_FIX', 0): ('game', FLAGS),
+    ('channel_cmd/join_cmd.py', 'LOBBY_FIRST_CHECK', 0): None,  # section pointer
+    ('channel_cmd/join_cmd.py', 'LOBBY_NEXT_WATCH', 0): ('lobby', FLAGS),
+    ('channel_cmd/join_cmd.py', 'LOBBY_NOTE', 0): None,  # guide topic named in prose
+    # template; the create output is checked separately
+    ('channel_cmd/join_cmd.py', 'NEXT_PLAN', 0): None,
+    ('channel_cmd/join_cmd.py', 'NEXT_WATCH', 0): ('game', FLAGS),
+    ('channel_cmd/join_cmd.py', 'NOT_SHOWN', 0):
         ('2 to all in the last 24 h', ' (3 entries: the 2 counted and 1 more to you or to all '
          'after the oldest counted one)', 'lobby', 3, FLAGS),
-    ('channel_cmd.py', 'NOT_SHOWN_OLDER', 0):
+    ('channel_cmd/join_cmd.py', 'NOT_SHOWN_OLDER', 0):
         ('1 to you older than 24 h, from earlier work',
          ' (5 entries: the 3 counted on both lines and 2 more to you or to all after the '
          'oldest counted one)', 'lobby', 5, FLAGS),
     # section pointer; TakeBackAgentTest checks the join command
-    ('channel_cmd.py', 'OTHER_AGENT_NOTE', 0): None,
-    ('channel_cmd.py', 'OWN_TEXT', 0): ('game', FLAGS),
-    ('channel_cmd.py', 'PROJECT_UNDO', 0): ('game', FLAGS),
-    ('channel_cmd.py', 'PROJECT_UNDO', 1): ('game', FLAGS),
-    ('channel_cmd.py', 'REMOVE_NEXT', 0): ('--server dev --days 30 game',),
-    ('channel_cmd.py', 'SNAPSHOT_NOT_SAVED', 0): ('no space', 'game', FLAGS),
-    ('channel_cmd.py', 'TRUST', 0): (),
-    ('channel_cmd.py', 'WATCHING_FIX', 0): ('game', FLAGS),
-    ('channel_cmd.py', '_claimed_elsewhere', 0):
+    ('channel_cmd/join_cmd.py', 'OTHER_AGENT_NOTE', 0): None,
+    ('channel_cmd/join_cmd.py', 'SNAPSHOT_NOT_SAVED', 0): ('no space', 'game', FLAGS),
+    ('channel_cmd/join_cmd.py', 'TRUST', 0): (),
+    ('channel_cmd/join_cmd.py', '_claimed_elsewhere', 0):
         ('vcharon join game --local --rejoin --takeover ' + FLAGS,),
-    ('channel_cmd.py', '_claimed_elsewhere.again', 0): ('game', '--server dev', FLAGS),
-    ('channel_cmd.py', '_create_held', 0): ('game', 'game', FLAGS),
-    ('channel_cmd.py', '_join_held', 0): ('game', 'game', FLAGS),
-    ('channel_cmd.py', '_leader', 0): ('--server dev',),
-    ('channel_cmd.py', '_leave_held', 0): (),
-    ('channel_cmd.py', '_leave_held', 1): ('game', FLAGS, 'game', FLAGS),
-    ('channel_cmd.py', '_list', 0): (),
-    ('channel_cmd.py', '_listed', 0): ('--server dev',),
-    ('channel_cmd.py', '_offer', 0): ('game', FLAGS),
-    ('channel_cmd.py', '_stale_refusal', 0): ('game', FLAGS, 'join'),
-    ('channel_cmd.py', 'channel_limits.rejoin', 0): ('game', '--server dev', FLAGS),
-    ('channel_cmd.py', 'main', 0): ('lobby', '--server devbox', ' --shared', FLAGS),
-    ('channel_cmd.py', 'membership.hint', 0): ('game', FLAGS),
-    ('channel_cmd.py', 'read_record', 0): ('game',),
-    ('channel_cmd.py', 'rejoin_hint', 0): ('game', 'dev', FLAGS),
+    ('channel_cmd/join_cmd.py', '_claimed_elsewhere.again', 0): ('game', '--server dev', FLAGS),
+    ('channel_cmd/join_cmd.py', '_create_held', 0): ('game', 'game', FLAGS),
+    ('channel_cmd/join_cmd.py', '_join_held', 0): ('game', 'game', FLAGS),
+    ('channel_cmd/join_cmd.py', '_leader', 0): ('--server dev',),
+    ('channel_cmd/lead_cmd.py', 'LEAD_NEXT', 0): ('game', 2, 'game', FLAGS),
+    ('channel_cmd/lead_cmd.py', 'LEAD_UNFINISHED', 0): ('game', 2, 'game', FLAGS),
+    ('channel_cmd/lead_cmd.py', '_listed', 0): ('--server dev',),
+    ('channel_cmd/lead_cmd.py', '_offer', 0): ('game', FLAGS),
+    ('channel_cmd/leave_cmd.py', 'CLOSE_LOBBY_FIX', 0): ('lobby', FLAGS),
+    ('channel_cmd/leave_cmd.py', 'CLOSE_LOBBY_TEXT', 0): ('lobby', FLAGS),
+    ('channel_cmd/leave_cmd.py', 'CLOSE_UNTOLD_NOTE', 0): ('game',),
+    ('channel_cmd/leave_cmd.py', 'LEADER_LEAVE_FIX', 0): ('game',),
+    ('channel_cmd/leave_cmd.py', '_close_work', 0): (),
+    ('channel_cmd/leave_cmd.py', '_leave_held', 0): ('game', FLAGS, 'game', FLAGS),
+    ('channel_cmd/list_cmd.py', 'OWN_TEXT', 0): ('game', FLAGS),
+    ('channel_cmd/list_cmd.py', 'REMOVE_NEXT', 0): ('--server dev --days 30 game',),
+    ('channel_cmd/list_cmd.py', 'run_list', 0): (),
     ('channels.py', 'OFFER_HINT', 0): ('laptop-ui', 'game', 'mac-web'),
     ('channels.py', '_take_marker', 0): ('game',),
     ('charter.py', 'RULES', 0): (),
-    ('cli.py', 'READ_FULL_HINT', 0): ('game', '--last 5 ' + FLAGS),
-    ('cli.py', 'READ_MISSING_HINT', 0): ('game', FLAGS),
-    ('cli.py', 'READ_MISSING_SYNC_HINT', 0): ('game', FLAGS, 'game', FLAGS),
-    ('cli.py', 'SEND_LATER_HINT', 0): ('game ' + FLAGS,),
     ('cli.py', 'TOP_HELP', 0): (),
-    ('cli.py', '_send_post.summary', 0): None,  # error message
     ('cli.py', '_setup', 0): (),
     ('cli.py', '_sync', 0): ('game', FLAGS),
     ('config.py', 'BOX_COMMENT', 0): ('linux',),
@@ -1076,10 +1062,15 @@ HINT_VALUES = {
     ('keys.py', '_tool', 0): ('eval $(ssh-agent)',),
     ('keys.py', '_tool', 1): (),
     ('keys.py', 'needs_terminal', 0): None,  # error message
+    ('mailbox/post.py', 'SEND_LATER_HINT', 0): ('game ' + FLAGS,),
+    ('mailbox/post.py', 'send_post.summary', 0): None,  # error message
+    ('mailbox/read.py', 'READ_FULL_HINT', 0): ('game', '--last 5 ' + FLAGS),
+    ('mailbox/read.py', 'READ_MISSING_HINT', 0): ('game', FLAGS),
+    ('mailbox/read.py', 'READ_MISSING_SYNC_HINT', 0): ('game', FLAGS, 'game', FLAGS),
+    ('mailbox/snapshot.py', 'ONCE_BAD_FIX', 0): ('game', FLAGS, 'game', FLAGS),
     ('mailbox/watch.py', 'CLOSED_NEXT', 0): ('game', FLAGS, 'game', FLAGS),
     ('mailbox/watch.py', 'HANDOFF_NEXT', 0): ('laptop-ui', 'game', 'game', FLAGS, 'game', FLAGS),
     ('mailbox/watch.py', 'LOCKED_FIX', 0): ('game', FLAGS),
-    ('mailbox/watch.py', 'ONCE_BAD_FIX', 0): ('game', FLAGS, 'game', FLAGS),
     ('mailbox/watch.py', 'ONCE_BUSY_FIX', 0): ('game', FLAGS),
     ('mailbox/watch.py', 'ONCE_START_FIX', 0): ('game', FLAGS),
     ('mailbox/watch.py', 'ONCE_TIMEOUT_FIX', 0): ('game', FLAGS),
@@ -1091,6 +1082,18 @@ HINT_VALUES = {
     ('mailbox/watch.py', 'parse_failure', 0): None,  # error message
     ('mailbox/watch.py', 'run_sync', 0): None,  # error message
     ('mailbox/watch.py', 'server_leader', 0): None,  # message about a missing member
+    ('membership.py', 'GONE_STEPS', 0): ('game', FLAGS),
+    ('membership.py', 'LIST_FIXES', 0): ('--server dev',),
+    ('membership.py', 'LIST_FIXES', 1): ('--local',),
+    ('membership.py', 'LIST_FIXES', 2): ('--server dev',),
+    ('membership.py', 'PROJECT_UNDO', 0): ('game', FLAGS),
+    ('membership.py', 'PROJECT_UNDO', 1): ('game', FLAGS),
+    ('membership.py', 'WATCHING_FIX', 0): ('game', FLAGS),
+    ('membership.py', 'channel_limits.rejoin', 0): ('game', '--server dev', FLAGS),
+    ('membership.py', 'membership.hint', 0): ('game', FLAGS),
+    ('membership.py', 'read_record', 0): ('game',),
+    ('membership.py', 'rejoin_hint', 0): ('game', 'dev', FLAGS),
+    ('membership.py', 'stale_refusal', 0): ('game', FLAGS, 'join'),
     ('skill/__init__.py', 'FIX', 0): ('--claude --codex --agy',),
     ('skill/__init__.py', 'MARKER', 0): None,  # installed-file marker
     ('skill/__init__.py', 'STALE', 0): None,  # message prefix

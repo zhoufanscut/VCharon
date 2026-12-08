@@ -1,8 +1,7 @@
 """The two kinds of channel, work channel and lobby, as objects the commands ask, so a call
 site holds no test of the channel's name or kind (DESIGN, "The lobby"). A plain test stays only
 where the flow itself differs: join making the lobby, the refusals of create lobby and close,
-join's print, and whoami's presence view. On both ends: the helper's claim writes a lobby's
-CHANNEL.md.
+join's print, and whoami's presence view; client.
 
 A lobby keeps 30 days of day files, chat-YYYY-MM-DD.md, in each member's folder: the post that
 makes today's file deletes the poster's own day files from before that (cleanup)."""
@@ -29,6 +28,7 @@ class Work:
 
     name = "work"
     format = charter.WORK_FORMAT
+    has_leader = True
     can_close = True
     has_plan = True
     # the watcher's next: line after the leader's CLOSED to @all
@@ -65,6 +65,7 @@ class Lobby(Work):
 
     name = "lobby"
     format = charter.LOBBY_FORMAT
+    has_leader = False
     can_close = False
     has_plan = False
     closing_line = False

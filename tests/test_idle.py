@@ -13,7 +13,8 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, channels, fsops, platform, ssh, sync
+from vcharon import channels, fsops, membership, platform, ssh, sync
+from vcharon.channel_cmd import list_cmd
 from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
 
@@ -295,7 +296,7 @@ class RemoveIdleTest(ChannelCase):
         return out.splitlines()
 
     def own(self, channel="game"):
-        return platform.runnable(channel_cmd.OWN_TEXT % (channel, "--project web"))
+        return platform.runnable(list_cmd.OWN_TEXT % (channel, "--project web"))
 
     def test_without_yes_nothing_changes(self):
         before = read_tree(self.root)
@@ -472,7 +473,7 @@ class RemoveIdleTest(ChannelCase):
         # every member idle, the leader too: one note, no member
         os.remove(os.path.join(channels.seen_root(self.root), "game", "linux-web"))
         lines = self.lines("--local", "--yes")
-        self.assertEqual(lines[1:], [channel_cmd.IDLE_CHANNEL_NOTE % ("game", "14 days")])
+        self.assertEqual(lines[1:], [list_cmd.IDLE_CHANNEL_NOTE % ("game", "14 days")])
         self.assertEqual(len(os.listdir(os.path.join(self.root, "game"))), 3)
         doc = json.loads(self.ok("list", "--remove-idle", "--local", "--json"))
         self.assertEqual((doc["members"], doc["idle_channels"]), ([], ["game"]))
@@ -480,7 +481,7 @@ class RemoveIdleTest(ChannelCase):
     def test_over_450_files_kept_in_a_work_channel(self):
         write_tree(os.path.join(self.root, "game", "linux-web"),
                    {"p%03d" % i: b"x" for i in range(500)})
-        why = channel_cmd.KEPT_TEXT[channels.KEPT_ITEMS]
+        why = list_cmd.KEPT_TEXT[channels.KEPT_ITEMS]
         # the dry run says so as well, from the listing
         self.assertEqual(self.lines("--local")[2], "    keep  linux-web  idle 20 d: " + why)
         self.assertEqual(self.lines("--local", "--yes")[2], "    kept  linux-web  idle 20 d: "
@@ -489,12 +490,12 @@ class RemoveIdleTest(ChannelCase):
 
     def test_an_unreadable_record_of_the_name_keeps_it(self):
         # it may be this machine's own membership: never guessed
-        path = channel_cmd.record_path("game", "linux-web")
+        path = membership.record_path("game", "linux-web")
         with open(path, "w", encoding="utf-8") as f:
             f.write("{not json")
         self.assertEqual(self.lines("--local")[2],
                          "    keep  linux-web  idle 20 d: " + platform.runnable(
-                             channel_cmd.OWN_TEXT % ("game", "<the --project and --role that "
+                             list_cmd.OWN_TEXT % ("game", "<the --project and --role that "
                                                      "make linux-web>")))
 
     def two_of_303(self):
@@ -525,7 +526,7 @@ class RemoveIdleTest(ChannelCase):
         lines = out.splitlines()
         self.assertTrue(lines[2].startswith("    failed  linux-web  idle 20 d: "), lines)
         self.assertEqual(lines[4], "    kept  win-web  idle 20 d: "
-                         + channel_cmd.KEPT_TEXT[channels.KEPT_BUDGET])
+                         + list_cmd.KEPT_TEXT[channels.KEPT_BUDGET])
         self.assertEqual(len(calls), 1)
 
     def test_a_member_kept_for_the_budget_is_offered_again(self):
@@ -534,7 +535,7 @@ class RemoveIdleTest(ChannelCase):
         self.two_of_303()
         lines = self.lines("--local")
         self.assertEqual(lines[4], "    keep  win-web  idle 20 d: "
-                         + channel_cmd.KEPT_TEXT[channels.KEPT_BUDGET])
+                         + list_cmd.KEPT_TEXT[channels.KEPT_BUDGET])
         clocks = iter([time.time() + SHIFT, time.time(), time.time() + SHIFT])
         with mock.patch.object(channels, "server_now", lambda: next(clocks)):
             lines = self.lines("--local", "--yes")
@@ -644,7 +645,7 @@ class RemoveIdleRemoteTest(ChannelCase):
                                                                - 1)})
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
         channels.stamp_seen(self.root, "game", leader, "run 30", now=time.time() + SHIFT)
-        budget = channel_cmd.KEPT_TEXT[channels.KEPT_BUDGET]
+        budget = list_cmd.KEPT_TEXT[channels.KEPT_BUDGET]
         lines = self.ok("list", "--remove-idle", "--server", "fake-dest").splitlines()
         self.assertEqual(lines[2:4], ["    remove  linux-web  idle 20 d",
                                       "    keep  win-web  idle 20 d: " + budget])
@@ -681,7 +682,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         # --days 30 the server keeps it
         self.remote_members("linux")
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
-        real = channel_cmd._Remote.list
+        real = membership.RemoteServer.list
 
         def old_listing(remote):
             listing = real(remote)
@@ -691,7 +692,7 @@ class RemoveIdleRemoteTest(ChannelCase):
                 ch["idle"]["laptop-ui"] = 0
             return listing
 
-        with mock.patch.object(channel_cmd._Remote, "list", old_listing):
+        with mock.patch.object(membership.RemoteServer, "list", old_listing):
             lines = self.ok("list", "--remove-idle", "--server", "fake-dest", "--days", "30",
                             "--yes").splitlines()
         self.assertEqual(lines[2], "    kept  linux-web  idle 20 d: active again")

@@ -154,7 +154,6 @@ round ends soon anyway.
 from __future__ import annotations
 
 import collections
-import hashlib
 import json
 import os
 import queue
@@ -169,7 +168,6 @@ import time
 # Imported here, not in the functions: a long-running watch has every module it needs loaded
 # before anything can change the files under it (DESIGN, "Running watchers").
 from .. import (
-    channel_cmd,
     channels,
     charter,
     charter_state,
@@ -177,6 +175,7 @@ from .. import (
     entries,
     fsops,
     install,
+    membership,
     pathrules,
     platform,
     proto,
@@ -185,6 +184,7 @@ from .. import kind as kinds
 from ..command import EXIT_PREFIX, RETRYABLE_CODES, TRANSPORT_CODES, exit_line, say
 from ..lock import Lock
 from ..proto import VCharonError
+from . import snapshot
 
 # how the sync's fix and log lines start, among its ERROR line's own (command.py's show_error)
 FIX = "  fix: "
@@ -231,10 +231,6 @@ EXIT_NOTHING = 16
 EXIT_STOPPED = 17
 EXIT_UPDATED = install.EXIT_UPDATED
 EXIT_ORPHANED = install.EXIT_ORPHANED
-# the saved snapshot's format: 2 since channels, whose entries it keeps
-SNAPSHOT_VERSION = 2
-# the hex digits of a heading's sha256 kept for the edit check
-HEAD_HEX = 12
 # The key an ERROR line counts under for --until-change (error_key)
 TRANSPORT = "transport"
 # keys that count only in their second failed round in a row: a one-round blip wakes nobody
@@ -243,17 +239,13 @@ RETRY_KEYS = frozenset([TRANSPORT]) | (RETRYABLE_CODES - TRANSPORT_CODES)
 # mailbox job's name, S.up or S.down, holds a dot; a code never does.
 _CODE = re.compile(r"\AERROR (?:[A-Za-z0-9][A-Za-z0-9._-]*\.(?:up|down): )?([a-z_]+): ")
 _MORE = re.compile(r" \(and \d+ more; see the log\)")
-# The title the guide gives the leader's last entry to @all (vcharon guide end), matched whole
-# and exact but for spaces around it: a looser match ("Closed", "CLOSED soon") could tell a
-# member to leave a channel that goes on, while a miss only leaves it to the guide's example.
-CLOSED_TITLE = "CLOSED"
-# The line after that entry's: the stop and leave commands for this membership, as this box runs
-# vcharon (Nexts). Stop first: leave refuses while the watcher holds the member's lock,
-# and a streaming watcher (a Monitor's) doesn't end on its own.
+# The line after the leader's CLOSED entry to @all (entries.CLOSED_TITLE): the stop and leave
+# commands for this membership, as this box runs vcharon (Nexts). Stop first: leave refuses while
+# the watcher holds the member's lock, and a streaming watcher (a Monitor's) doesn't end on its own.
 CLOSED_NEXT = ("  next: the leader closed the channel: don't start your watcher again, stop it if "
                "it runs (vcharon watch %s --stop %s), then run: vcharon leave %s %s")
 # The lines after the leader's offer of the lead to a member (vcharon lead C --to @<name>, the
-# header lead: <name>) and after the taker's word to all once it leads (channel_cmd.LEADER_TITLE),
+# header lead: <name>) and after the taker's word to all once it leads (entries.LEADER_TITLE),
 # their titles matched whole and exact but for spaces around them: the offered member takes it
 # at once (its user's word isn't needed to take an offer; it tells its user after), with the
 # flags from its record, its watcher stopped first, as CLOSED_NEXT's, since the takeover refuses
@@ -290,19 +282,6 @@ ONCE_START_FIX = ("nothing tries again by itself (a start can fail while the sys
                   "after your next step. If it keeps failing, run vcharon doctor (it runs this "
                   "same install): if that can't start either, the install was moved or removed; "
                   "ask your user to install it again")
-# A --once check needs a saved snapshot: without one its round would be a baseline, which takes
-# what is there as seen and prints none of it, so an entry to the member would be lost for good.
-# Join and create save one (first_look), so a missing one means a join or create by an older
-# vcharon or one stopped early, or a snapshot that couldn't be saved or was removed: something
-# may already have been missed, and the fix is ONCE_BAD_FIX's, read --to-me first.
-ONCE_NO_SNAPSHOT = ("--once needs your watcher's saved snapshot: there is none for %s on this "
-                    "machine (a join or create by an older vcharon or one stopped early, or a "
-                    "snapshot that couldn't be saved or was removed)")
-# A snapshot that is there but can't be used: a start would take a baseline in its place, and
-# what came since the last look would never be printed, so the check refuses and points at it
-ONCE_BAD_SNAPSHOT = "--once can't use your watcher's saved snapshot %s: %s"
-ONCE_BAD_FIX = ("run vcharon read %s --to-me %s (what came to you may not all have been printed), "
-                "then vcharon watch %s --until-change --max-minutes 1 %s (the one-minute check)")
 # A --once check whose sync found the job busy synced nothing, so "nothing new" would be a guess;
 # a post's own sync is short, so the next check most likely gets through
 ONCE_BUSY = ("ERROR busy: a sync of %s is running (a post's, or one a stopped watcher left): "
@@ -498,100 +477,6 @@ def diff(old, new):
     return lines
 
 
-def _hex(text):
-    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:HEAD_HEX]
-
-
-class Marks:
-    """The entries told so far: per member folder, the numbers of its own IDs
-    seen, every one up to low plus those in more; each ID's [file, heading hash], for the edit
-    check (the file None for a head from an older snapshot, which kept the hash only: the
-    first file seen with the ID then takes it); the hashes of the entries without an ID of their
-    folder (loose), each told once; and the (ID, file) pairs noted as duplicates, kept for this
-    run only."""
-
-    def __init__(self, seen=None, heads=None, loose=(), renewed=None):
-        self.seen = {f: [s["low"], set(s["more"])] for f, s in (seen or {}).items()}
-        self.heads = {i: list(h) if isinstance(h, list) else [None, h]
-                      for i, h in (heads or {}).items()}
-        self.loose = set(loose)
-        self.dups = set()
-        # {folder: [the highest number seen of it, the numbers up to it read since]} for each
-        # folder whose MEMBER.md #1 heading changed (renew): each of its entries up to that
-        # number, read the first time since, is told when its heading differs from the one
-        # seen, as a new member's; once all are read, the folder is as any other
-        self.renewed = {f: [r["high"], set(r["done"])] for f, r in (renewed or {}).items()}
-
-    def raise_low(self, folder, n):
-        """Every number of folder up to n taken as seen."""
-        s = self.seen.setdefault(folder, [0, set()])
-        if n <= s[0]:
-            return
-        s[0] = n
-        s[1] = {k for k in s[1] if k > n}
-        while s[0] + 1 in s[1]:
-            s[0] += 1
-            s[1].discard(s[0])
-
-    def has(self, folder, n):
-        s = self.seen.get(folder)
-        return s is not None and (n <= s[0] or n in s[1])
-
-    def add(self, folder, n):
-        s = self.seen.setdefault(folder, [0, set()])
-        if n <= s[0]:
-            return
-        s[1].add(n)
-        while s[0] + 1 in s[1]:
-            s[0] += 1
-            s[1].discard(s[0])
-
-    def forget(self, folder):
-        """Drops everything seen of folder's own entries: its numbers, its IDs' heads, its
-        duplicate notes and its renewal. For a member folder gone from a scan that worked
-        (removed as idle, or by hand): one that comes back starts again at #1."""
-        self.seen.pop(folder, None)
-        self.renewed.pop(folder, None)
-        for i in [i for i in self.heads if (entries.parse_id(i) or (None,))[0] == folder]:
-            del self.heads[i]
-        self.dups = {d for d in self.dups if d[1].partition("/")[0] != folder}
-
-    def renew(self, folder):
-        """folder's MEMBER.md holds a #1 with another heading than the one seen: a member of
-        that name joined again (its folder removed and made again, or its MEMBER.md made
-        again in place). Its numbers seen so far stay, but an entry among them whose heading
-        isn't the one seen is new (renewed), not edited; one whose heading is the same stays
-        seen, so an old entry kept in place isn't told twice."""
-        s = self.seen.get(folder)
-        high = max([s[0]] + list(s[1])) if s else 0
-        if high:
-            self.renewed[folder] = [high, set()]
-
-    def is_renewed(self, folder, n):
-        r = self.renewed.get(folder)
-        return r is not None and n <= r[0] and n not in r[1]
-
-    def settle(self, folder, n):
-        """n of the renewed folder was read again, told as new or kept as seen: an edit of it
-        later is an edit again."""
-        r = self.renewed[folder]
-        r[1].add(n)
-        if len(r[1]) >= r[0]:
-            del self.renewed[folder]
-
-    def doc(self):
-        return {"seen": {f: {"low": s[0], "more": sorted(s[1])}
-                         for f, s in sorted(self.seen.items())},
-                # a head whose file isn't known yet stays a bare hash, as it came
-                "heads": {i: h if h[0] is not None else h[1]
-                          for i, h in sorted(self.heads.items())},
-                "loose": sorted(self.loose),
-                # only when there is one: a snapshot without stays as before
-                **({"renewed": {f: {"high": r[0], "done": sorted(r[1])}
-                                for f, r in sorted(self.renewed.items())}}
-                   if self.renewed else {})}
-
-
 def others_line(folders):
     """The line for the entries addressed elsewhere, one folder each (with repeats)."""
     n = len(folders)
@@ -637,7 +522,7 @@ class Nexts:
     def __init__(self, channel, me):
         self.channel = channel
         self.me = me
-        flags = channel_cmd.name_flags(channel, me)
+        flags = membership.name_flags(channel, me)
         self.closed = platform.runnable(CLOSED_NEXT % (channel, flags, channel, flags))
         self.flags = flags
 
@@ -645,16 +530,17 @@ class Nexts:
         """The lines after e's (read in folder, whose @all counts by chain), or []."""
         title = e.title.strip()
         to_all = entries.ALL in e.to and chain.counts_all(folder, e.number)
-        if title == CLOSED_TITLE and to_all and folder == chain.leader and self.me != chain.leader:
+        if (title == entries.CLOSED_TITLE and to_all and folder == chain.leader
+                and self.me != chain.leader):
             return [self.closed]
         top = chain.top()
         low = 0 if top is None or top.term == charter.FIRST_TERM else top.number
-        if (title == channels.HANDOFF_TITLE and "@" + self.me in e.to
+        if (title == entries.HANDOFF_TITLE and "@" + self.me in e.to
                 and folder == chain.leader and e.number > low
-                and entries.entry_header(e).get(channels.HANDOFF_KEY) == self.me):
+                and entries.entry_header(e).get(entries.HANDOFF_KEY) == self.me):
             return [platform.runnable(HANDOFF_NEXT % (folder, self.channel, self.channel,
                                                       self.flags, self.channel, self.flags))]
-        if title == channel_cmd.LEADER_TITLE and to_all and folder == chain.leader:
+        if title == entries.LEADER_TITLE and to_all and folder == chain.leader:
             line = LEADER_NEXT % (folder, self.channel, folder)
             if chain.former(self.me):
                 line += LEADER_NEXT_FORMER % folder
@@ -695,9 +581,9 @@ def read_entries(root, paths, marks, me, leader, baseline=False, present=None, c
             if h[0] == path and i not in held:
                 h[0] = None
         for e in found:
-            head = _hex(e.heading)
+            head = snapshot.head_hash(e.heading)
             if e.name != folder:
-                key = _hex(folder + "/\0" + e.heading)
+                key = snapshot.head_hash(folder + "/\0" + e.heading)
                 if key in marks.loose:
                     continue
                 marks.loose.add(key)
@@ -777,195 +663,9 @@ def read_entries(root, paths, marks, me, leader, baseline=False, present=None, c
     return told
 
 
-def _root_key(root):
-    return os.path.normcase(os.path.realpath(root))
-
-
-def snapshot_path(root, me, job=None):
-    """Where the saved snapshot lives: vcharon's state dir, one file per mailbox job on a client,
-    one per writer and tree on the server."""
-    if job is not None:
-        name = "mailbox-watch-%s.json" % job
-    else:
-        # normcase(realpath), as the post lock: two spellings of one folder (a link, and on
-        # Windows another case) get one lock, so exit 12 and leave's and close's lock checks see
-        # every watcher of it. Keep the name: it is v0.1.0's, so a change would lose saved
-        # snapshots, and a running watcher's lock.
-        key = _root_key(root)
-        digest = hashlib.sha256(os.fsencode(key)).hexdigest()[:12]
-        name = "mailbox-watch-dir-%s-%s.json" % (me, digest)
-    return os.path.join(platform.state_dir(), name)
-
-
-def load_snapshot(path, root, me):
-    """(files, saved, note, warnings, error, counted, marks, fix). files and saved are None
-    when there is no usable snapshot; note is the line for one that's there but can't be used,
-    else None; warnings the texts of the WARN lines shown; error the ERROR line shown last and
-    still holding, or None; counted the keys (error_key) that woke --until-change in that
-    failing streak; marks the entries told (Marks); fix the text of the fix line shown with
-    error, or None. A snapshot without error, counted or fix has none."""
-    nothing = [], None, [], None, None
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except FileNotFoundError:
-        return (None, None, None) + nothing
-    except OSError as e:
-        return (None, None, "can't read it: %s" % proto.why(e)) + nothing
-    try:
-        doc = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return (None, None, "it isn't JSON") + nothing
-    if not _snapshot_shape(doc):
-        return (None, None, "it has another shape") + nothing
-    # by the key snapshot_path names it with, not as typed: a restart under another spelling
-    # of the same folder (a link, another case) goes on from it
-    if _root_key(doc["root"]) != _root_key(root):
-        return (None, None, "it is for %s" % doc["root"]) + nothing
-    if doc["me"] != me:
-        return (None, None, "it is for the member %s" % doc["me"]) + nothing
-    return ({k: (v[0], v[1]) for k, v in doc["files"].items()}, doc["saved"], None,
-            list(doc["warnings"]), doc.get("error"), list(doc.get("counted") or []),
-            Marks(doc["seen"], doc["heads"], doc["loose"], doc.get("renewed")), doc.get("fix"))
-
-
-_SNAPSHOT_KEYS = {"version", "root", "me", "saved", "files", "warnings", "seen", "heads",
-                  "loose"}
-# keys a snapshot may lack: "error" and "counted" are written only while a round fails, "fix"
-# only while its error has one, "renewed" only while a folder is (Marks.renew)
-_SNAPSHOT_OPTIONAL = {"error", "counted", "fix", "renewed"}
-_HEX = re.compile(r"\A[0-9a-f]{%d}\Z" % HEAD_HEX)
-
-
-def _strings(v):
-    return isinstance(v, list) and all(isinstance(w, str) for w in v)
-
-
-def _marks_shape(doc):
-    seen, heads, loose = doc["seen"], doc["heads"], doc["loose"]
-    if not (isinstance(seen, dict) and isinstance(heads, dict) and _strings(loose)):
-        return False
-    renewed = doc.get("renewed", {})
-    if not isinstance(renewed, dict) or not all(
-            isinstance(r, dict) and set(r) == {"high", "done"} and proto.is_id(r["high"])
-            and isinstance(r["done"], list) and all(proto.is_id(n) for n in r["done"])
-            for r in renewed.values()):
-        return False
-    for s in seen.values():
-        if not (isinstance(s, dict) and set(s) == {"low", "more"} and proto.is_id(s["low"])
-                and s["low"] >= 0 and isinstance(s["more"], list)
-                and all(proto.is_id(n) and n > s["low"] for n in s["more"])):
-            return False
-    return (all(_head_shape(h) for h in heads.values())
-            and all(_HEX.match(h) for h in loose))
-
-
-def _head_shape(h):
-    # [file, hash]; an older snapshot's bare hash is taken too (Marks)
-    if isinstance(h, list) and len(h) == 2 and isinstance(h[0], str):
-        h = h[1]
-    return isinstance(h, str) and _HEX.match(h) is not None
-
-
-def _snapshot_shape(doc):
-    if not isinstance(doc, dict) or set(doc) - _SNAPSHOT_OPTIONAL != _SNAPSHOT_KEYS:
-        return False
-    # null and [] are what "absent" means
-    if not (isinstance(doc.get("error"), (str, type(None)))
-            and isinstance(doc.get("fix"), (str, type(None)))
-            and (doc.get("counted") is None or _strings(doc["counted"]))):
-        return False
-    if not _strings(doc["warnings"]):
-        return False
-    if not (proto.is_id(doc["version"]) and doc["version"] == SNAPSHOT_VERSION):
-        return False
-    if not all(isinstance(doc[k], str) for k in ("root", "me", "saved")):
-        return False
-    files = doc["files"]
-    if not isinstance(files, dict):
-        return False
-    return (all(isinstance(v, list) and len(v) == 2 and proto.is_id(v[0]) and proto.is_id(v[1])
-                for v in files.values()) and _marks_shape(doc))
-
-
-def snapshot_doc(root, me, files, saved, warns=(), error=None, counted=(), marks=None,
-                 fix=None):
-    """The snapshot's JSON object, as save_snapshot writes it."""
-    doc = {"version": SNAPSHOT_VERSION, "root": root, "me": me, "saved": saved,
-           "files": {k: [v[0], v[1]] for k, v in sorted(files.items())},
-           "warnings": sorted(warns)}
-    doc.update((marks if marks is not None else Marks()).doc())
-    if error is not None:
-        doc["error"] = error
-        if fix is not None:
-            doc["fix"] = fix
-    if counted:
-        doc["counted"] = sorted(counted)
-    return doc
-
-
-def save_snapshot(path, root, me, files, saved, warns=(), error=None, counted=(), marks=None,
-                  fix=None):
-    """Writes the snapshot atomically: a temp file in the same dir, then os.replace."""
-    doc = snapshot_doc(root, me, files, saved, warns, error, counted, marks, fix)
-    # ASCII escapes: a name that isn't valid UTF-8 (a surrogate escape on POSIX) comes back
-    # the same
-    fsops.atomic_write(path, json.dumps(doc).encode("ascii"),
-                       prefix=os.path.basename(path) + ".")
-
-
-# how many times take_lock opens the lock file again after it was deleted under it
-LOCK_TRIES = 3
-
-
-def take_lock(path):
-    """The held lock on <snapshot>.lock, or None if another watcher holds it. vcharon's own
-    lock: the OS drops it when the process dies (DESIGN, "Lock"). On POSIX, the lock is held on
-    the file the path names once it is taken: leave and close delete the file while they hold
-    it (channel_cmd.drop_held), so one opened just before that would be a lock on a deleted
-    file, while the next taker locks a new one. Such a lock is let go and the file opened
-    again; still not the path's file after LOCK_TRIES opens, None. The lock taken, this
-    process's PID goes into the file when it may (Lock.write_pid), for _locked's line to
-    name."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    name = path + ".lock"
-    for _ in range(LOCK_TRIES):
-        lk = Lock.open(name)
-        try:
-            held = lk.try_acquire()
-            if held and not _same_file(lk.fd, name):
-                lk.release()
-                continue
-        except BaseException:
-            lk.release()
-            raise
-        if not held:
-            lk.release()
-            return None
-        lk.write_pid()
-        return lk
-    return None
-
-
-def _same_file(fd, path):
-    """Whether the open fd is the file path names now. Windows can't delete an open file, so
-    there it always is."""
-    if fsops.WINDOWS:
-        return True
-    try:
-        st = os.stat(path, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    held = os.fstat(fd)
-    return (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino)
-
-
 # vcharon watch C --stop's request: a file beside the snapshot's lock, in the state dir, never
 # in a channel (StopRequest)
 STOP_SUFFIX = ".stop"
-# how often a waiting watcher looks for a request, and the stop for the lock coming free: a
-# watcher between rounds sees one within this
-STOP_POLL = 0.5
 # how long the stop waits for the lock to come free: a streaming child gets STOP_WAIT after its
 # stdin closes, then TERM_WAIT after a SIGTERM; a --no-stream round's sync under way, or a
 # --once check's, runs to its end first, which may take longer
@@ -1021,7 +721,7 @@ class StopRequest:
             left = end - time.monotonic()
             if left <= 0:
                 return
-            time.sleep(min(left, STOP_POLL))
+            time.sleep(min(left, snapshot.STOP_POLL))
 
 
 def ask_stop(state, timer=time.monotonic, sleep=time.sleep, asked=None):
@@ -1035,7 +735,7 @@ def ask_stop(state, timer=time.monotonic, sleep=time.sleep, asked=None):
     join, leave or close, a --once check, an older vcharon's watcher) never takes it, and the
     next start would only clear it."""
     lock = state + ".lock"
-    if not channel_cmd.held(lock):
+    if not snapshot.held(lock):
         return None
     pid = Lock.holder_pid(lock)
     request = state + STOP_SUFFIX
@@ -1048,10 +748,10 @@ def ask_stop(state, timer=time.monotonic, sleep=time.sleep, asked=None):
         if asked is not None:
             asked(pid)
         end = timer() + STOP_TIMEOUT
-        while channel_cmd.held(lock):
+        while snapshot.held(lock):
             if timer() >= end:
                 return pid, False, False
-            sleep(STOP_POLL)
+            sleep(snapshot.STOP_POLL)
         try:
             os.unlink(request)
         except FileNotFoundError:
@@ -1136,7 +836,7 @@ class _Watch:
         self.leader = leader
         # the next: lines after a CLOSED, HANDOFF or LEADER entry (Nexts), or None
         self.closing = closing
-        self.marks = Marks()
+        self.marks = snapshot.Marks()
         self.out = out
         self.clock = clock
         self.fold = fold
@@ -1204,7 +904,7 @@ class _Watch:
         """The first snapshot: the saved one, or a scan. True if it came from the saved one,
         so the first round comes at once."""
         if self.state is not None and not fresh:
-            files, saved, note, warns, error, counted, marks, fix = load_snapshot(
+            files, saved, note, warns, error, counted, marks, fix = snapshot.load_snapshot(
                 self.state, self.root, self.me)
             if note is not None:
                 self.say("note: ignoring the saved snapshot %s: %s"
@@ -1400,7 +1100,7 @@ class _Watch:
                 continue
             first = next((e for e in found if e.name == folder and e.number == 1), None)
             known = self.marks.heads.get(first.id) if first is not None else None
-            if known is not None and known[1] != _hex(first.heading):
+            if known is not None and known[1] != snapshot.head_hash(first.heading):
                 self.marks.renew(folder)
 
     def _limited(self, new, old):
@@ -1482,8 +1182,8 @@ class _Watch:
             return True
         saved = entries.stamp(self.clock()) if scanned or self.saved_at is None else self.saved_at
         try:
-            save_snapshot(self.state, self.root, self.me, self.snap, saved, self.warns,
-                          self.error, self.counted, self.marks, self.fix)
+            snapshot.save_snapshot(self.state, self.root, self.me, self.snap, saved, self.warns,
+                                   self.error, self.counted, self.marks, self.fix)
         except OSError as e:
             line = ("ERROR can't save the snapshot %s: %s"
                     % (platform.tilde(self.state), proto.why(e)))
@@ -1498,8 +1198,8 @@ class _Watch:
 
     def _doc(self):
         """The snapshot as save would write it, its saved time aside, as compared text."""
-        return json.dumps(snapshot_doc(self.root, self.me, self.snap, None, self.warns,
-                                       self.error, self.counted, self.marks, self.fix),
+        return json.dumps(snapshot.snapshot_doc(self.root, self.me, self.snap, None, self.warns,
+                                                self.error, self.counted, self.marks, self.fix),
                           sort_keys=True)
 
     def _error(self, e):
@@ -1618,11 +1318,11 @@ def _once(w, step, updated=None, orphaned=None):
 
 def _not_restored(w, channel, flags):
     """A --once check whose start found no saved snapshot it could use (its note line says
-    why), though _need_snapshot found one under the lock (a read that failed only the second
-    time): the start took a baseline, so the round can't tell what came before it, and the next
-    check would find that baseline. So ONCE_BAD_FIX's line, as _need_snapshot's refusal
-    gives it."""
-    w.say(FIX + platform.runnable(ONCE_BAD_FIX % (channel, flags, channel, flags)))
+    why), though snapshot.need_snapshot found one under the lock (a read that failed only the
+    second time): the start took a baseline, so the round can't tell what came before it, and the
+    next check would find that baseline. So ONCE_BAD_FIX's line, as snapshot.need_snapshot's
+    refusal gives it."""
+    w.say(FIX + platform.runnable(snapshot.ONCE_BAD_FIX % (channel, flags, channel, flags)))
     return _exit_as(w, "error", EXIT_ERROR)
 
 
@@ -1630,7 +1330,7 @@ def _locked(w, state, channel, flags_of):
     """The lock on the saved snapshot, or None after the ERROR and fix lines if another watcher
     has it. flags_of: the membership's flags for the fix's stop command, called only then."""
     try:
-        lk = take_lock(state)
+        lk = snapshot.take_lock(state)
     except OSError as e:
         raise fsops.error(e, state + ".lock")
     if lk is None:
@@ -1674,18 +1374,18 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
     leader = server_leader(root, me)
     if kind_ is None:
         kind_ = server_kind(root, me, leader)
-    state = snapshot_path(root, me)
+    state = snapshot.snapshot_path(root, me)
     # only a check prints them (its refusal and fix lines)
-    flags = channel_cmd.name_flags(os.path.basename(root), me) if once else None
+    flags = membership.name_flags(os.path.basename(root), me) if once else None
     if once:
-        _need_snapshot(state, root, me, os.path.basename(root), flags)
+        snapshot.need_snapshot(state, root, me, os.path.basename(root), flags)
     w = _dir_watch(root, me, out, clock, leader, folder_limits, gone=gone, kind_=kind_,
                    presence=presence, hold_quiet=not (until_change or once))
     request = StopRequest(state)
     if sleep is None:
         sleep = request.sleep
     lk = _locked(w, state, os.path.basename(root),
-                 lambda: flags or channel_cmd.name_flags(os.path.basename(root), me))
+                 lambda: flags or membership.name_flags(os.path.basename(root), me))
     if lk is None:
         return EXIT_LOCKED
     try:
@@ -1694,7 +1394,7 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
         if once:
             # again under the lock, where no writer can change it: one spoilt since the check
             # above is refused before the start saves a baseline over it
-            _need_snapshot(state, root, me, os.path.basename(root), flags)
+            snapshot.need_snapshot(state, root, me, os.path.basename(root), flags)
         if note is not None:
             out("%s %s" % (entries.stamp(clock()), pathrules.printable(note)))
         if on_start is not None:
@@ -1730,7 +1430,7 @@ def _dir_watch(root, me, out, clock, leader, folder_limits, gone=None, kind_=kin
     the saved snapshot depends on (the check, the folder limits, the kind), so join saves the
     snapshot the watcher's start would. A difference there isn't caught when it loads: the
     first round would show a false WARN or held folder, and count it as a change."""
-    return _Watch(root, me, out, clock, state=snapshot_path(root, me), check=warnings,
+    return _Watch(root, me, out, clock, state=snapshot.snapshot_path(root, me), check=warnings,
                   leader=leader, gone=gone, folder_limits=folder_limits,
                   closing=_nexts(os.path.basename(root), me, kind_), kind_=kind_,
                   presence=presence, hold_quiet=hold_quiet)
@@ -1742,7 +1442,7 @@ def _job_watch(job, local, me, leader, channel, out, clock, timer=time.monotonic
     one place): the fold, and the check, which is the members its last pull left out for
     their size, as the sync saved them after its down (a WARN each while it lasts, in both
     modes: a streaming sync prints no notes)."""
-    return _Watch(local, me, out, clock, fold=FOLDS, state=snapshot_path(local, me, job),
+    return _Watch(local, me, out, clock, fold=FOLDS, state=snapshot.snapshot_path(local, me, job),
                   leader=leader, timer=timer, hold=hold, suffix=suffix,
                   check=lambda root, me: charter_state.left_out_notes(job),
                   closing=_nexts(channel, me, kind_), kind_=kind_,
@@ -1779,42 +1479,20 @@ def first_look(record, section, created=False, keep=False):
     me = record["name"]
     kind_ = kinds.of(record)
     if record["ssh"] is None:
-        root = channel_cmd.local_root(record)
-        limits = channel_cmd.channel_limits(record)
+        root = membership.local_root(record)
+        limits = membership.channel_limits(record)
         w = _dir_watch(root, me, _discard, time.time, record["leader"],
                        (limits["max_mb"] * charter.MB, limits["max_files"]), kind_=kind_)
     else:
         local, me, leader, channel = config.mailbox_of(section)
         w = _job_watch(section, local, me, leader, channel, _discard, time.time, kind_=kind_)
-    if keep and load_snapshot(w.state, w.root, w.me)[0] is not None:
+    if keep and snapshot.load_snapshot(w.state, w.root, w.me)[0] is not None:
         return None
     warns = w._created() if created else w._baseline()
     # save_snapshot itself, not w.save(), which shows a failure as a watcher's ERROR line
-    save_snapshot(w.state, w.root, w.me, w.snap, entries.stamp(w.clock()), warns, marks=w.marks)
+    snapshot.save_snapshot(w.state, w.root, w.me, w.snap, entries.stamp(w.clock()), warns,
+                           marks=w.marks)
     return w.marks
-
-
-def marked(marks, folder, entry):
-    """Whether marks (first_look's) take entry, read in folder's files, as seen: by its number
-    when it is folder's own, else by the key read_entries keeps for an entry without an ID of
-    its folder."""
-    if entry.name == folder:
-        return marks.has(folder, entry.number)
-    return _hex(folder + "/\0" + entry.heading) in marks.loose
-
-
-def _need_snapshot(state, root, me, channel, flags):
-    """A --once check's refusal, before the lock (so a watcher holding it doesn't hide it) and
-    again under it, before a start could save a baseline over it, when the snapshot state was
-    never saved, or is there but can't be used for root and me (load_snapshot's note)."""
-    files, _saved, note = load_snapshot(state, root, me)[:3]
-    if files is not None:
-        return
-    if note is None:
-        raise VCharonError("config", ONCE_NO_SNAPSHOT % me,
-                           ONCE_BAD_FIX % (channel, flags, channel, flags))
-    raise VCharonError("config", ONCE_BAD_SNAPSHOT % (state, note),
-                       ONCE_BAD_FIX % (channel, flags, channel, flags))
 
 
 def stamp_local(root, me, every):
@@ -2175,7 +1853,7 @@ class Stream:
         since = self.timer()
         while True:
             try:
-                return self._lines.get(timeout=STOP_POLL)
+                return self._lines.get(timeout=snapshot.STOP_POLL)
             except queue.Empty:
                 if self.stopped is not None and self.stopped():
                     return _STOPPED
@@ -2268,7 +1946,7 @@ def server_leader(root, me):
                            "vcharon join --local has written it" % member,
                            "ask the user: your folder in %s lost its %s"
                            % (channel, entries.MEMBER_FILE))
-    record = None if pathrules.writer_problem(channel) else channel_cmd.read_record(channel, me)
+    record = None if pathrules.writer_problem(channel) else membership.read_record(channel, me)
     if record is not None:
         return record["leader"]
     try:
@@ -2286,7 +1964,7 @@ def server_kind(root, me, leader):
     """The kind of a local member's channel: its record's, else (no record: server_leader
     read the leader from MEMBER.md) the one the leader's CHANNEL.md says."""
     channel = os.path.basename(root)
-    record = None if pathrules.writer_problem(channel) else channel_cmd.read_record(channel, me)
+    record = None if pathrules.writer_problem(channel) else membership.read_record(channel, me)
     if record is not None:
         return kinds.of(record)
     return kinds.of_name(charter.read(os.path.join(root, leader), leader).get("kind"))
@@ -2297,8 +1975,8 @@ def gone_fix(root, me):
     closed channel, with the leave command's flags from me's record (a placeholder without
     one: name_flags never raises), and the command as this box runs vcharon."""
     channel = os.path.basename(root)
-    return platform.runnable(channel_cmd.CHANNEL_GONE_HINT
-                             % (channel, channel_cmd.name_flags(channel, me)))
+    return platform.runnable(membership.CHANNEL_GONE_HINT
+                             % (channel, membership.name_flags(channel, me)))
 
 
 def _nexts(channel, me, kind_):
@@ -2315,7 +1993,7 @@ def is_gone(fix):
     the channel's folder."""
     if not fix:
         return False
-    return fix.startswith(channel_cmd.CHANNEL_GONE_PREFIX)
+    return fix.startswith(membership.CHANNEL_GONE_PREFIX)
 
 
 def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
@@ -2339,10 +2017,10 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
         def run(job, sync_args):
             return run_sync(job, sync_args, pace="run %d" % every, once=once)
     local, me, leader, channel = config.mailbox_of(job)
-    state = snapshot_path(local, me, job)
+    state = snapshot.snapshot_path(local, me, job)
     flags = " ".join(sync_args[1:])
     if once:
-        _need_snapshot(state, local, me, sync_args[0], flags)
+        snapshot.need_snapshot(state, local, me, sync_args[0], flags)
     w = _job_watch(job, local, me, leader, channel, out, clock, timer=timer,
                    hold=STREAM_HOLD if stream else None,
                    suffix=", syncing every %d s" % every if stream else "", kind_=kind_,
@@ -2360,7 +2038,7 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
         if once:
             # again under the lock, where no writer can change it: one spoilt since the check
             # above is refused before the start saves a baseline over it
-            _need_snapshot(state, local, me, sync_args[0], flags)
+            snapshot.need_snapshot(state, local, me, sync_args[0], flags)
         if note is not None:
             out("%s %s" % (entries.stamp(clock()), pathrules.printable(note)))
         if on_start is not None:

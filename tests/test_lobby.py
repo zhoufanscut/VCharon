@@ -13,9 +13,10 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, channels, charter, config, entries, kind
+from vcharon import channels, charter, config, entries, kind, membership, platform, sync
+from vcharon.channel_cmd import join_cmd
 from vcharon.mailbox import post as post_mod
-from vcharon.mailbox import watch
+from vcharon.mailbox import snapshot, watch
 from vcharon.proto import VCharonError
 
 from tests import util
@@ -177,7 +178,7 @@ class JoinTest(LobbyCase):
         self.assertEqual(self.refusal("join", "lobby", "--local"), (
             "ERROR channel: your join record of lobby as mac-web is of an earlier channel: "
             "lobby is gone from this machine",
-            channel_cmd.platform.runnable(
+            platform.runnable(
                 "run vcharon leave lobby --project web (it posts nothing, and removes this "
                 "machine's files of that membership), then join again")))
         self.assertEqual(self.server_tree(), {})
@@ -187,16 +188,16 @@ class JoinTest(LobbyCase):
     def test_the_first_join_makes_it_and_the_next_joins(self):
         out = self.ok("join", "lobby", "--local")
         self.assertIn("  claimed lobby/mac-web; made the lobby\n", out)
-        self.assertIn(channel_cmd.LOBBY_NOTE.replace("vcharon guide",
+        self.assertIn(join_cmd.LOBBY_NOTE.replace("vcharon guide",
                                                      "%s guide" % self.command()), out)
-        self.assertNotIn(channel_cmd.ASK_USER, out)
+        self.assertNotIn(join_cmd.ASK_USER, out)
         # the next step and the first-time check name the lobby's page, not member's
         lines = out.splitlines()
-        runnable = channel_cmd.platform.runnable
-        self.assertIn(runnable(channel_cmd.LOBBY_NEXT_WATCH % ("lobby", "--project web")), lines)
-        self.assertIn(runnable(channel_cmd.LOBBY_FIRST_CHECK), lines)
-        self.assertNotIn(runnable(channel_cmd.NEXT_WATCH % ("lobby", "--project web")), lines)
-        self.assertNotIn(runnable(channel_cmd.FIRST_CHECK), lines)
+        runnable = platform.runnable
+        self.assertIn(runnable(join_cmd.LOBBY_NEXT_WATCH % ("lobby", "--project web")), lines)
+        self.assertIn(runnable(join_cmd.LOBBY_FIRST_CHECK), lines)
+        self.assertNotIn(runnable(join_cmd.NEXT_WATCH % ("lobby", "--project web")), lines)
+        self.assertNotIn(runnable(join_cmd.FIRST_CHECK), lines)
         folder = self.lobby_folder()
         self.assertEqual(self.files(), ["CHANNEL.md", "MEMBER.md", day_name(time.time())])
         info = charter.read(folder, "mac-web")
@@ -217,11 +218,11 @@ class JoinTest(LobbyCase):
         before = self.server_tree()
         self.assertEqual(self.refusal("create", "lobby", "--local", "--project", "x", code=3), (
             "ERROR config: the lobby is made by its first join",
-            channel_cmd.platform.runnable("join it: vcharon join lobby --local --project x")))
+            platform.runnable("join it: vcharon join lobby --local --project x")))
         self.assertEqual(self.server_tree(), before)
 
     def command(self):
-        return channel_cmd.platform.self_command()
+        return platform.self_command()
 
     def test_two_first_joins_at_once(self):
         # linux makes it between mac's listing and mac's claim: mac's claim is refused as
@@ -237,7 +238,7 @@ class JoinTest(LobbyCase):
                 return {"channels": [], "others": []}
             return real(root, *a, **kw)
 
-        with mock.patch.object(channel_cmd.channels, "list_channels", listing):
+        with mock.patch.object(channels, "list_channels", listing):
             out = self.ok("join", "lobby", "--local")
         self.assertIn("  claimed lobby/mac-web; in the lobby\n", out)
         self.assertEqual(charter.read(self.lobby_folder("linux-web"), "linux-web")["kind"],
@@ -261,8 +262,8 @@ class JoinTest(LobbyCase):
                 write_tree(self.root, {"lobby/linux-web/CHANNEL.md": data})
             return real(root, *a, **kw)
 
-        with mock.patch.object(channel_cmd, "LOBBY_POLL", 0), \
-                mock.patch.object(channel_cmd.channels, "list_channels", listing):
+        with mock.patch.object(join_cmd, "LOBBY_POLL", 0), \
+                mock.patch.object(channels, "list_channels", listing):
             out = self.ok("join", "lobby", "--local")
         self.assertIn("  claimed lobby/mac-web; in the lobby\n", out)
         self.assertGreaterEqual(len(calls), 2)
@@ -273,8 +274,8 @@ class JoinTest(LobbyCase):
                 write_tree(self.root, {"lobby/linux-web/MEMBER.md": b"# MEMBER\n"}
                            if gap != "empty" else {"lobby/": None})
                 self.use_box("win")
-                with mock.patch.object(channel_cmd, "LOBBY_WAIT", 0.05), \
-                        mock.patch.object(channel_cmd, "LOBBY_POLL", 0.01):
+                with mock.patch.object(join_cmd, "LOBBY_WAIT", 0.05), \
+                        mock.patch.object(join_cmd, "LOBBY_POLL", 0.01):
                     before = self.server_tree()
                     self.assertEqual(self.refusal("join", "lobby", "--local"), (
                         "ERROR channel: the lobby has no CHANNEL.md: it is gone or was never "
@@ -288,8 +289,8 @@ class JoinTest(LobbyCase):
                                "lobby/lead/MEMBER.md": member_md("lead", "lead", "lobby")})
         out = self.ok("join", "lobby", "--local")
         self.assertIn("  claimed lobby/mac-web; the leader is lead\n", out)
-        self.assertIn(channel_cmd.OLD_LOBBY_NOTE + "\n", out)
-        self.assertIn(channel_cmd.ASK_USER, out)
+        self.assertIn(join_cmd.OLD_LOBBY_NOTE + "\n", out)
+        self.assertIn(join_cmd.ASK_USER, out)
         record = self.record("lobby.mac-web")
         self.assertNotIn("kind", record)
         # its JOIN to the leader, in RESULTS.md
@@ -310,10 +311,10 @@ class JoinTest(LobbyCase):
         self.assertEqual([l for l in out.splitlines() if "took back" in l],
                          ["  took back lobby/mac-web, this machine's folder; in the lobby"])
         # a take-back's next step names the lobby's page too
-        runnable = channel_cmd.platform.runnable
+        runnable = platform.runnable
         lines = out.splitlines()
-        self.assertIn(runnable(channel_cmd.LOBBY_NEXT_WATCH % ("lobby", "--project web")), lines)
-        self.assertNotIn(runnable(channel_cmd.NEXT_WATCH % ("lobby", "--project web")), lines)
+        self.assertIn(runnable(join_cmd.LOBBY_NEXT_WATCH % ("lobby", "--project web")), lines)
+        self.assertNotIn(runnable(join_cmd.NEXT_WATCH % ("lobby", "--project web")), lines)
         titles = [e.title for e in entries.parse_file(
             os.path.join(self.lobby_folder(), day))]
         self.assertEqual(titles, ["JOIN", "LEAVE", "REJOIN"])
@@ -343,11 +344,11 @@ class JoinTest(LobbyCase):
         self.ok("join", "lobby", "--local")
         self.join("linux")
         self.assertEqual(self.refusal("close", "lobby", code=3), (
-            channel_cmd.platform.runnable(
+            platform.runnable(
                 "ERROR config: closing the lobby deletes every member's folder: your user's "
                 "decision only; your user closes it with vcharon close lobby --yes --project "
                 "web"),
-            channel_cmd.platform.runnable("to leave it: vcharon leave lobby --project web")))
+            platform.runnable("to leave it: vcharon leave lobby --project web")))
         self.assertTrue(os.path.isdir(os.path.join(self.root, "lobby")))
         out = self.ok("leave", "lobby")
         self.assertIn("OK  left lobby", out)
@@ -358,7 +359,7 @@ class JoinTest(LobbyCase):
         write_tree(self.root, {"lobby/mac-web/CHANNEL.md": channel_md("mac-web", "1"),
                                "lobby/mac-web/MEMBER.md": member_md("mac-web", "mac-web",
                                                                     "lobby")})
-        channel_cmd.write_record({"version": 1, "channel": "lobby", "name": "mac-web",
+        membership.write_record({"version": 1, "channel": "lobby", "name": "mac-web",
                                   "leader": "mac-web", "ssh": None,
                                   "remote": os.path.join(self.root, "lobby"),
                                   "machine": util.TEST_MACHINE_ID, "project": "web",
@@ -379,7 +380,7 @@ class CloseTest(LobbyCase):
         self.use_box("linux")
         try:
             out = self.ok("close", "lobby", "--yes")
-            self.assertFalse(os.path.exists(channel_cmd.record_path("lobby", "linux-web")))
+            self.assertFalse(os.path.exists(membership.record_path("lobby", "linux-web")))
         finally:
             self.use_box("mac")
         lines = out.splitlines()
@@ -404,7 +405,7 @@ class CloseTest(LobbyCase):
         self.assertEqual(line, "ERROR channel: your join record of lobby as mac-web is of an "
                                "earlier channel: lobby on this machine has no folder mac-web "
                                "(the channel was made again, or the folder removed)")
-        self.assertTrue(fix.startswith(channel_cmd.platform.runnable("run vcharon leave lobby")),
+        self.assertTrue(fix.startswith(platform.runnable("run vcharon leave lobby")),
                         fix)
         self.assertEqual(self.files("linux-web")[0], "CHANNEL.md")
 
@@ -462,7 +463,7 @@ class ClaimTest(LobbyCase):
                 also()
             raise OSError(28, "No space left on device")
 
-        with mock.patch.object(channel_cmd, "write_record", write_record):
+        with mock.patch.object(membership, "write_record", write_record):
             code, out, err = self.channel("join", "lobby", "--local")
         self.assertEqual(code, 1, out + err)
         return err, self.server_tree()
@@ -478,7 +479,7 @@ class ClaimTest(LobbyCase):
             also=lambda: write_tree(self.root, {"lobby/linux-web/MEMBER.md": b"# MEMBER\n"}))
         self.assertEqual(sorted(p for p in tree if not p.endswith("/")),
                          ["lobby/linux-web/MEMBER.md", "lobby/mac-web/CHANNEL.md"])
-        self.assertIn(channel_cmd.KEPT_NOTE % "mac-web", err)
+        self.assertIn(join_cmd.KEPT_NOTE % "mac-web", err)
         self.assertLess(err.index("stays"), err.index("ERROR"))
 
 
@@ -486,14 +487,14 @@ class RemoteTest(LobbyCase):
     def test_the_founders_copy_is_the_servers_bytes(self):
         # no sync in the founder's join: the claim alone put CHANNEL.md at the server, so a
         # second join right after works
-        with mock.patch.object(channel_cmd, "_run_section", lambda *a, **kw: 0):
+        with mock.patch.object(sync, "sync_section", lambda *a, **kw: 0):
             out = self.ok("join", "lobby", "--server", "fake-dest")
         self.assertIn("made the lobby", out)
         local = os.path.join(self.joined("lobby.mac-web"), "mac-web", "CHANNEL.md")
         with open(local, "rb") as f, \
                 open(os.path.join(self.lobby_folder(), "CHANNEL.md"), "rb") as g:
             self.assertEqual(f.read(), g.read())
-        with open(channel_cmd.section_path(config.load(), "lobby.mac-web"),
+        with open(membership.section_path(config.load(), "lobby.mac-web"),
                   encoding="utf-8") as f:
             self.assertIn("mailbox.kind   = lobby\n", f.read())
         out = self.join("linux", "--server", "fake-dest")
@@ -671,7 +672,7 @@ class PostTest(LobbyCase):
         with mock.patch.object(kind.os, "remove", remove):
             code, _out, err = self.post(T0, "--to", "@all")
         self.assertEqual(code, 0)
-        self.assertEqual(err, channel_cmd.REMOVE_FAILED % ("chat-2026-01-01.md", 30,
+        self.assertEqual(err, membership.REMOVE_FAILED % ("chat-2026-01-01.md", 30,
                                                            "Permission denied") + "\n")
 
 
@@ -1148,7 +1149,7 @@ class JoinPrintTest(LobbyCase):
         # second's from #10, the oldest of all counted, on: #10, #11 (an @all from before the
         # 24 h, neither shown nor counted), #12, #13. Each --last is more than what it counts,
         # so each line says what its entries are
-        self.assertEqual(lines, [channel_cmd.platform.runnable(l) for l in (
+        self.assertEqual(lines, [platform.runnable(l) for l in (
             "  not shown: 1 to all in the last 24 h; to see them (2 entries: the 1 counted and "
             "1 more to you or to all after the oldest counted one): vcharon read lobby --full "
             "--to-me --last 2 --project web",
@@ -1178,7 +1179,7 @@ class JoinPrintTest(LobbyCase):
         lines = self.ok("join", "lobby", "--local").splitlines()
         i = lines.index("no entries for mac-web in the last 24 h")
         # a count of 0 isn't printed; --last is the count, so nothing is said about it
-        self.assertEqual(lines[i + 1], channel_cmd.platform.runnable(
+        self.assertEqual(lines[i + 1], platform.runnable(
             "  not shown: 1 to all in the last 24 h; to see them: vcharon read lobby --full "
             "--to-me --last 1 --project web"))
 
@@ -1215,7 +1216,7 @@ class JoinPrintTest(LobbyCase):
         self.assertNotIn("linux-web#10 ", out)
         lines = [l for l in out.splitlines() if l.startswith(("  not shown: ", "  older: "))]
         # the first line's read: #9, #10, #11; the second's: #8 on
-        self.assertEqual(lines, [channel_cmd.platform.runnable(l) for l in (
+        self.assertEqual(lines, [platform.runnable(l) for l in (
             "  not shown: 1 to you before your leave, 1 to all in the last 24 h; to see them "
             "(3 entries: the 2 counted and 1 more to you or to all after the oldest counted "
             "one): vcharon read lobby --full --to-me --last 3 --project web",
@@ -1236,8 +1237,8 @@ class JoinPrintTest(LobbyCase):
             entries.build(entries.stamp(now - ago), "linux-web", n, "e%d" % n, [to])
             for n, (ago, to) in enumerate(made, 10))
         write_tree(self.root, {"lobby/linux-web/notes.md": text.encode("utf-8")})
-        real = watch.marked
-        with mock.patch.object(watch, "marked", lambda marks, folder, e: (
+        real = snapshot.marked
+        with mock.patch.object(snapshot, "marked", lambda marks, folder, e: (
                 real(marks, folder, e) and (marked is None or e.id in marked))):
             out = self.ok("join", "lobby", "--local")
         lines = [l for l in out.splitlines() if l.startswith(("  not shown: ", "  older: "))]
@@ -1258,7 +1259,7 @@ class JoinPrintTest(LobbyCase):
             if counted is not None:
                 wider = (" (%d entries: the %d counted%s and %d more to you or to all after the "
                          "oldest counted one)" % (last, counted, both, last - counted))
-            want.append(channel_cmd.platform.runnable(
+            want.append(platform.runnable(
                 "  %s: %s; to see them%s%s: vcharon read lobby --full --to-me --last %d "
                 "--project web" % (head, counts, too, wider, last)))
         self.assertEqual(lines, want)
@@ -1337,7 +1338,7 @@ class JoinPrintTest(LobbyCase):
             .encode("utf-8")})
         lines = self.ok("join", "lobby", "--local").splitlines()
         i = lines.index("no entries for mac-web since your leave")
-        self.assertEqual(lines[i + 1], channel_cmd.platform.runnable(
+        self.assertEqual(lines[i + 1], platform.runnable(
             "  not shown: 1 to you before your leave, 1 to all in the last 24 h; to see them: "
             "vcharon read lobby --full --to-me --last 2 --project web"))
         self.assertFalse([l for l in lines if l.startswith("  older: ")], lines)

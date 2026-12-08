@@ -13,12 +13,12 @@ import unittest
 from unittest import mock
 
 from vcharon import (
-    channel_cmd,
     channels,
     charter,
     charter_state,
     cli,
     entries,
+    membership,
     platform,
     state,
     sync,
@@ -148,7 +148,7 @@ class FormatTest(ChannelCase):
                     self.assertEqual(self.refusal("join", "game", *where), want)
                     # refused before any claim
                     self.assertEqual(self.server_tree(), before)
-                    self.assertEqual(channel_cmd.records(), [])
+                    self.assertEqual(membership.records(), [])
 
     def test_same_and_older_format_join(self):
         # the same format; then this vcharon reading up to 3, a format-1 channel
@@ -177,15 +177,15 @@ class FormatTest(ChannelCase):
                     return dict(real(*args, **kw), **reply)
 
                 before = self.server_tree()
-                with mock.patch.object(channel_cmd.channels, "claim", claim):
+                with mock.patch.object(channels, "claim", claim):
                     self.assertEqual(self.refusal("join", "game", "--local"), want)
                 self.assertEqual(self.server_tree(), before)
-                self.assertEqual(channel_cmd.records(), [])
+                self.assertEqual(membership.records(), [])
 
     def test_a_record_with_damaged_limits(self):
         self.lead()
         self.ok("join", "game", "--server", "fake-dest")
-        path = channel_cmd.record_path("game", "mac-web")
+        path = membership.record_path("game", "mac-web")
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["limits"]["max_files"] = 3
@@ -223,7 +223,7 @@ class FormatTest(ChannelCase):
     def test_a_newer_format_in_the_record(self):
         self.lead()
         self.ok("join", "game", "--server", "fake-dest")
-        path = channel_cmd.record_path("game", "mac-web")
+        path = membership.record_path("game", "mac-web")
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
         doc["format"] = 3
