@@ -22,8 +22,10 @@
     $ExeName = 'vcharon.exe'
     # the most the binary in the zip may hold; a bigger one is refused, never written
     $MaxBinary = 200000000
-    # the new binary's --version: a one-file binary unpacks itself first
-    $VersionTimeoutMs = 60000
+    # the new binary's --version: a one-file binary unpacks itself first (matches --update)
+    $VersionTimeoutMs = 90000
+    # temp folders left by killed runs, removed once this old (matches update.STALE_AFTER)
+    $StaleAfterSeconds = 3600
     $PipxLine = "  pipx install git+https://github.com/$Repo"
 
     # The HTTP status of a failed web request, or 0 when no answer came (DNS, TLS, a refused
@@ -59,6 +61,44 @@
         if ($uri.Scheme -eq 'https') { return $true }
         return ($uri.Scheme -eq 'http' -and
                 ($uri.Host -eq '127.0.0.1' -or $uri.Host -eq 'localhost'))
+    }
+
+    # When anything in $path last changed: the newest LastWriteTimeUtc of the folder and its
+    # entries, so a slow active download isn't mistaken for an abandoned folder. Returns now
+    # ("leave it") if the folder can't be read.
+    function Get-LastTouchedUtc($path) {
+        try {
+            $newest = (Get-Item -LiteralPath $path -Force -ErrorAction Stop).LastWriteTimeUtc
+            foreach ($child in @(Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop)) {
+                if ($null -ne $child -and $child.LastWriteTimeUtc -gt $newest) {
+                    $newest = $child.LastWriteTimeUtc
+                }
+            }
+            return $newest
+        } catch {
+            return [System.DateTime]::UtcNow
+        }
+    }
+
+    # Remove stale .vcharon-install-* temp folders once StaleAfterSeconds old, matching
+    # vcharon --update's STALE_AFTER. Runs only while $dest exists, so a recovery work folder
+    # kept after a half-done swap is never deleted.
+    function Remove-StaleWork($dir, $dest) {
+        if (-not (Test-Path -LiteralPath $dest)) { return }
+        $cutoff = [System.DateTime]::UtcNow.AddSeconds(-$StaleAfterSeconds)
+        $items = @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)
+        foreach ($one in $items) {
+            if ($null -eq $one) { continue }
+            if (-not $one.Name.StartsWith('.vcharon-install-',
+                    [System.StringComparison]::Ordinal)) {
+                continue
+            }
+            if ($one.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+            if ((Get-LastTouchedUtc $one.FullName) -le $cutoff) {
+                Remove-Item -LiteralPath $one.FullName -Recurse -Force `
+                    -ErrorAction SilentlyContinue
+            }
+        }
     }
 
     function Install-VCharon {
@@ -104,6 +144,7 @@
         $dir = Join-Path $env:LOCALAPPDATA 'Programs\vcharon'
         $dest = Join-Path $dir $ExeName
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Remove-StaleWork $dir $dest
         # the work folder sits in the install folder: one volume, so the last move is a rename
         $work = Join-Path $dir ('.vcharon-install-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $work | Out-Null
@@ -245,6 +286,7 @@
                 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
+        Remove-StaleWork $dir $dest
         Write-Host ''
         Write-Host "Installed: $dest ($version)"
 

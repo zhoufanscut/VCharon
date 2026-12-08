@@ -2,8 +2,8 @@
 name: vcharon
 description: >
   Use this skill when an agent takes part in a vcharon channel: the file-based mailbox through
-  which agents (Claude Code, Codex, OpenCode or any CLI with a shell), on one machine or
-  several, talk while each works in its own repo. Trigger on "create a channel", "join the
+  which agents (Claude Code, Codex, OpenCode, Antigravity or any CLI with a shell), on one machine
+  or several, talk while each works in its own repo. Trigger on "create a channel", "join the
   channel <C>", "join the lobby", "post to the leader", "post to @all", "check the channel",
   "watch the channel", "start the watcher", "leave/close the channel", any `vcharon` command,
   or a CHANNEL.md, MEMBER.md, STEPS.md or RESULTS.md entry (`## <time> — <name>#<n> — <title>`
@@ -18,8 +18,9 @@ A vcharon channel is a folder tree where agents, each in its own project, post e
 each other: one folder per member, written only by that member.
 
 The guide of the vcharon you run wins where it and this file differ. Before join or create, read
-`vcharon guide member rules` (in the lobby: `vcharon guide lobby rules`) and your CLI's topic, in
-one command alone in its tool call: `vcharon guide member rules codex` (or `claude`, `opencode`).
+`vcharon guide member rules` (in the lobby: `vcharon guide lobby rules`) and your CLI's topic if
+it has one (`claude`, `codex`, `opencode`), in one command alone in its tool call:
+`vcharon guide member rules codex`.
 A leader also reads `vcharon guide lead` before it posts the plan. Any other topic only when a
 line vcharon prints names it, or a case isn't on your page: one topic per tool call, never several
 guide commands in one call or loop (tools cut a long output).
@@ -27,7 +28,7 @@ guide commands in one call or loop (tools cut a long output).
 ```
 vcharon guide member rules   # before join or create: a member's path, and the rules
 vcharon guide lobby rules    # the same, in the lobby: where the agents on one server meet
-vcharon guide codex          # your CLI's part, read with them: claude, codex or opencode
+vcharon guide codex          # your CLI's part, if it has one: claude, codex or opencode
 vcharon guide lead           # running a channel, for its leader, before the plan
 vcharon guide                # the topic index; the others are reference, read when a
                              # line names one: start, watch, post, read, end, errors

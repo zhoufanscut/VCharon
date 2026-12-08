@@ -8,6 +8,7 @@ import http.server
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -18,9 +19,12 @@ import threading
 import time
 import unittest
 
+from vcharon import update
+
 from tests.util import TESTS_DIR
 
 INSTALL_SH = os.path.join(os.path.dirname(TESTS_DIR), "install.sh")
+INSTALL_PS1 = os.path.join(os.path.dirname(TESTS_DIR), "install.ps1")
 TAG = "v9.9.9"
 ASSET = "vcharon-linux-x64.tar.gz"
 # install.sh's MAX_BINARY, as install.ps1 and vcharon --update cap the binary
@@ -120,24 +124,24 @@ class InstallShTest(unittest.TestCase):
                     % (system, machine, system))
         os.chmod(path, 0o755)
 
-    def release(self, binary=None, sums="right", asset=ASSET):
-        archive = tarball({"vcharon": fake_binary() if binary is None else binary,
+    def release(self, binary=None, sums="right", asset=ASSET, tag=TAG, member="vcharon"):
+        archive = tarball({member: fake_binary() if binary is None else binary,
                            "LICENSE": b"MIT\n"})
         self.archive = archive
         files = self.server.files
-        files["/latest"] = json.dumps({"tag_name": TAG, "name": TAG}).encode()
-        files["/download/%s/%s" % (TAG, asset)] = archive
+        files["/latest"] = json.dumps({"tag_name": tag, "name": tag}).encode()
+        files["/download/%s/%s" % (tag, asset)] = archive
         digest = hashlib.sha256(archive).hexdigest()
         if sums == "right":
-            files["/download/%s/%s.sha256" % (TAG, asset)] = (
+            files["/download/%s/%s.sha256" % (tag, asset)] = (
                 "%s  %s\n" % (digest, asset)).encode()
         elif sums == "wrong":
-            files["/download/%s/%s.sha256" % (TAG, asset)] = (
+            files["/download/%s/%s.sha256" % (tag, asset)] = (
                 "%s  %s\n" % ("0" * 64, asset)).encode()
         elif sums == "junk":
-            files["/download/%s/%s.sha256" % (TAG, asset)] = b"not a checksum\n"
+            files["/download/%s/%s.sha256" % (tag, asset)] = b"not a checksum\n"
         elif isinstance(sums, int):
-            files["/download/%s/%s.sha256" % (TAG, asset)] = sums
+            files["/download/%s/%s.sha256" % (tag, asset)] = sums
 
     def env(self, path_has_bin=False):
         bin_dir = os.path.join(self.home, ".local", "bin")
@@ -273,11 +277,32 @@ class InstallShTest(unittest.TestCase):
 
     def test_an_archive_without_vcharon_installs_nothing(self):
         # sh has no pipefail: the member is looked for before the capped extraction
+        for bad in ("bin/vcharon", "./bin/vcharon"):
+            with self.subTest(member=bad):
+                self.release()
+                self.publish(tarball({bad: fake_binary(), "LICENSE": b"MIT\n"}))
+                code, _, err = self.install()
+                self.assertEqual(code, 1)
+                self.assertIn("error: %s holds no vcharon" % ASSET, err)
+                self.assert_nothing_installed()
+
+    def test_uppercase_v_tag_and_dot_slash_member_install(self):
+        # matches vcharon --update and install.ps1 on V-prefixed tags and ./vcharon tar members
+        self.release(tag="V9.9.9", member="./vcharon")
+        code, out, err = self.install()
+        self.assertEqual((code, err), (0, ""), out)
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), fake_binary())
+        self.assertIn("Installed: %s (9.9.9)" % self.dest, out)
+        self.assertEqual(os.listdir(os.path.dirname(self.dest)), ["vcharon"])
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["home", "shims"])
+
+    def test_a_dot_slash_link_named_vcharon_installs_nothing(self):
         self.release()
-        self.publish(tarball({"bin/vcharon": fake_binary(), "LICENSE": b"MIT\n"}))
+        self.publish(tarball({"./vcharon": "/bin/sh", "LICENSE": b"MIT\n"}))
         code, _, err = self.install()
         self.assertEqual(code, 1)
-        self.assertIn("error: %s holds no vcharon" % ASSET, err)
+        self.assertIn("the downloaded binary didn't run here", err)
         self.assert_nothing_installed()
 
     def tools_path(self, without=()):
@@ -509,6 +534,39 @@ class InstallDashTest(InstallShTest):
     """The same under dash, Debian's sh: no bash-only syntax, and its trap rules."""
 
     shell = "dash"
+
+
+class InstallerDefaultsTest(unittest.TestCase):
+    """install.sh, install.ps1 and vcharon --update keep the same smoke timeout, binary size
+    cap and stale temp-folder age."""
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_limits_match_updater(self):
+        sh_text = self.read(INSTALL_SH)
+        ps_text = self.read(INSTALL_PS1)
+        sh_timeout = re.search(
+            r'^VERSION_TIMEOUT="\$\{VCHARON_INSTALL_VERSION_TIMEOUT:-(\d+)\}"',
+            sh_text, re.MULTILINE)
+        sh_fallback = re.search(r'VERSION_TIMEOUT=(\d+)\s*;;', sh_text)
+        sh_max = re.search(r'^MAX_BINARY=(\d+)$', sh_text, re.MULTILINE)
+        ps_timeout = re.search(r'^\s*\$VersionTimeoutMs\s*=\s*(\d+)$', ps_text, re.MULTILINE)
+        ps_max = re.search(r'^\s*\$MaxBinary\s*=\s*(\d+)$', ps_text, re.MULTILINE)
+        ps_stale = re.search(r'^\s*\$StaleAfterSeconds\s*=\s*(\d+)$', ps_text, re.MULTILINE)
+        self.assertIsNotNone(sh_timeout)
+        self.assertIsNotNone(sh_fallback)
+        self.assertIsNotNone(sh_max)
+        self.assertIsNotNone(ps_timeout)
+        self.assertIsNotNone(ps_max)
+        self.assertIsNotNone(ps_stale)
+        self.assertEqual(int(sh_timeout.group(1)), update.SMOKE_TIMEOUT)
+        self.assertEqual(int(sh_fallback.group(1)), update.SMOKE_TIMEOUT)
+        self.assertEqual(int(ps_timeout.group(1)), update.SMOKE_TIMEOUT * 1000)
+        self.assertEqual(int(sh_max.group(1)), update.MAX_BINARY)
+        self.assertEqual(int(ps_max.group(1)), update.MAX_BINARY)
+        self.assertEqual(int(ps_stale.group(1)), int(update.STALE_AFTER))
 
 
 if __name__ == "__main__":

@@ -4,9 +4,10 @@ read, and the few rules an agent must never skip; everything else is in vcharon 
 always matches the binary, and the skill says the guide wins where they differ.
 
 Where each agent looks:
-- Claude Code: ~/.claude/skills/<name>/SKILL.md (its skills documentation).
-- Codex: ~/.agents/skills/<name>/SKILL.md, its documented user location. Codex also still reads
-  ~/.codex/skills/, which its source marks deprecated, so vcharon doesn't write there.
+- Claude Code: ~/.claude/skills/<name>/SKILL.md (its skills documentation; also read by OpenCode).
+- Codex: ~/.agents/skills/<name>/SKILL.md, its documented user location (shared with OpenCode).
+  Codex also still reads ~/.codex/skills/, which its source marks deprecated, so vcharon doesn't
+  write there.
 - Antigravity (agy): ~/.gemini/config/skills/<name>/SKILL.md, its documented global location
   shared by CLI, App and IDE.
 

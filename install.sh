@@ -13,9 +13,9 @@ set -e
 REPO="zhoufanscut/VCharon"
 BIN_NAME="vcharon"
 PIPX_LINE="  pipx install git+https://github.com/${REPO}"
-# the new binary's --version: a one-file binary unpacks itself first (the installer's tests
-# shorten it)
-VERSION_TIMEOUT="${VCHARON_INSTALL_VERSION_TIMEOUT:-60}"
+# the new binary's --version: a one-file binary unpacks itself first (matches vcharon --update's
+# SMOKE_TIMEOUT; the installer's tests shorten it)
+VERSION_TIMEOUT="${VCHARON_INSTALL_VERSION_TIMEOUT:-90}"
 # without timeout(1): the seconds between TERM and KILL of a binary that hangs (the
 # installer's tests shorten it too)
 KILL_GRACE="${VCHARON_INSTALL_KILL_GRACE:-5}"
@@ -24,7 +24,7 @@ KILL_GRACE="${VCHARON_INSTALL_KILL_GRACE:-5}"
 MAX_BINARY=200000000
 # a value that isn't a whole number of seconds gets the default: under set -e a failed sleep
 # would end the watcher before its KILL, and a hung binary would hang the install
-case ${VERSION_TIMEOUT} in ''|*[!0-9]*) VERSION_TIMEOUT=60 ;; esac
+case ${VERSION_TIMEOUT} in ''|*[!0-9]*) VERSION_TIMEOUT=90 ;; esac
 case ${KILL_GRACE} in ''|*[!0-9]*) KILL_GRACE=5 ;; esac
 
 # A failure's line on stderr, then exit 1.
@@ -170,7 +170,7 @@ main() {
   TAG="$(printf '%s\n' "${RELEASE_JSON}" | grep '"tag_name"' | head -n1 \
     | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
   [ -n "${TAG}" ] || die "could not read the latest release's tag"
-  VERSION="${TAG#v}"
+  VERSION="${TAG#[vV]}"
 
   DOWNLOAD_URL="${DOWNLOAD_ROOT}/${TAG}/${TARBALL}"
   CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
@@ -219,15 +219,18 @@ main() {
   esac
 
   # Only the binary, never the whole archive, and only its bytes: a link member named
-  # vcharon writes nothing here, and the --version check below fails. The member is looked
-  # for first because sh has no pipefail: the pipe's status below is head's, not tar's. One
-  # byte over the cap is read, so a binary of exactly MAX_BINARY bytes passes. tar's own
-  # stderr stays visible, so a damaged archive says so above the error; grep reads the whole
-  # listing (no -q), so tar never writes into a closed pipe.
+  # vcharon writes nothing here, and the --version check below fails. Accept vcharon or
+  # ./vcharon, as vcharon --update does. The member is looked for first because sh has no
+  # pipefail: the pipe's status below is head's, not tar's. One byte over the cap is read,
+  # so a binary of exactly MAX_BINARY bytes passes. tar's own stderr stays visible, so a
+  # damaged archive says so above the error; awk reads the whole listing without exiting
+  # early, so tar never writes into a closed pipe.
   echo "Extracting ..."
-  tar -tzf "${WORK_DIR}/${TARBALL}" | grep -x "${BIN_NAME}" > /dev/null \
-    || die "${TARBALL} holds no ${BIN_NAME}"
-  tar -xzOf "${WORK_DIR}/${TARBALL}" "${BIN_NAME}" \
+  MEMBER="$(tar -tzf "${WORK_DIR}/${TARBALL}" \
+    | awk -v bin="${BIN_NAME}" \
+      '$0 == bin || $0 == "./" bin { if (!found) { print; found = 1 } }')"
+  [ -n "${MEMBER}" ] || die "${TARBALL} holds no ${BIN_NAME}"
+  tar -xzOf "${WORK_DIR}/${TARBALL}" "${MEMBER}" \
     | head -c "$((MAX_BINARY + 1))" > "${WORK_DIR}/${BIN_NAME}"
   SIZE="$(wc -c < "${WORK_DIR}/${BIN_NAME}" | tr -d ' ')"
   [ "${SIZE}" -le "${MAX_BINARY}" ] \

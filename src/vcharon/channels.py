@@ -1,6 +1,7 @@
-"""The channel root: list, claim, release and remove channel and member
+"""The channel root: list, claim, release, remove, prune, has_left and lead channel and member
 folders, directly below the root; on both ends (the helper's channel.* calls, and vcharon's
---local in-process). Beside the root, seen/ holds each member's last-watched stamp."""
+--local in-process). Beside the root, seen/ holds each member's last-watched stamp and lead/
+holds takeover term markers."""
 
 from __future__ import annotations
 
@@ -257,11 +258,12 @@ def _close_all(*handles):
 # --- channel.list ---
 
 def list_channels(root, tick=_no_tick):
-    """{"channels": [{"name", "members", "fields", "leaders", "strays", "newest", "bytes",
-    "created", "made", "format", "kind", "limits"}], "others": [{"name", "why"}]}, in name
-    order. fields: for each member, {"box", "os", "agent", "project"} from its MEMBER.md (None
-    each when it's missing); leaders: the members whose folder holds CHANNEL.md; newest: the
-    newest file's mtime, or None; bytes: the size of every file below the channel's folder;
+    """{"channels": [{"name", "members", "fields", "leaders", "leader", "term", "tied", "strays",
+    "newest", "bytes", "created", "made", "idle", "items", "format", "kind", "limits"}], "others":
+    [{"name", "why"}], "missing": bool}, in name order. fields: for each member, {"box", "os",
+    "agent", "project", "vcharon"} from its MEMBER.md (None each when it's missing); leaders: the
+    members whose folder holds CHANNEL.md; leader, term, tied: from charter.Chain; newest: the
+    newest file's mtime, or None; bytes: the size of every regular file below the channel's folder;
     created: the one leader's CHANNEL.md created: time text (charter.created), or None; made:
     the channel folder's mtime, which list shows when created is None; format, kind (a lobby's
     only) and limits: from that CHANNEL.md (charter.parse), unchecked; idle: for each member,

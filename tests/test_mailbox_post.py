@@ -35,7 +35,7 @@ from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
 
 from tests import util
-from tests.util import TEST_MACHINE_ID, ChannelCase, write_tree
+from tests.util import TEST_MACHINE_ID, ChannelCase, member_md, write_tree
 
 # 2026-10-01 09:05:46 on this machine's clock, whatever its zone
 T0 = time.mktime((2026, 10, 1, 9, 5, 46, 0, 0, -1))
@@ -43,12 +43,6 @@ T0 = time.mktime((2026, 10, 1, 9, 5, 46, 0, 0, -1))
 POST = ["post", "mb", "--project", "p"]
 # the leader's, debian: project q
 LEADER = ["post", "mb", "--project", "q"]
-
-
-def member_md(name, leader, channel="mb"):
-    """MEMBER.md as vcharon join writes it."""
-    return ("# MEMBER\n\n## 2026-10-01 09:00 — %s#1 — member\nto: @%s\nchannel: %s\nname: %s\n"
-            "leader: %s\n" % (name, leader, channel, name, leader)).encode("utf-8")
 
 
 class PostCase(unittest.TestCase):

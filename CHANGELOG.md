@@ -9,6 +9,13 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 
 ## Unreleased
 
+- Installers aligned with `vcharon --update`: `install.sh` and `install.ps1` now allow 90 s (up
+  from 60 s) for the downloaded binary's `--version` check; `install.sh` strips leading `V` as
+  well as `v` from release tags and accepts `./vcharon` tar members as well as `vcharon`;
+  `install.ps1` sweeps stale `.vcharon-install-*` temp folders once an hour old (matching
+  `update.STALE_AFTER`) while `vcharon.exe` is in place, preserving active installs and recovery
+  folders left after a half-done swap. `SKILL.md` lists Antigravity alongside Claude Code, Codex
+  and OpenCode and notes that CLI-specific guide topics apply when the CLI has one.
 - Wire protocol bumped to 5 (`doctor` / `doctor --json` report `protocol: 5`): replaced the generic
   plugin registry and stringified option round-trips with typed `SourceConfig`/`SinkConfig`
   payloads (`source.doctor` / `sink.doctor`, `source.plan`, `sink.check`). Existing `vcharon.ini`,
@@ -51,7 +58,7 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
     `CHANNEL.md` without creating an orphaned post lock in the server's state dir.
   - `vcharon watch` ignores a former leader's late `CLOSED` for leave prompts and ignores a
     leader's `HANDOFF` posted before its own term charter.
-  - `vcharon doctor` formats `NO_JOBS_NOTE` through `platform.runnable()`, uses the macOS
+  - `vcharon doctor` formats `NO_JOBS_NOTE` through `client_env.runnable()`, uses the macOS
     ssh-agent hint on `darwin`, and reports `ssh -V timed out` when the probe times out.
   - `vcharon sync` no longer creates an empty own folder when `up`'s saved state is corrupt;
     `entries.lock` uses `fsops.error` for sandbox hints; stage-prefix checks fold case

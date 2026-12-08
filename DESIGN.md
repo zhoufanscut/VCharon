@@ -183,13 +183,16 @@ src/vcharon/
   sync.py          the sync runner: jobs, state, sessions and repeated rounds         client
   channel_cmd/     list_cmd.py, join_cmd.py, leave_cmd.py, lead_cmd.py                client
   membership.py    member names, records, sections, watcher locks, channel client     client
-  channels.py      the channel root: list, claim, release, remove                    both
+  channels.py      the channel root: list, claim, release, remove, prune, lead        both
   charter.py       a channel's format and limits, from CHANNEL.md                    both
   charter_state.py client caches: skipped folders, watched ages and version notes     client
   entries.py       entry text, parsing, numbers, the locked append                    both
+  kind.py          work channel and lobby dispatch, lobby day-file cleanup            client
   config.py        vcharon.ini and channels.d/                                        client
   doctor.py        vcharon doctor                                                     client
   keys.py          vcharon key                                                        client
+  install.py       install kind detection, code-change watchdog, parent watch         client
+  update.py        vcharon --update: release fetch, checksum, smoke test, swap        client
   state.py         state files                                                        client
   lock.py          file locks for jobs, stage dirs, posts and watchers                both
   ssh.py           the ssh command, start-up, reader threads, watchdog                client
@@ -466,9 +469,9 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
 | `sink.commit` | – | `{"written", "deleted", "deletes_done", "notes"}`; an `err` also carries `"done"` | – |
 | `sink.abort` | – | `{}` | – |
 | `job.reset` | – | `{}` | – |
-| `channel.list` | optional `shared` | `{"channels": [{"name", "members", "fields", "leaders", "leader", "term", "tied", "strays", "newest", "idle", "items", "format", "limits"}], "others": [{"name", "why"}], "missing"}` | – |
-| `channel.claim` | `channel`, `name`, `create`, optional `lobby`, optional `claimer`, optional `shared` | `{"existed", "machine", "root", "claimer", "format", "limits"}` | – |
-| `channel.release` | `channel`, `name`, optional `shared` | `{"removed"}` | – |
+| `channel.list` | optional `shared` | `{"channels": [{"name", "members", "fields", "leaders", "leader", "term", "tied", "strays", "newest", "bytes", "created", "made", "idle", "items", "format", "limits", optional "kind"}], "others": [{"name", "why"}], "missing"}` | – |
+| `channel.claim` | `channel`, `name`, `create`, optional `lobby`, optional `claimer`, optional `shared` | `{"existed", "machine", "root", "claimer", "format", "limits", optional "kind", optional "charter"}` | – |
+| `channel.release` | `channel`, `name`, optional `keep_charter`, optional `shared` | `{"removed", optional "kept"}` | – |
 | `channel.remove` | `channel`, `name`, optional `lobby`, optional `shared` | `{"closed", "deleted"}` | – |
 | `channel.prune` | `channel`, `name`, `days`, `budget`, optional `shared` | `{"kept", "idle", "items", "removed", "deleted"}` | – |
 | `channel.has_left` | `channel`, `name`, optional `shared` | `{"left"}` | – |
@@ -526,11 +529,19 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
   stamps of a channel that is gone are nobody's.
 - `channel.claim`'s `root` is the root as a section's `mailbox.remote` spells it (`~/…`, the
   shared root's absolute);
-  `claimer` is the `claimer:` of an existing folder's `MEMBER.md`, or null; `format` and
-  `limits` are the channel's, read from its leader's `CHANNEL.md`. No reply carries a host name.
+  `claimer` is the `claimer:` of an existing folder's `MEMBER.md`, or null; `format`, `limits`
+  and (for a lobby) `kind` are the channel's, read from its leader's `CHANNEL.md`; when `create`
+  and `lobby` make the lobby, `charter` carries the written `CHANNEL.md` text. No reply carries
+  a host name.
+- `channel.release` with `keep_charter` (sent on a failed lobby join) keeps `CHANNEL.md` — and
+  the folder holding it — once other members have joined the lobby, removing only `MEMBER.md`
+  and adding `"kept": true`.
 - `channel.list`'s `leader` is the folder holding the top term's charter (null for none, or a
   tie: `tied` names the folders then), `term` that term (null with no charter); `fields` holds
-  each member's `vcharon` version too, for `lead --to`. `channel.has_left` checks on demand
+  each member's `vcharon` version too, for `lead --to`; `bytes` is the total size of regular
+  files below the channel folder, `created` the leader charter's `created:` time (or null),
+  `made` the channel folder's mtime, and `kind` the charter's `kind:` value when present (a
+  lobby). `channel.has_left` checks on demand
   whether a member's folder at the server holds a `LEAVE` after its last `JOIN`/`REJOIN`, used
   only by `lead --to`. `channel.lead`: [Leader handoff](#leader-handoff).
 - `channel.list`'s `idle` is each member's idle seconds by the server's clock (null when
@@ -1154,10 +1165,13 @@ rules](#launch-rules)) on purpose: the name says where the agent works.
 `vcharon list` shows box, os, agent and project; `vcharon read` notes differing versions
 ([Mixed versions](#mixed-versions)).
 
-- `agent:` comes from `--agent`, else from the environment the agent's CLI sets
-  (`CLAUDECODE`, `CODEX_THREAD_ID`, `OPENCODE`), else `other`; more than one found gives
-  `other`. A rejoin updates it only when one was found or given: a rejoin from a plain terminal
-  leaves it.
+- `agent:` comes from `--agent`, else from the documented shell environment variables each
+  agent's CLI sets (`CLAUDECODE`, `CODEX_THREAD_ID`, `OPENCODE`), else `other`; more than one
+  found gives `other`. Auto-detection stays strictly to documented variables (no undocumented
+  env-var heuristics), so agents without one (such as Antigravity) record `other` unless
+  `--agent` is passed; `skill install`'s flags follow user skill folder locations rather than
+  this list ([Command line](#command-line)). A rejoin updates it only when one was found or
+  given: a rejoin from a plain terminal leaves it.
 - `vcharon:` is written at `join` and `create`, and set in place to the running version (added
   at the header's end when missing) by every rejoin, which prints a line saying it updated the
   file and that nothing is left to do, and by every start of the member's watcher, silently.
@@ -2255,10 +2269,14 @@ Every verb also takes `-v` (log lines to stderr too).
   hold operating instructions; dated test accounts belong in the CHANGELOG, so every new
   agent session need not read the same evidence. Reference pages point to the normal-path
   instructions rather than repeat them; each role's first read stays complete on its own.
-  `skill install` writes a short skill that points at it, to
-  `~/.claude/skills/vcharon/SKILL.md`, `~/.agents/skills/vcharon/SKILL.md` and
-  `~/.gemini/config/skills/vcharon/SKILL.md`, and overwrites only a file holding its own marker
-  line. With no agent flag, it writes only where `~/.claude`, `~/.agents` or `~/.gemini` already
+  `skill install` writes a short skill that points at it, to each agent's user skill location,
+  and overwrites only a file holding its own marker line: `--claude` writes
+  `~/.claude/skills/vcharon/SKILL.md` (Claude Code; also read by OpenCode), `--codex` writes
+  `~/.agents/skills/vcharon/SKILL.md` (shared across Codex and OpenCode), and `--agy` writes
+  `~/.gemini/config/skills/vcharon/SKILL.md` (Antigravity's global skill folder). The flags
+  follow skill-folder locations rather than `MEMBER.md`'s `agent:` auto-detection list
+  ([Member names](#member-names)), which stays strictly to documented CLI environment variables.
+  With no agent flag, it writes only where `~/.claude`, `~/.agents` or `~/.gemini` already
   exists and skips absent folders; passing `--claude`, `--codex` or `--agy` creates the folder
   automatically. The skill names the topics to read by role and the few rules an agent must never
   skip, and says the guide wins where they differ. Why: a bare install should not create dotfiles
@@ -2605,9 +2623,11 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   --json` (the bundle has the helper; the install kind is `binary`), `setup --box ci`, `create
   smoke --local`, `post`, `read --json`, `guide`, `skill install` and `close`, everything in
   WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the helper on a real server.
-- **Installers**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) read the latest release,
+- **Installers**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) read the latest release
+  (stripping a leading `v` or `V` from the tag, as `--update` does),
   download the archive and its `.sha256` (a mismatch fails, a file without a sha256 fails, none
-  published warns), take only the binary out (`vcharon` from the `.tar.gz`, the entry named exactly
+  published warns), take only the binary out (`vcharon` or `./vcharon` from the `.tar.gz`, the
+  entry named exactly
   `vcharon.exe` from the `.zip`, at most 200 MB), run its `--version` and require the release's
   version, then move it in with a rename in the target folder: `~/.local/bin/vcharon`, or
   `%LOCALAPPDATA%\Programs\vcharon\vcharon.exe` (a running one is renamed to `vcharon.exe.old-<unix
@@ -2618,10 +2638,14 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   `VCHARON_INSTALL_DOWNLOAD_URL`, and two variables that shorten the waits). Only a 404 for the
   `.sha256` warns; any other failure to get it fails. `install.sh` writes only the archive
   member's bytes (`tar -O`), enforces the 200 MB cap, fails when it finds no sha256 tool (a
-  published checksum is never skipped), gives the version check 60 s, and cleans up on INT,
-  TERM and HUP. `install.ps1` stops a binary that overruns the 60 s, retries its two moves, puts
-  the old binary back after a stop between them, and keeps its work folder while no binary is in
-  place. Both run against a fake release in each release build ([Releases](#releases)).
+  published checksum is never skipped), gives the version check 90 s (matching `--update`), and
+  cleans up on INT,
+  TERM and HUP. `install.ps1` stops a binary that overruns the 90 s, retries its two moves, puts
+  the old binary back after a stop between them, keeps its work folder while no binary is in
+  place, and sweeps stale `.vcharon-install-*` temp folders once an hour old (matching
+  `update.STALE_AFTER`) only while `vcharon.exe` is in place so an active install or a recovery
+  folder is never deleted. Both run against a fake release in each release build
+  ([Releases](#releases)).
 
 ### Releases
 

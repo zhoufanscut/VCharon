@@ -16,7 +16,7 @@ from vcharon import channels, charter, client_env, entries, membership, state, s
 from vcharon.channel_cmd import lead_cmd
 from vcharon.mailbox import watch
 
-from tests.util import ChannelCase, charter_text, hold, release, write_tree
+from tests.util import ChannelCase, Rounds, charter_text, hold, release, write_tree
 
 # a time the gone check takes for "long ago": older than channels.GONE_AFTER
 LONG_AGO = 3 * 3600
@@ -630,7 +630,6 @@ class WatchTermsTest(ChannelCase):
         write_tree(self.path, {"lead/CHANNEL.md": charter_text("lead", 2)})
 
     def run_watch(self, me, *steps):
-        from tests.test_mailbox_watch import Rounds
         lines = []
         watch.watch_dir(self.path, me, 10, out=lines.append, sleep=Rounds(*steps),
                         rounds=len(steps), fresh=True)

@@ -32,7 +32,9 @@ from tests.util import (
     OTHER_CLIENT,
     TEST_MACHINE_ID,
     ChannelCase,
+    commands,
     hold,
+    parse,
     read_tree,
     write_tree,
 )
@@ -1213,7 +1215,6 @@ class TakeBackAgentTest(ChannelCase):
         self.assertLess(lines.index("  took back game/mac-web; the leader is laptop-ui"),
                         lines.index(note))
         # the join it names, as this box runs vcharon
-        from tests.test_commands import commands, parse
         argv = commands(join_cmd.OTHER_AGENT_NOTE % (
             "game", "mac-web", "claude", "other", "game", "--local", "web"))[0]
         self.assertEqual(argv[:7], ["join", "game", "--local", "--project", "web", "--role",
