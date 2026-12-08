@@ -49,6 +49,8 @@ os.environ["VCHARON_SHARED_ROOT"] = os.path.realpath(os.path.join(_sandbox, "sha
 
 from vcharon import channels, client_env, fsops, platform, skill
 
+REAL_SHARED = os.path.normcase(os.path.normpath(fsops.SHARED_TOP))
+
 
 def _under(path, top):
     return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
@@ -65,9 +67,9 @@ def _guarded(fn):
                 if _under(real, REAL_HOME) and not _under(real, TEMP):
                     raise AssertionError("a test reached the real home: %s() = %s"
                                          % (fn.__name__, out))
-                if _under(os.path.normpath(path), fsops.SHARED_TOP):
-                    raise AssertionError("a test reached the real shared root: %s() = %s"
-                                         % (fn.__name__, out))
+            if _under(os.path.normcase(os.path.normpath(path)), REAL_SHARED):
+                raise AssertionError("a test reached the real shared root: %s() = %s"
+                                     % (fn.__name__, out))
         return out
     check.__name__ = fn.__name__
     check.__wrapped__ = fn

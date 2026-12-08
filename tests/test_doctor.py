@@ -72,9 +72,10 @@ DENIED = "fake@host: Permission denied (publickey)."
 ON_PATH = doctor.vcharons_on_path
 PATH_CHECK = doctor.path_check
 # What doctor tells you to do when no agent answers, for this machine's OS (doctor._agent's
-# rule): start the Windows service, or a shell to start an agent in.
+# rule): start the Windows service, open a new Terminal on macOS, or start an agent in a shell.
 NO_AGENT_FIX = (keys.ADMIN_HINT if platform.os_name() == "windows"
-                else 'only a key without a passphrase works without an agent; start one: %s'
+                else keys.MAC_AGENT_HINT if platform.os_name() == "darwin"
+                else "only a key without a passphrase works without an agent; start one: %s"
                      % keys.START_AGENT)
 # the dir sink's row: on Windows it doesn't check write access (DESIGN, "The dir sink")
 WRITABLE = ("a directory (write access isn't checked on Windows)" if os.name == "nt"
@@ -422,7 +423,8 @@ class DoctorTest(DoctorCase):
         os.environ["FAKE_SSH_ADD_L_RC"] = "2"
         lines = self.doctor(code=0)
         at = lines.index("  warn  ssh-agent  none: %s" % keys.no_agent_why())
-        self.assertEqual(lines[at + 1], "                   fix: " + NO_AGENT_FIX)
+        self.assertEqual(lines[at + 1],
+                         "                   fix: " + client_env.runnable(NO_AGENT_FIX))
         self.assertEqual(lines[5], "  ok    config     %s: 0 jobs" % self.config)
         self.assertEqual(lines[6], "                   note: " + client_env.runnable(
             "no channels joined over ssh; to check a server: vcharon doctor --server ALIAS"))
