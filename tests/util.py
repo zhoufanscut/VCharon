@@ -37,8 +37,11 @@ from vcharon import (
     entries,
     lock,
     membership,
+    platform,
     run,
+    sink,
     skill,
+    source,
     ssh,
     stage,
     sync,
@@ -171,14 +174,15 @@ class FakeSshCase(unittest.TestCase):
         self.addCleanup(s.close)
         return s
 
-    def engine(self, source, sink, after_check=None, after_plan=None, **session_kw):
-        """An Engine for two run.Sides on an opened session. self.calls then lists the fns
+    def engine(self, direction, source_cfg, sink_cfg, after_check=None, after_plan=None,
+               **session_kw):
+        """An Engine on an opened session. self.calls then lists the fns
         the session calls, in order, and self.call_args (fn, args) for each."""
         s = self.session(**session_kw)
         s.open()
         self.call_args = []
         self.calls = record_calls(s, self.call_args)
-        return run.Engine(s, source, sink, self.log, after_check=after_check,
+        return run.Engine(s, direction, source_cfg, sink_cfg, self.log, after_check=after_check,
                           after_plan=after_plan)
 
     def write_config(self, text):
@@ -284,47 +288,91 @@ def record_format(limits=None):
     return {"format": charter.WORK_FORMAT, "limits": dict(limits or charter.default_limits())}
 
 
-_REAL_READ_JOBS = config._read_jobs
+_REAL_CONFIG_LOAD = config.load
 
 
-def _read_jobs_with_test_jobs(parser, name, hint, settings):
-    """config._read_jobs, where a section with ssh, from and to (and no mailbox keys) is also
-    a job, in file order. The config file holds no jobs of its own; the engine's tests use
-    these to drive the sync's runner (FakeSshCase.run_jobs) with jobs a channel section
+def _test_bool(value):
+    return config._BOOLS.get(value.lower(), value)
+
+
+def _test_int(value):
+    try:
+        return int(value)
+    except ValueError:
+        return value
+
+
+def _load_with_test_jobs():
+    """config.load(), where a section in vcharon.ini with ssh, from and to (and no mailbox
+    keys) is also loaded as a typed Job, in file order. The config file holds no jobs of its
+    own; the engine's tests use these to drive the sync runner with jobs a channel section
     doesn't make (other options, other names). Not checked like a channel section: the
     fixtures are trusted."""
+    path = client_env.config_path()
+    hint = platform.prose_hint("fix %s", path)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return _REAL_CONFIG_LOAD()
+    except OSError as e:
+        raise VCharonError("config", "couldn't read %s: %s" % (path, e.strerror or e), hint=hint)
+    name = os.path.basename(path)
+    parser = config._parse(raw, name, path, hint)
+    settings = config.Settings()
+    box = None
+    if parser.has_section("vcharon"):
+        box = config._read_vcharon(parser, name, hint, settings)
     jobs = {}
     folded = {}
     for section in parser.sections():
         keys = parser.options(section)
-        if section == "vcharon" or any(k.startswith("mailbox.") for k in keys):
+        if section == "vcharon":
             continue
+        if section.casefold() == "vcharon":
+            raise VCharonError("config", "%s [%s]: the global section is spelled [vcharon]"
+                               % (name, section), hint=hint)
+        if any(k.startswith("mailbox.") for k in keys):
+            raise VCharonError("config", "%s [%s]: %s holds only [vcharon]; a channel's section "
+                               "goes in %s, which vcharon join writes"
+                               % (name, section, name, config.CHANNELS_DIR), hint=hint)
         values = dict(parser.items(section))
         settings_ = dataclasses.replace(settings)
-        options = {"from": {}, "to": {}}
+        opts = {"from": {}, "to": {}}
         for key, value in values.items():
             side, dot, option = key.partition(".")
-            if dot and side in options:
-                options[side][option] = value
+            if dot and side in opts:
+                opts[side][option] = value
             elif key in config.JOB_SETTINGS:
                 config._setting(settings_, key, value, "%s [%s] %s" % (name, section, key), hint)
-        sides = []
-        for key in ("from", "to"):
-            end, _, plugin_name = values[key].partition(":")
-            sides.append(run.Side(end, plugin_name, options[key]))
-        jobs[section] = config.Job(section, values["ssh"], sides[0], sides[1], settings_,
-                                   values["from"], values["to"])
+        from_end = values["from"].partition(":")[0]
+        direction = "up" if from_end == "local" else "down"
+        fo, to = opts["from"], opts["to"]
+        src_cfg = source.SourceConfig(
+            path=fo.get("path"),
+            keep_name=_test_bool(fo["keep_name"]) if "keep_name" in fo else False,
+            prune=_test_bool(fo["prune"]) if "prune" in fo else False,
+            mailbox_me=fo.get("mailbox_me"),
+            max_bytes=_test_int(fo["max_bytes"]) if "max_bytes" in fo else None,
+            max_files=_test_int(fo["max_files"]) if "max_files" in fo else None,
+        )
+        snk_cfg = sink.SinkConfig(
+            path=to.get("path"),
+            create=_test_bool(to["create"]) if "create" in to else False,
+            max_deletes=_test_int(to["max_deletes"]) if "max_deletes" in to else 500,
+        )
+        jobs[section] = config.Job(section, values["ssh"], direction, src_cfg, snk_cfg, settings_)
         folded[section.casefold()] = "[%s]" % section
-        parser.remove_section(section)
-    _REAL_READ_JOBS(parser, name, hint, settings)
-    return jobs, folded
+    cfg = config.Config(path, True, settings, jobs, box=box)
+    config._read_channels(cfg, folded)
+    return cfg
 
 
 def use_test_jobs(case):
-    """Lets the config file hold test jobs (_read_jobs_with_test_jobs) for the rest of case;
+    """Lets the config file hold test jobs (_load_with_test_jobs) for the rest of case;
     in this process only. The engine's tests (the job runner, state, doctor's job checks) use
     it: a channel section makes only its own two jobs, with their fixed options."""
-    patcher = mock.patch.object(config, "_read_jobs", _read_jobs_with_test_jobs)
+    patcher = mock.patch.object(config, "load", _load_with_test_jobs)
     patcher.start()
     case.addCleanup(patcher.stop)
 

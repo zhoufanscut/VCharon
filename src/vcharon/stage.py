@@ -33,7 +33,7 @@ class Checked:
 class Done:
     """sink.commit's result; after a failed commit, what it did before the failure.
     deletes_done: the paths of the delete entries it got through, in order (removed, already
-    gone, or kept because not empty; a tree delete once its whole removal is done)."""
+    gone, or kept because not empty)."""
 
     written: list
     deleted: int
@@ -88,7 +88,7 @@ def done_from_json(obj):
                 deletes_done=list(obj["deletes_done"]))
 
 
-ROOT_HINT = "create it first (in a job: to.create = yes)"
+ROOT_HINT = "create it first"
 KIND_HINT = fsops.KIND_HINT
 DELETES_HINT = "check the source; if the deletes are right, raise max_deletes"
 
@@ -124,7 +124,7 @@ class Stager:
     """Serves one plan: check(), stage() each file put, then commit() or abort()."""
 
     def __init__(self, root, create=False, max_deletes=0, tick=None, log=None, impl=None):
-        # root: absolute; the plugin expands ~ and resolves relative remote paths first.
+        # root: absolute; the sink expands ~ and resolves relative remote paths first.
         if not isinstance(root, str) or not os.path.isabs(root):
             raise VCharonError("internal", "the root %s isn't an absolute path"
                                % proto.quote(root))
@@ -265,7 +265,7 @@ class Stager:
         candidates = {i for i in self._files if entries[i].sha256 is not None
                       and not any(folded[i][:k] in deletes for k in range(1, len(folded[i]) + 1))}
         hashed = [0, 0]         # files, bytes
-        facts, tree_counts, child_names, spelling = self._gather(candidates, hashed)
+        facts, child_names, spelling = self._gather(candidates, hashed)
         if candidates:
             self._log("check: hashed %d files (%d bytes), %d already there"
                       % (hashed[0], hashed[1], len(self._have)))
@@ -274,9 +274,8 @@ class Stager:
         # are answered before it.
         removed = {}
         for f in sorted(deletes, key=len, reverse=True):
-            e = entries[deletes[f]]
             st = facts.get(f)
-            if st is None or fsops.kind(st) != DIR or e.tree:
+            if st is None or fsops.kind(st) != DIR:
                 removed[f] = True
             else:
                 removed[f] = all(removed.get(f + (pathrules.fold(n, self.osn),), False)
@@ -309,11 +308,7 @@ class Stager:
             if st is None:
                 # missing, or below a non-directory
                 continue
-            if fsops.kind(st) != DIR:
-                count += 1
-            elif e.tree:
-                count += tree_counts[f]
-            elif removed[f]:
+            if fsops.kind(st) != DIR or removed[f]:
                 count += 1
             else:
                 notes.append("kept %s: it isn't empty" % pathrules.show(e.path))
@@ -338,17 +333,16 @@ class Stager:
 
     def _gather(self, candidates, hashed):
         """Facts about the target: one depth-first walk over a trie of every entry's parts.
-        Returns ({folded parts: lstat}, {folded: count_tree} for tree deletes of directories,
-        {folded: child names} for plain deletes of directories, {file put: old spelling}).
-        It hashes the target file of each candidate that may hold its bytes, filling
-        self._have; hashed counts the files and bytes it read."""
+        Returns ({folded parts: lstat}, {folded: child names} for deletes of directories,
+        {file put: old spelling}). It hashes the target file of each candidate that may hold
+        its bytes, filling self._have; hashed counts the files and bytes it read."""
         trie = [{}, []]         # [children by name, indexes of the entries that end here]
         for i, p in enumerate(self._parts):
             node = trie
             for name in p:
                 node = node[0].setdefault(name, [{}, []])
             node[1].append(i)
-        facts, tree_counts, child_names, spelling = {}, {}, {}, {}
+        facts, child_names, spelling = {}, {}, {}
         spell = self.osn in ("darwin", "windows")
         root = self._root
         # [handle, names left (popped from the end), trie node, parts, its listing or None,
@@ -385,9 +379,7 @@ class Stager:
                     for i in child[1]:
                         e = self._entries[i]
                         if e.op == "delete" and k == DIR:
-                            if e.tree:
-                                tree_counts[f] = fsops.count_tree(d, name, self._tick)
-                            elif sub is not None:
+                            if sub is not None:
                                 listing = sub.listdir()
                                 child_names[f] = listing
                             else:
@@ -416,7 +408,7 @@ class Stager:
                 if frame[0] is not root:
                     frame[0].close()
         self._current = None
-        return facts, tree_counts, child_names, spelling
+        return facts, child_names, spelling
 
     @staticmethod
     def _touchable(st):
@@ -506,35 +498,28 @@ class Stager:
         staged file, whose mode may be the replaced target's (0o200, say)."""
         self._need_checked("stage")
         self._stageable(index)
-        indexes = [index]
         self._begin()
-        # index -> the fd of its staged file, until _finish() closes it
-        fds = {}
-        created = []
-        current = index
+        fd = None
+        created = False
         try:
-            for i in indexes:
-                current = i
-                fds[i] = self._stage.create_file(str(i))
-                created.append(i)
-            current = index
-            self._copy([fds[i] for i in indexes], reader)
-            for i in indexes:
-                current = i
-                self._finish(i, fds.pop(i))
+            fd = self._stage.create_file(str(index))
+            created = True
+            self._copy(fd, reader)
+            done_fd, fd = fd, None
+            self._finish(index, done_fd)
         except BaseException as err:
-            for fd in fds.values():
+            if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-            for i in created:
+            if created:
                 with contextlib.suppress(Exception):
-                    self._stage.unlink(str(i))
+                    self._stage.unlink(str(index))
             if isinstance(err, OSError):
-                raise fsops.error(err, pathrules.show(self._entries[current].path))
+                raise fsops.error(err, pathrules.show(self._entries[index].path))
             raise
-        self._staged.update(indexes)
+        self._staged.add(index)
 
     def _finish(self, index, fd):
         """Gives the staged file of index its mtime and permission bits (DESIGN, "What is copied"),
@@ -568,15 +553,14 @@ class Stager:
             os.close(fd)
 
     @staticmethod
-    def _copy(fds, reader):
+    def _copy(fd, reader):
         while True:
             data = reader.read(proto.CHUNK)
             if not data:
                 return
-            for fd in fds:
-                view = memoryview(data)
-                while view:
-                    view = view[os.write(fd, view):]
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
 
     def _begin(self):
         """Makes the root (with create) and the stage dir, and clears stale stage dirs; once."""
@@ -776,16 +760,13 @@ class Stager:
                 pass
             elif fsops.kind(st) == DIR:
                 # The cache holds only this parent, never the directory removed here.
-                if e.tree:
-                    done.deleted += fsops.remove_tree(parent, p[-1], self._tick)
-                else:
-                    try:
-                        parent.rmdir(p[-1])
-                        done.deleted += 1
-                    except OSError as err:
-                        if err.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                            raise
-                        done.notes.append("kept %s: it isn't empty" % pathrules.show(e.path))
+                try:
+                    parent.rmdir(p[-1])
+                    done.deleted += 1
+                except OSError as err:
+                    if err.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                        raise
+                    done.notes.append("kept %s: it isn't empty" % pathrules.show(e.path))
             else:
                 try:
                     fsops.remove_entry(parent, p[-1], st)

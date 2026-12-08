@@ -29,7 +29,7 @@ REMOVED_PREFIX = ".vcharon-removed-"
 # The most files and folders (each folder itself included) one list --remove-idle run removes
 # from a work channel, one folder or several together: every remote member's next down deletes
 # their copies in one plan, which the dir sink refuses over its max_deletes default of 500
-# (plugins/dir.py); 50 under it, so the plan's other deletes (a member's own, a moved file)
+# (sink.py); 50 under it, so the plan's other deletes (a member's own, a moved file)
 # still fit. A folder over it is never removed; a lobby's down has no such limit (config.py,
 # MAILBOX_KIND)
 PRUNE_MAX_ITEMS = 450
@@ -208,7 +208,7 @@ def _open_root(root):
     None if it's missing."""
     resolved = fsops.resolve_root(root)
     try:
-        return _DIR.open_root(resolved, list=True)
+        return _DIR.open_root(resolved)
     except FileNotFoundError:
         return None
     except OSError as e:

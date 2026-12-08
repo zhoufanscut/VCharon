@@ -426,9 +426,8 @@ class HandleCases:
         want = 7 if POSIX else 5
         root = self.open_root()
         ticks = []
-        self.assertEqual(fsops.count_tree(root, "t", lambda: ticks.append(1)), want)
+        self.assertEqual(fsops.remove_tree(root, "t", lambda: ticks.append(1)), want)
         self.assertEqual(len(ticks), want)
-        self.assertEqual(fsops.remove_tree(root, "t", lambda: None), want)
         self.assertEqual(root.listdir(), [])
         self.assertEqual(read_tree(self.outside), {"x/": None, "x/y.txt": b"y", "z.txt": b"z"})
 
@@ -463,31 +462,6 @@ class HandleCases:
         self.assertIsNone(source.root_dev)
         with source.enter("d", owner_rule=False) as d:
             self.assertIsNone(d.root_dev)
-
-    @unittest.skipUnless(POSIX, "needs POSIX modes")
-    def test_search_only_root(self):
-        # a drop box: x without r
-        if os.geteuid() == 0:
-            self.skipTest("root can read every directory")
-        if self.cls is fsops.FdDir and not fsops._SEARCH:
-            self.skipTest("no O_PATH or O_SEARCH here")
-        write_tree(self.root, {"f": b"data", "d/g": b"deeper"})
-        os.chmod(self.root, 0o311)
-        self.addCleanup(os.chmod, self.root, 0o755)
-        root = self.cls.open_root(self.root, same_device=False, list=False)
-        self.addCleanup(root.close)
-        self.assertEqual(fsops.kind(root.lstat("f")), fsops.FILE)
-        with root.open_read("f") as f:
-            self.assertEqual(f.read(), b"data")
-        with root.enter("d", owner_rule=False) as d, d.open_read("g") as f:
-            self.assertEqual(f.read(), b"deeper")
-        # searched, never listed
-        with self.assertRaises(OSError):
-            root.scan()
-        if self.cls is fsops.FdDir:
-            # opened to list, it needs r
-            with self.assertRaises(PermissionError):
-                self.cls.open_root(self.root, same_device=False)
 
     def test_scan(self):
         write_tree(self.root, {"f": b"data", "d/x": b"x"})

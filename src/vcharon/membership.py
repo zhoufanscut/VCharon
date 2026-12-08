@@ -17,8 +17,8 @@ from . import (
     entries,
     fsops,
     pathrules,
+    plan,
     platform,
-    plugin,
     ssh,
 )
 from . import kind as kinds
@@ -441,7 +441,7 @@ def own_of(cfg, record, section):
     jobs = cfg.named(section)
     if not jobs:
         return None
-    return plugin.Ctx("local").resolve(jobs[0].mailbox.own_folder, "mailbox.local")
+    return plan.Ctx("local").resolve(jobs[0].mailbox.own_folder, "mailbox.local")
 
 
 def chain_of(record, tree):

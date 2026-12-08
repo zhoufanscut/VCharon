@@ -292,9 +292,9 @@ class LimitsTest(ChannelCase):
         self.assertIn("mailbox.max_mb = 200\nmailbox.max_files = 5000\n", text)
         cfg = cli.load_config()
         up, down = cfg.named("game.mac-web")
-        sizes = {"max_bytes": str(200 * 1000 * 1000), "max_files": "5000"}
+        sizes = (200 * 1000 * 1000, 5000)
         for job in (up, down):
-            self.assertEqual({k: job.source.options[k] for k in sizes}, sizes)
+            self.assertEqual((job.source.max_bytes, job.source.max_files), sizes)
         # a local member reads them too
         self.use_box("linux")
         self.ok("join", "game", "--local")
@@ -309,8 +309,8 @@ class LimitsTest(ChannelCase):
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(text.replace("mailbox.max_mb = 50\nmailbox.max_files = 1000\n", ""))
         _up, down = cli.load_config().named("game.mac-web")
-        self.assertEqual((down.source.options["max_bytes"], down.source.options["max_files"]),
-                         (str(50 * 1000 * 1000), "1000"))
+        self.assertEqual((down.source.max_bytes, down.source.max_files),
+                         (50 * 1000 * 1000, 1000))
         self.ok("sync", "game")
         # a bad value is the section's error
         with open(path, "w", encoding="utf-8", newline="") as f:

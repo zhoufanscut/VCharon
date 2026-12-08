@@ -76,10 +76,10 @@ works" gives the steps. What takes several files to see:
   system ssh and sends VCharon's own code over its stdin: `bundle.py` builds the loader and a
   bundle of the modules `bundle.SERVER` names, `helper.py` runs them on the server and answers
   calls, `proto.py` frames both directions. So a "both" or "server" module must run without
-  the client's code: no `__file__`, plugins listed statically in `plugins/__init__.py`
-  (DESIGN, "Rules for the code").
-- **The sync engine knows nothing about channels.** A job is a source plus a sink:
-  `plugins/path.py` builds the plan, `plugins/dir.py` applies it, and every write inside a
+  the client's code: no `__file__` (DESIGN, "Rules for the code").
+- **Channel-specialized sync over a generic staging boundary.** A job has an explicit direction
+  (`up` or `down`) with typed `source.SourceConfig` and `sink.SinkConfig`: `source.py`
+  (`PathSource`) builds the plan, `sink.py` (`DirSink`) applies it, and every write inside a
   sink's root goes through `stage.Stager`. `run.py` is steps 5 to 8 for either direction; one
   side is a local object, the other a `remote.py` proxy, and push and pull differ only in
   which. `sync.py` holds the runner behind `vcharon sync` and `--repeat`.

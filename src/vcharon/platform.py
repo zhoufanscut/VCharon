@@ -1,4 +1,4 @@
-"""OS name, state dir, tilde formatting, capabilities and facts about this machine, on both ends."""
+"""OS name, state dir, tilde formatting and facts about this machine, on both ends."""
 
 from __future__ import annotations
 
@@ -157,18 +157,6 @@ def state_dir():
     if osn == "darwin":
         return posixpath.join(home(), "Library", "Application Support", "vcharon", "state")
     return posixpath.join(xdg("XDG_STATE_HOME", ".local/state"), "vcharon", "state")
-
-
-def caps():
-    """Client capabilities for plugins (DESIGN, "Plugin interface")."""
-    osn = os_name()
-    if osn == "windows":
-        desktop = True
-    elif osn == "darwin":
-        desktop = not os.environ.get("SSH_CONNECTION")
-    else:
-        desktop = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    return {"desktop": desktop}
 
 
 def _ioreg_uuid():

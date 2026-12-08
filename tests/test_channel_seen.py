@@ -128,8 +128,7 @@ class SeenTest(ChannelCase):
         self.assertFalse(os.path.exists(self.seen("lobby", "mac-web")))
 
     def plan(self, s, path, **more):
-        args = {"plugin": "path", "options": {"path": path, "mailbox_me": "a", "prune": "yes",
-                                              "allow_empty": "yes"},
+        args = {"config": {"path": path, "mailbox_me": "a", "prune": True},
                 "state": {}, "full": False}
         args.update(more)
         got = s.call("source.plan", args)
@@ -169,7 +168,7 @@ class SeenTest(ChannelCase):
         self.assertIn("entries", got)
         # a pace in another shape: refused, as any malformed call
         with self.assertRaises(VCharonError) as cm:
-            s.call("source.plan", {"plugin": "path", "options": {"path": game},
+            s.call("source.plan", {"config": {"path": game},
                                    "state": {}, "full": False, "watch": "fast"})
         self.assertEqual(cm.exception.code, "protocol")
 
@@ -302,7 +301,7 @@ class QuietRoundsTest(ChannelCase):
         real_log_plan = run.Engine._log_plan
 
         def log_plan(eng, p):
-            if fail and eng.source_side.end == "remote":
+            if fail and eng.direction == "down":
                 fail.pop()
                 raise VCharonError("vanished", "a file went between the plan and the send")
             return real_log_plan(eng, p)

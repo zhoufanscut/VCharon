@@ -26,10 +26,11 @@ from . import (
     install,
     membership,
     pathrules,
+    plan,
     platform,
-    plugin,
     proto,
     remote,
+    source,
     ssh,
     stage,
     state,
@@ -37,7 +38,6 @@ from . import (
 from . import run as engine
 from .command import Run, guarded, load_config, say
 from .log import HeldLog, Log
-from .plugins import path as path_plugin
 from .proto import VCharonError
 
 # A dry run's listing shows this many paths, then "… and N more".
@@ -168,8 +168,7 @@ def _summary(say, p, checked, dry_run, job=False, full=False):
         if deletes:
             say("  delete  %d" % checked.deletes)
             if dry_run:
-                _listing(say, [pathrules.show(e.path) + ("/ (tree)" if e.tree else "")
-                               for e in deletes])
+                _listing(say, [pathrules.show(e.path) for e in deletes])
     for note in list(p.notes) + list(checked.notes):
         say("  note    %s" % note)
 
@@ -207,17 +206,12 @@ def _dumps(obj):
     return json.dumps(client_env.shown_doc(obj), ensure_ascii=False, sort_keys=True)
 
 
-def side_text(job, side, role):
+def side_text(job, role):
     """One side of a job as a sync shows it: <ssh>:<path> on the remote end, <path> on the
-    local one, with the plugin unless it's path for a source or dir for a sink. A side with
-    no path is its plugin's name alone."""
-    if "path" not in side.options:
-        return side.plugin
-    path = side.options["path"]
-    text = "%s:%s" % (job.ssh, path) if side.end == "remote" else path
-    if side.plugin != ("path" if role == "source" else "dir"):
-        text += " (%s)" % side.plugin
-    return text
+    local one."""
+    end = job.source_end if role == "source" else job.sink_end
+    path = job.source.path if role == "source" else job.sink.path
+    return "%s:%s" % (job.ssh, path) if end == "remote" else path
 
 
 def _jobs_named(cfg, name):
@@ -276,7 +270,7 @@ class _Conn:
 
 
 def _run_job(args, run):
-    """The jobs of a sync: the arguments, every job's config and plugins, the logs, every
+    """The jobs of a sync: the arguments, every job's config and options, the logs, every
     lock, then each job in the order given, all on one connection (a sync runs one section,
     whose jobs share a destination). One job prints and logs exactly as ever; several end
     with a summary line."""
@@ -285,12 +279,12 @@ def _run_job(args, run):
         _repeat_flags(args, run)
     cfg = load_config()
     jobs = [job for name in args.job for job in _jobs_named(cfg, name)]
-    # Every usage, config, option and capability error fails before anything else: one bad
-    # job, and none runs.
+    # Every usage, config and option error fails before anything else: one bad job, and none
+    # runs.
     for job in jobs:
         try:
-            plugin.check_side(job.source.end, job.source.plugin, "source", job.source.options)
-            plugin.check_side(job.sink.end, job.sink.plugin, "sink", job.sink.options)
+            job.source.validate()
+            job.sink.validate()
         except VCharonError:
             # Its text names an option, not the job; with several jobs, say which.
             if len(jobs) > 1:
@@ -306,9 +300,8 @@ def _run_job(args, run):
         log.info("vcharon %s sync %s%s; Python %s (%s) on %s; config %s"
                  % (VERSION, names, flags, platform.python_version(), sys.executable,
                     platform.os_name(), cfg.path))
-        shown = (side_text(job, job.source, "source"), side_text(job, job.sink, "sink"))
-        log.info("job %s: from %s %s, to %s %s"
-                 % (job.name, job.from_text, shown[0], job.to_text, shown[1]))
+        shown = (side_text(job, "source"), side_text(job, "sink"))
+        log.info("job %s (%s): from %s, to %s" % (job.name, job.direction, shown[0], shown[1]))
         errors = Run()
         errors.log = log
         errors.out = run.out
@@ -649,7 +642,7 @@ def _one_job(args, jr, conn, stack, last):
     jr.ok_line = "OK  %d written, %d deleted  (%.1f s)" % (written, done.deleted, total)
     say(jr.ok_line)
     if args.held is not None:
-        args.held.done.append((jr.name.rsplit(".", 1)[-1], written, done.deleted))
+        args.held.done.append((jr.job.direction, written, done.deleted))
 
 
 def _session(conn, stack, jr):
@@ -682,7 +675,7 @@ def _own_folder(job, log, dry_run):
     that must not come back empty, or up's prune would empty the server's copy. Down checks it
     too, so that a run of down alone reports it as well; down itself never plans <me>/,
     so it wouldn't make the folder again. Nothing is made in a dry run."""
-    path = plugin.Ctx("local").resolve(job.mailbox.own_folder, "mailbox.local")
+    path = plan.Ctx("local").resolve(job.mailbox.own_folder, "mailbox.local")
     up = job.mailbox.section + ".up"
     state_bad = False
     try:
@@ -729,7 +722,7 @@ def _own_folder(job, log, dry_run):
 # source; only a folder's writer can change a mailbox folder, so _mailbox_hint swaps them.
 # Compared as text, since an error from the helper arrives with its hint as text.
 SOURCE_HINTS = frozenset([pathrules.UNSAFE_HINT, pathrules.COLLISION_HINT,
-                          path_plugin.LINKS_HINT, path_plugin.NAME_HINT])
+                          source.LINKS_HINT, source.NAME_HINT])
 MAILBOX_DOWN_HINT = ("the writer of each folder named above %s; your up still runs; more: "
                      "vcharon guide errors")
 # with the writer's folder, since up's paths are relative to it
@@ -746,8 +739,8 @@ def channel_gone_hint(job, code, hint):
     root, else None; vcharon sync and vcharon doctor both swap it in."""
     if job.mailbox is None or code != "not_found":
         return None
-    up = job.name == job.mailbox.section + ".up"
-    if hint == (stage.ROOT_HINT if up else path_plugin.MISSING_HINT):
+    up = job.direction == "up"
+    if hint == (stage.ROOT_HINT if up else source.MISSING_HINT):
         return CHANNEL_GONE_HINT % (job.mailbox.channel,
                                     membership.name_flags(job.mailbox.channel, job.mailbox.me))
     return None
@@ -767,11 +760,11 @@ def _mailbox_hint(e, job):
             job.mailbox.channel,
             membership.name_flags(job.mailbox.channel, job.mailbox.me))
         return
-    up = job.name == job.mailbox.section + ".up"
+    up = job.direction == "up"
     if e.code in ("unsafe_path", "collision") and e.hint in SOURCE_HINTS:
         which = "one of them" if e.code == "collision" else "it"
         what = ("remove or rename %s" if up else "removes or renames %s") % which
-    elif e.code == "permission" and e.hint == path_plugin.LIST_HINT:
+    elif e.code == "permission" and e.hint == source.LIST_HINT:
         what = "fix its permissions" if up else "fixes its permissions"
     else:
         return
@@ -836,8 +829,8 @@ def _run_one(args, jr, conn, stack):
                                % (name, _dumps(saved.identity), _dumps(p.identity)), hint)
 
     def after_check(p, checked):
-        binding = {"end": job.sink.end, "root": checked.root}
-        if job.sink.end == "remote":
+        binding = {"end": job.sink_end, "root": checked.root}
+        if job.sink_end == "remote":
             binding["machine"] = machine
         # So the devbox alias pointed at another server, or a moved root, can't make
         # prune delete on the wrong machine (DESIGN, "State file").
@@ -848,14 +841,11 @@ def _run_one(args, jr, conn, stack):
         bound.append(binding)
         _summary(_emit, p, checked, args.dry_run, job=True, full=args.full)
 
-    down = job.mailbox is not None and name == job.mailbox.section + ".down"
+    down = job.mailbox is not None and job.direction == "down"
     section = job.mailbox.section if down else None
-    sink = job.sink
-    if allow_deletes and sink.plugin == "dir":
-        # one-shot override for this run only; job and state.fingerprint stay unchanged
-        sink = engine.Side(sink.end, sink.plugin, dict(sink.options, max_deletes="0"))
-    eng = engine.Engine(session, job.source, sink, log, after_check=after_check,
-                        after_plan=after_plan,
+    sink_cfg = dataclasses.replace(job.sink, max_deletes=0) if allow_deletes else job.sink
+    eng = engine.Engine(session, job.direction, job.source, sink_cfg, log,
+                        after_check=after_check, after_plan=after_plan,
                         plan_args=None if args.dry_run else _down_args(down, session, section))
     # a first run, or a source that saved nothing: {}
     source_state = saved.source if saved is not None and saved.source is not None else {}
@@ -897,8 +887,7 @@ def _run_one(args, jr, conn, stack):
         # which holds those members' entries as they were
         try:
             charter_state.save_left_out(job.mailbox.section, eng.plan.notes,
-                                  int(job.source.options["max_bytes"]),
-                                  int(job.source.options["max_files"]))
+                                        job.source.max_bytes, job.source.max_files)
         except OSError as e:
             log.warn("couldn't save the members left out: %s" % e)
         if "seen" in eng.plan_reply:

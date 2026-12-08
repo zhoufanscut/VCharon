@@ -2,6 +2,6 @@
 
 VERSION = "0.9.3"
 # Both ends run the same bundled code, so this changes only when the frames or messages do.
-PROTOCOL = 4
+PROTOCOL = 5
 # The oldest Python either end may run.
 FLOOR = (3, 13)

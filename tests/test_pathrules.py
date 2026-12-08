@@ -158,20 +158,12 @@ class CheckPlanTest(unittest.TestCase):
                           self.refused([delete("x"), delete("x")], osn).message)
             # a replacement
             self.check([delete("x"), put_file("x", 1, 0)], osn)
-            self.check([put_dir("x"), delete("x", tree=True)], osn)
+            self.check([put_dir("x"), delete("x")], osn)
+            self.check([delete("d/e"), delete("d")], osn)
 
     def test_deletes_folded(self):
         self.refused([delete("X"), delete("x")], "windows")
         self.check([delete("X"), delete("x")], "linux")
-
-    def test_below_tree_delete(self):
-        for osn in OSES:
-            e = self.refused([delete("d/e/f"), delete("d", tree=True)], osn)
-            self.assertEqual(e.message, "d/e/f is below d, which the plan deletes as a tree")
-            self.check([delete("d/e"), delete("d")], osn)
-            self.check([delete("d", tree=True), put_file("d/e", 1, 0)], osn)
-        self.refused([delete("D", tree=True), delete("d/e")], "darwin")
-        self.check([delete("D", tree=True), delete("d/e")], "linux")
 
     def test_many_bad_paths(self):
         e = self.refused(files("ok", "a/", "/b", "c//d", "..") + files(*["e%d:" % i

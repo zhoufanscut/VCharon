@@ -547,12 +547,12 @@ class DownJobTest(unittest.TestCase):
             return config._read_mailbox(parser, "lobby.mac-web", "f", "fix", config.Settings())
 
         up, down = jobs("mailbox.kind = lobby\n")
-        self.assertEqual(down.sink.options["max_deletes"], "0")
+        self.assertEqual(down.sink.max_deletes, 0)
         self.assertEqual(down.mailbox.kind, "lobby")
-        self.assertNotIn("max_deletes", up.sink.options)
+        self.assertEqual(up.sink.max_deletes, 500)
         # a work channel's section, and one written before the key: the dir sink's 500
         _up, down = jobs("")
-        self.assertNotIn("max_deletes", down.sink.options)
+        self.assertEqual(down.sink.max_deletes, 500)
         self.assertIsNone(down.mailbox.kind)
         with self.assertRaises(VCharonError):
             jobs("mailbox.kind = work\n")

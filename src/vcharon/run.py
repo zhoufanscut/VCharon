@@ -3,23 +3,13 @@ client."""
 
 from __future__ import annotations
 
-import dataclasses
 import time
 
-from . import pathrules, plugin, remote, stage
+from . import pathrules, plan, proto, remote, sink, source, stage
 from .proto import VCharonError
 
 # At debug level, the log lists this many put paths and this many delete paths.
 LOG_PATHS = 50
-
-
-@dataclasses.dataclass
-class Side:
-    """One side of a run."""
-
-    end: str          # "local" or "remote"
-    plugin: str
-    options: dict     # option -> raw string
 
 
 def _files(p):
@@ -30,18 +20,20 @@ class Engine:
     """Steps 5-8 of (DESIGN, "How a sync works"), for either direction: plan, check, transfer,
     commit. The side on the remote end is a proxy; the other one runs here."""
 
-    def __init__(self, session, source, sink, log, after_check=None, after_plan=None,
-                 plan_args=None):
-        # session: an open ssh.Session. after_plan(plan) runs right after the plan, before the
+    def __init__(self, session, direction, source_config, sink_config, log, after_check=None,
+                 after_plan=None, plan_args=None):
+        # session: an open ssh.Session. direction: "up" (local source -> remote sink) or "down"
+        # (remote source -> local sink). after_plan(plan) runs right after the plan, before the
         # check: it may refuse a plan the caller never asked for. after_check(plan, checked)
         # runs after the check, before any bytes move. plan_args: more args of a remote
         # source's source.plan.
-        if [source.end, sink.end] not in (["local", "remote"], ["remote", "local"]):
-            raise VCharonError("internal", "exactly one side of a run is remote, not the %s "
-                               "source and the %s sink" % (source.end, sink.end))
+        if direction not in ("up", "down"):
+            raise VCharonError("internal", "direction must be 'up' or 'down', not %s"
+                               % proto.quote(direction))
         self.session = session
-        self.source_side = source
-        self.sink_side = sink
+        self.direction = direction
+        self.source_config = source_config
+        self.sink_config = sink_config
         self.log = log
         self.after_check = after_check
         self.after_plan = after_plan
@@ -54,17 +46,18 @@ class Engine:
         # saved (DESIGN, "The path source"), or None
         self.state_after = None
 
-    def _make(self, side, role):
-        if side.end == "remote":
-            # Its warnings go to this job's log, not the session's (a sync of up and down).
-            if role == "source":
-                return remote.RemoteSource(self.session, side.plugin, side.options, self.log,
-                                           plan_args=self.plan_args)
-            return remote.RemoteSink(self.session, side.plugin, side.options, self.log)
-        log, prefix = self.log, role + ": "
+    def _make_sides(self):
+        log = self.log
         # No tick: local work never counts as idle (DESIGN, "Threads, timeouts, shutdown").
-        ctx = plugin.Ctx("local", log=lambda msg: log.info("%s%s" % (prefix, msg)))
-        return plugin.make("local", side.plugin, role, side.options, ctx)
+        if self.direction == "up":
+            ctx = plan.Ctx("local", log=lambda msg: log.info("source: %s" % msg))
+            src = source.PathSource(ctx, self.source_config)
+            snk = remote.RemoteSink(self.session, self.sink_config, log)
+            return src, snk, src, "source"
+        ctx = plan.Ctx("local", log=lambda msg: log.info("sink: %s" % msg))
+        src = remote.RemoteSource(self.session, self.source_config, log, plan_args=self.plan_args)
+        snk = sink.DirSink(ctx, self.sink_config)
+        return src, snk, snk, "sink"
 
     def run(self, dry_run=False, state=None, full=False):
         """Returns the commit's stage.Done, or None for a dry run. state: the source's saved
@@ -73,17 +66,12 @@ class Engine:
         "Full syncs")."""
         local = role = None
         try:
-            source = self._make(self.source_side, "source")
-            if not source.remote:
-                local, role = source, "source"
-            sink = self._make(self.sink_side, "sink")
-            if not sink.remote:
-                local, role = sink, "sink"
+            src, snk, local, role = self._make_sides()
             try:
-                return self._run(source, sink, dry_run, state, full)
+                return self._run(src, snk, dry_run, state, full)
             except Exception:
                 # A Ctrl-C isn't caught here: the session kills ssh, and the helper cleans up.
-                self._abort(sink)
+                self._abort(snk)
                 raise
         finally:
             # A local sink that didn't commit aborts as it closes.
@@ -158,7 +146,7 @@ class Engine:
         for e in puts[:LOG_PATHS]:
             log.debug("put %s%s" % (pathrules.show(e.path), "/" if e.kind == "dir" else ""))
         for e in deletes[:LOG_PATHS]:
-            log.debug("delete %s%s" % (pathrules.show(e.path), " (tree)" if e.tree else ""))
+            log.debug("delete %s" % pathrules.show(e.path))
 
     def _state_after(self, source, done):
         """What the source wants saved after the commit failed, having done what done says.

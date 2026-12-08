@@ -22,10 +22,12 @@ from .. import (
     fsops,
     membership,
     pathrules,
+    plan,
     platform,
-    plugin,
     proto,
+    sink,
     skill,
+    source,
     state,
     sync,
 )
@@ -314,7 +316,7 @@ def _write_member(cfg, server, channel, name, leader, section, made, got, ident,
         made.append(membership.record_path(channel, name))
     membership.write_record(doc)
     if remote:
-        local = plugin.Ctx("local").resolve(membership.local_text(section), "mailbox.local")
+        local = plan.Ctx("local").resolve(membership.local_text(section), "mailbox.local")
         own = os.path.join(local, name)
         # a rejoin's own folder comes from the pull (or after it): one made empty here and
         # left by a failed pull would let the next run's up empty the server's copy
@@ -688,7 +690,7 @@ def _live_session(name, channel, record, server, snap):
 def _own_path(server, got, channel, name, section):
     """The own folder a join of name would use, as _write_member makes it."""
     if server.ssh is not None:
-        return os.path.join(plugin.Ctx("local").resolve(membership.local_text(section),
+        return os.path.join(plan.Ctx("local").resolve(membership.local_text(section),
                                                         "mailbox.local"), name)
     return os.path.join(server.root, channel, name)
 
@@ -900,12 +902,12 @@ def _pull_own(server, remote_text, name, own, log, say):
     local = os.path.dirname(own)
     temp = tempfile.mkdtemp(prefix=".vcharon-pull-", dir=os.path.dirname(local))
     try:
-        source = engine.Side("remote", "path", {"path": path, "keep_name": "yes",
-                                                "symlinks": "error"})
-        sink = engine.Side("local", "dir", {"path": temp})
-        plugin.check_side(source.end, source.plugin, "source", source.options)
-        plugin.check_side(sink.end, sink.plugin, "sink", sink.options)
-        eng = engine.Engine(server.session, source, sink, log, after_plan=pull_guard(path))
+        src_cfg = source.SourceConfig(path=path, keep_name=True)
+        sink_cfg = sink.SinkConfig(path=temp)
+        src_cfg.validate()
+        sink_cfg.validate()
+        eng = engine.Engine(server.session, "down", src_cfg, sink_cfg, log,
+                            after_plan=pull_guard(path))
         eng.run()
         added = kept = 0
         pulled = os.path.join(temp, name)

@@ -9,10 +9,22 @@ import os
 import posixpath
 import re
 import stat
+from typing import Literal
 
-from . import channels, charter, client_env, fsops, pathrules, platform, plugin, proto, ssh
+from . import (
+    channels,
+    charter,
+    client_env,
+    fsops,
+    pathrules,
+    plan,
+    platform,
+    proto,
+    sink,
+    source,
+    ssh,
+)
 from .proto import VCharonError
-from .run import Side
 
 # The codec the config is read with, found now: Python imports a codec's module at its first
 # use, and a long-running command imports nothing after its start (DESIGN, "Running watchers").
@@ -57,18 +69,24 @@ class Mailbox:
 
 @dataclasses.dataclass
 class Job:
-    """One of a channel section's two jobs (DESIGN, "Channel sections"). Its plugins and options are
-    checked when it runs."""
+    """One of a channel section's two jobs (DESIGN, "Channel sections")."""
 
     name: str
     ssh: str
-    source: Side          # options as the raw strings
-    sink: Side
+    direction: Literal["up", "down"]
+    source: source.SourceConfig
+    sink: sink.SinkConfig
     settings: Settings    # [vcharon]'s, with the section's overrides
-    from_text: str        # the raw from and to values
-    to_text: str
     # a job derived from a mailbox section: that section's values; else None
     mailbox: Mailbox = None
+
+    @property
+    def source_end(self):
+        return "local" if self.direction == "up" else "remote"
+
+    @property
+    def sink_end(self):
+        return "remote" if self.direction == "up" else "local"
 
 
 @dataclasses.dataclass
@@ -204,8 +222,18 @@ def load():
         box = None
         if parser.has_section("vcharon"):
             box = _read_vcharon(parser, name, hint, settings)
-        jobs, folded = _read_jobs(parser, name, hint, settings)
-        cfg = Config(path, True, settings, jobs, box=box)
+        for section in parser.sections():
+            if section == "vcharon":
+                continue
+            # configparser keeps section names as written, so [VCharon] would be a job
+            if section.casefold() == "vcharon":
+                raise VCharonError("config", "%s [%s]: the global section is spelled [vcharon]"
+                                   % (name, section), hint=hint)
+            raise VCharonError("config", "%s [%s]: %s holds only [vcharon]; a channel's section "
+                               "goes in %s, which vcharon join writes"
+                               % (name, section, name, CHANNELS_DIR), hint=hint)
+        cfg = Config(path, True, settings, {}, box=box)
+        folded = {}
     _read_channels(cfg, folded)
     return cfg
 
@@ -461,24 +489,6 @@ def _setting(settings, key, value, where, hint):
     return True
 
 
-def _read_jobs(parser, name, hint, settings):
-    """The sections besides [vcharon]: (name -> Job, the folded names taken). The config file
-    holds no jobs of its own, so any other section is refused, and both are empty; channel
-    sections live in channels.d/. The engine's tests replace it to add jobs of their own
-    (tests/util.py, use_test_jobs)."""
-    for section in parser.sections():
-        if section == "vcharon":
-            continue
-        # configparser keeps section names as written, so [VCharon] would be a job
-        if section.casefold() == "vcharon":
-            raise VCharonError("config", "%s [%s]: the global section is spelled [vcharon]"
-                               % (name, section), hint=hint)
-        raise VCharonError("config", "%s [%s]: %s holds only [vcharon]; a channel's section "
-                           "goes in %s, which vcharon join writes"
-                           % (name, section, name, CHANNELS_DIR), hint=hint)
-    return {}, {}
-
-
 def channels_dir(config_path):
     """channels.d/ next to the config file."""
     return os.path.join(os.path.dirname(config_path), CHANNELS_DIR)
@@ -621,7 +631,7 @@ def _read_mailbox(parser, section, name, hint, base):
     if problem:
         refuse(None, problem)
     local = values["mailbox.local"]
-    # A command's current directory is unpredictable (DESIGN, "Plugin interface").
+    # A command's current directory is unpredictable (DESIGN, "Source and sink interface").
     if not (local.startswith("~") or os.path.isabs(local)):
         refuse("mailbox.local", "a local path must be absolute or start with ~")
     remote = values["mailbox.remote"]
@@ -649,27 +659,28 @@ def _read_mailbox(parser, section, name, hint, base):
                   limits["max_files"], kind)
     # up refuses to push an own folder over them; down leaves out each other member's folder
     # over them (the path source's max_bytes and max_files)
-    sizes = {"max_bytes": str(box.max_mb * charter.MB), "max_files": str(box.max_files)}
-    up = Job(section + ".up", values["ssh"],
-             Side("local", "path", dict({"path": box.own_folder, "prune": "yes",
-                                         "allow_empty": "yes"}, **sizes)),
-             # never create: the claim made <remote>/<me>; with create, a member's up
-             # would make a closed channel again
-             Side("remote", "dir", {"path": posixpath.join(remote, me), "create": "no"}),
-             settings, "local:path", "remote:dir", box)
+    max_bytes = box.max_mb * charter.MB
+    up = Job(
+        section + ".up", values["ssh"], "up",
+        source.SourceConfig(path=box.own_folder, prune=True,
+                            max_bytes=max_bytes, max_files=box.max_files),
+        # never create: the claim made <remote>/<me>; with create, a member's up
+        # would make a closed channel again
+        sink.SinkConfig(path=posixpath.join(remote, me), create=False),
+        settings, box,
+    )
     # mailbox_me: down plans only the other writers' folders at the top of the tree, and leaves out
     # everything else there, <me>/ in any case included (DESIGN, "The path source", "Channel
-    # sections")
-    sink = {"path": local, "create": "yes"}
-    if kind == charter.LOBBY_KIND:
-        # a member away long gets every member's old day files deleted at once, which could
-        # pass the dir sink's default; down never deletes the own folder (mailbox_me)
-        sink["max_deletes"] = "0"
-    down = Job(section + ".down", values["ssh"],
-               Side("remote", "path", dict({"path": remote, "mailbox_me": me, "prune": "yes",
-                                            "allow_empty": "yes"}, **sizes)),
-               Side("local", "dir", sink),
-               settings, "remote:path", "local:dir", box)
+    # sections"). A lobby member away long gets every member's old day files deleted at once,
+    # which could pass the dir sink's default; down never deletes the own folder (mailbox_me).
+    max_deletes = 0 if kind == charter.LOBBY_KIND else 500
+    down = Job(
+        section + ".down", values["ssh"], "down",
+        source.SourceConfig(path=remote, prune=True, mailbox_me=me,
+                            max_bytes=max_bytes, max_files=box.max_files),
+        sink.SinkConfig(path=local, create=True, max_deletes=max_deletes),
+        settings, box,
+    )
     return [up, down]
 
 
@@ -711,5 +722,5 @@ def mailbox_of(job, cfg=None):
                            hint="join the channel again, with the --project and --role you "
                            "joined with: it writes the section")
     box = cfg.jobs[cfg.mailboxes[job][0]].mailbox
-    return (plugin.Ctx("local").resolve(box.local, "mailbox.local"), box.me, box.leader,
+    return (plan.Ctx("local").resolve(box.local, "mailbox.local"), box.me, box.leader,
             box.channel)

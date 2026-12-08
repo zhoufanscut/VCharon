@@ -9,15 +9,13 @@ import json
 import os
 import shutil
 import tempfile
-import threading
 import time
 import unicodedata
 import unittest
 from unittest import mock
 
-from vcharon import fsops, pathrules, plan, plugin
+from vcharon import fsops, pathrules, plan, source
 from vcharon.plan import delete, put_dir, put_file
-from vcharon.plugins import path as path_plugin
 from vcharon.proto import VCharonError
 
 from tests.util import fd_count, unblock_fifo, unix_socket, write_tree
@@ -50,10 +48,8 @@ class PathCases:
         return os.path.join(self.src, *rel.split("/"))
 
     def source(self, path=None, end="local", **options):
-        raw = {"path": self.src if path is None else path}
-        raw.update(options)
-        src = plugin.make(end, "path", "source", raw,
-                          plugin.Ctx(end, home=self.tmp, log=self.logged.append))
+        cfg = source.SourceConfig(path=self.src if path is None else path, **options)
+        src = source.PathSource(plan.Ctx(end, home=self.tmp, log=self.logged.append), cfg)
         src.impl = self.impl
         self.addCleanup(src.close)
         return src
@@ -76,31 +72,26 @@ class PathCases:
         # a source on Windows leaves exec out
         return None if WINDOWS else value
 
-    # --- a file ---
+    # --- top-level directory rules ---
 
-    def test_file(self):
+    def test_file_at_top_is_refused(self):
         write_tree(self.tmp, {"data/report.txt": b"hello"})
         path = os.path.join(self.tmp, "data", "report.txt")
-        os.utime(path, (MTIME, MTIME))
-        src = self.source(path)
-        p = src.plan(None)
-        self.assertEqual(p.entries, [put_file("report.txt", 5, MTIME, self.exec_bit(False))])
-        self.assertEqual(self.read(src, 0), b"hello")
-        # keep_name changes nothing for a file
-        self.assertEqual(paths(self.plan(path, keep_name="yes")), ["report.txt"])
+        e = self.refused("unsafe_path", path)
+        self.assertEqual(e.message, "%s isn't a directory" % path)
+        self.assertEqual(e.hint, "point from.path at a directory")
 
     @unittest.skipUnless(POSIX, "needs symlinks")
-    def test_file_through_a_symlink(self):
-        # the name is the link's, the bytes are the target's
-        write_tree(self.tmp, {"logs/2026-09-27.log": b"today"})
-        link = os.path.join(self.tmp, "current.log")
-        os.symlink(os.path.join("logs", "2026-09-27.log"), link)
-        src = self.source(link)
+    def test_dir_through_a_symlink(self):
+        # only the top path itself is followed; the name is the link's
+        write_tree(self.tmp, {"real/a.txt": b"today"})
+        link = os.path.join(self.tmp, "current")
+        os.symlink("real", link)
+        src = self.source(link, keep_name=True)
         p = src.plan(None)
-        self.assertEqual(paths(p), ["current.log"])
-        self.assertEqual(p.entries[0].size, 5)
+        self.assertEqual(paths(p), ["current", "current/a.txt"])
         self.assertEqual(p.identity["path"], link)
-        self.assertEqual(self.read(src, 0), b"today")
+        self.assertEqual(self.read(src, 1), b"today")
 
     @unittest.skipUnless(POSIX, "exec bits are POSIX only")
     def test_exec_is_the_owners_bit(self):
@@ -112,11 +103,11 @@ class PathCases:
 
     def test_windows_leaves_exec_out(self):
         write_tree(self.src, {"a": b"a"})
-        ctx = plugin.Ctx("local", osn="windows")
+        ctx = plan.Ctx("local", osn="windows")
         # Only the exec bit is under test. The source reads a directory of this host, which a
         # Windows end's path rules needn't call absolute here (no drive), so take it as it is.
         ctx.resolve = lambda path, where: path
-        src = plugin.make("local", "path", "source", {"path": self.src}, ctx)
+        src = source.PathSource(ctx, source.SourceConfig(path=self.src))
         src.impl = self.impl
         self.addCleanup(src.close)
         self.assertIsNone(src.plan(None).entries[0].executable)
@@ -142,18 +133,18 @@ class PathCases:
 
     def test_keep_name(self):
         write_tree(self.src, {"a/b.txt": b"b", "c/": None})
-        p = self.plan(keep_name="yes")
+        p = self.plan(keep_name=True)
         self.assertEqual(p.entries[0], put_dir("src"))
         self.assertEqual(paths(p), ["src", "src/a", "src/a/b.txt", "src/c"])
         self.assertEqual(paths(self.plan()), ["a", "a/b.txt", "c"])
         # the name is the last part of the absolute path, so "." gives its directory's name
-        self.assertEqual(paths(self.plan(os.path.join(self.src, "a", ".."), keep_name="yes"))[0],
+        self.assertEqual(paths(self.plan(os.path.join(self.src, "a", ".."), keep_name=True))[0],
                          "src")
 
     def test_empty_directory(self):
         os.mkdir(self.src)
         self.assertEqual(self.plan().entries, [])
-        self.assertEqual(self.plan(keep_name="yes").entries, [put_dir("src")])
+        self.assertEqual(self.plan(keep_name=True).entries, [put_dir("src")])
 
     def test_identity(self):
         write_tree(self.src, {"a": b"a"})
@@ -165,9 +156,7 @@ class PathCases:
                                       "kind": "dir"})
         self.assertEqual(list(p.identity), ["end", "machine", "path", "kind"])
         self.assertEqual(paths(p), ["a"])
-        # a file, and the kind with a state too
-        self.assertEqual(self.plan(self.at("a")).identity,
-                         {"end": "local", "path": self.at("a"), "kind": "file"})
+        # with a state too
         self.assertEqual(self.source().plan({}).identity["kind"], "dir")
 
     # --- symlinks and special files ---
@@ -183,7 +172,7 @@ class PathCases:
         self.assertEqual(e.detail.splitlines(), ["a/ld: a symlink", "fifo: a special file",
                                                  "lf: a symlink"])
         self.assertEqual(e.hint, LINKS_HINT)
-        e = self.refused("unsafe_path", keep_name="yes")
+        e = self.refused("unsafe_path", keep_name=True)
         self.assertEqual(e.message, "src/a/ld: a symlink (and 2 more; see the log)")
 
     @unittest.skipUnless(POSIX, "needs symlinks")
@@ -246,7 +235,7 @@ class PathCases:
         self.assertEqual(e.message, "can't list %s: %s" % (self.at("locked"),
                                                            os.strerror(errno.EACCES)))
         self.assertEqual(e.hint, "fix its permissions at the source")
-        self.assertNotEqual(e.hint, path_plugin.ROOT_LIST_HINT)
+        self.assertNotEqual(e.hint, source.ROOT_LIST_HINT)
 
     def test_a_root_that_cant_be_listed(self):
         # open but not listable (Windows can do that): the root's own hint, never LIST_HINT,
@@ -294,7 +283,7 @@ class PathCases:
         write_tree(self.tmp, {"file": b"f"})
         self.refused("not_found", os.path.join(self.tmp, "file", "below"))
         root = os.path.abspath(os.sep)
-        e = self.refused("bad_options", root, keep_name="yes")
+        e = self.refused("bad_options", root, keep_name=True)
         self.assertEqual(e.message, "from.path: keep_name needs a directory with a name, and %s "
                                     "is a file system root" % root)
         e = self.refused("bad_options", "relative")
@@ -305,7 +294,8 @@ class PathCases:
         fifo = os.path.join(self.tmp, "fifo")
         os.mkfifo(fifo)
         e = self.refused("unsafe_path", fifo)
-        self.assertEqual(e.message, "%s is neither a file nor a directory" % fifo)
+        self.assertEqual(e.message, "%s isn't a directory" % fifo)
+        self.assertEqual(e.hint, "point from.path at a directory")
 
     @unittest.skipUnless(os.path.isdir("/dev/fd"), "needs /dev/fd")
     def test_failed_plan_closes_its_handles(self):
@@ -368,29 +358,6 @@ class PathCases:
                 self.assertEqual(cm.exception.hint, "it changed during the run; run again")
         # a file that grew: all of its bytes
         self.assertEqual(self.read(src, index["grow.txt"]), b"12345")
-
-    @unittest.skipUnless(POSIX, "needs POSIX modes")
-    def test_file_in_a_search_only_directory(self):
-        # a drop box: x without r. A single file's directory is searched, never listed.
-        if os.geteuid() == 0:
-            self.skipTest("root can read every directory")
-        write_tree(self.tmp, {"drop/f.txt": b"readable"})
-        drop = os.path.join(self.tmp, "drop")
-        os.chmod(drop, 0o311)
-        self.addCleanup(os.chmod, drop, 0o755)
-        src = self.source(os.path.join(drop, "f.txt"))
-        self.assertEqual(paths(src.plan(None)), ["f.txt"])
-        self.assertEqual(self.read(src, 0), b"readable")
-
-    def test_file_whose_directory_cant_be_opened(self):
-        write_tree(self.tmp, {"data/f.txt": b"f"})
-        path = os.path.join(self.tmp, "data", "f.txt")
-        cls = fsops.PathDir if self.impl == "path" else fsops.FdDir
-        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-        with mock.patch.object(cls, "open_root", side_effect=denied):
-            e = self.refused("permission", path)
-        self.assertEqual(e.message, "can't read %s: %s" % (path, os.strerror(errno.EACCES)))
-        self.assertEqual(e.hint, "check the permissions of its directory")
 
     def test_open_in_alternating_directories(self):
         spec = {"a/1": b"a1", "a/2": b"a2", "b/1": b"b1", "b/c/1": b"bc1", "top": b"t"}
@@ -532,13 +499,6 @@ class PathCases:
         self.assertEqual(self.planned(None, full=True)[1].entries[1].sha256,
                          hashlib.sha256(b"bb").hexdigest())
 
-    def test_full_single_file(self):
-        write_tree(self.tmp, {"one.bin": b"single"})
-        _src, p = self.planned({}, full=True, path=os.path.join(self.tmp, "one.bin"))
-        self.assertEqual(p.entries[0].sha256, hashlib.sha256(b"single").hexdigest())
-        self.assertEqual(p.state["sent"], {"one.bin": [6, p.entries[0].mtime,
-                                                       self.exec_bit(False)]})
-
     def test_full_file_gone_before_its_hash(self):
         write_tree(self.src, {"a.txt": b"a", "gone.txt": b"g", "z.txt": b"z"})
         cls = fsops.PathDir if self.impl == "path" else fsops.FdDir
@@ -624,7 +584,7 @@ class PathCases:
         write_tree(self.src, {"foo.cpp": b"v2"})
         value = self.value("foo.cpp")
         state = {"sent": {"Foo.cpp": [2, MTIME, self.exec_bit(False)], "foo.cpp": value}}
-        src, p = self.planned(state, prune="yes")
+        src, p = self.planned(state, prune=True)
         # the delete of Foo.cpp unlinks foo.cpp on NTFS and APFS: the put writes it again
         self.assertEqual(p.entries, [put_file("foo.cpp", 2, value[1], value[2]),
                                      delete("Foo.cpp", why="gone from the source")])
@@ -635,7 +595,7 @@ class PathCases:
         # puts it again
         after = src.state_after([], ["Foo.cpp"])
         self.assertEqual(after, {"sent": {}})
-        self.assertEqual(paths(self.planned(after, prune="yes")[1]), ["foo.cpp"])
+        self.assertEqual(paths(self.planned(after, prune=True)[1]), ["foo.cpp"])
         # without prune nothing is deleted, so nothing is planned
         self.assertEqual(self.planned(state)[1].entries, [])
 
@@ -672,23 +632,23 @@ class PathCases:
         write_tree(self.src, {"README": b"u", "readme": b"l", "A/x": b"x", "a/y": b"y"})
         self.both_kept("A", "README", "a", "readme")
         state = self.state_of()
-        _src, p = self.planned(state, prune="yes")
+        _src, p = self.planned(state, prune=True)
         self.assertEqual((p.entries, p.state), ([], state))
         # an unrelated change brings no partners along
         write_tree(self.src, {"other.txt": b"o"})
-        self.assertEqual(paths(self.planned(state, prune="yes")[1]), ["other.txt"])
+        self.assertEqual(paths(self.planned(state, prune=True)[1]), ["other.txt"])
 
     # --- prune ---
 
     def test_prune(self):
         write_tree(self.src, {"keep.txt": b"k", "gone.txt": b"g", "d/gone.txt": b"g",
                               "old/": None})
-        state = self.state_of(prune="yes")
+        state = self.state_of(prune=True)
         os.remove(self.at("gone.txt"))
         shutil.rmtree(self.at("d"))
         os.rmdir(self.at("old"))
-        _src, p = self.planned(state, prune="yes")
-        # only what earlier runs sent, sorted by path, never as trees
+        _src, p = self.planned(state, prune=True)
+        # only what earlier runs sent, sorted by path
         self.assertEqual(p.entries, [delete("d", why="gone from the source"),
                                      delete("d/gone.txt", why="gone from the source"),
                                      delete("gone.txt", why="gone from the source"),
@@ -704,7 +664,7 @@ class PathCases:
         shutil.rmtree(self.at("a"))
         os.remove(self.at("b"))
         write_tree(self.src, {"a": b"now a file", "b/y": b"y"})
-        src, p = self.planned(state, prune="yes")
+        src, p = self.planned(state, prune=True)
         self.assertEqual(p.entries, [put_file("a", 10, p.entries[0].mtime, self.exec_bit(False)),
                                      put_dir("b"),
                                      put_file("b/y", 1, p.entries[2].mtime, self.exec_bit(False)),
@@ -728,42 +688,38 @@ class PathCases:
         stale = [1, MTIME, self.exec_bit(False)]
         state = {"sent": {"bob": "d", "bob/f": self.value("bob/f"), "me": "d", "me/x": stale,
                           "notes.txt": stale, "Mac": "d", "Mac/y": stale}}
-        _src, p = self.planned(state, prune="yes", mailbox_me="me")
+        _src, p = self.planned(state, prune=True, mailbox_me="me")
         self.assertEqual(p.entries, [])
         self.assertEqual(p.state, {"sent": {"bob": "d", "bob/f": self.value("bob/f")}})
 
-    def test_empty_source(self):
+    def test_empty_source_prunes(self):
+        # empty directories are always allowed; prune deletes all previously sent paths
         write_tree(self.src, {"a.txt": b"a", "d/b.txt": b"b"})
         state = self.state_of()
         shutil.rmtree(self.src)
         os.mkdir(self.src)
-        e = self.refused_with(state, "empty_source", prune="yes")
-        self.assertEqual(e.message, "%s is empty, but earlier runs sent 3 paths from it"
-                         % self.src)
-        self.assertEqual(e.hint, "check that its disk is mounted; if it's really empty, set "
-                                 "from.allow_empty = yes")
-        # only stage dirs: still empty
-        write_tree(self.src, {".vcharon-stage-0123/lock": b""})
-        self.refused_with(state, "empty_source", prune="yes")
-        # with allow_empty, every sent path is a delete
-        _src, p = self.planned(state, prune="yes", allow_empty="yes")
+        _src, p = self.planned(state, prune=True)
         self.assertEqual(p.entries, [delete(path, why="gone from the source")
                                      for path in ("a.txt", "d", "d/b.txt")])
         self.assertEqual(p.state, {"sent": {}})
-        # allow_empty without prune does nothing
-        self.assertEqual(self.planned(state, allow_empty="yes")[1].entries, [])
+        # only stage dirs: still treated as empty
+        write_tree(self.src, {".vcharon-stage-0123/lock": b""})
+        self.assertEqual(self.planned(state, prune=True)[1].entries,
+                         [delete(path, why="gone from the source")
+                          for path in ("a.txt", "d", "d/b.txt")])
+        # without prune nothing is deleted
+        self.assertEqual(self.planned(state)[1].entries, [])
         # a first run with prune on an empty directory: an empty plan
-        self.assertEqual(self.planned({}, prune="yes")[1].entries, [])
+        self.assertEqual(self.planned({}, prune=True)[1].entries, [])
 
     def test_empty_source_with_keep_name(self):
         write_tree(self.src, {"a.txt": b"a"})
-        state = self.state_of(keep_name="yes")
+        state = self.state_of(keep_name=True)
         os.remove(self.at("a.txt"))
-        e = self.refused_with(state, "empty_source", keep_name="yes", prune="yes")
-        # the source directory's own entry doesn't count
-        self.assertEqual(e.message, "%s is empty, but earlier runs sent 1 path from it"
-                         % self.src)
-        _src, p = self.planned({"sent": {"src": "d"}}, keep_name="yes", prune="yes")
+        _src, p = self.planned(state, keep_name=True, prune=True)
+        self.assertEqual(p.entries, [delete("src/a.txt", why="gone from the source")])
+        self.assertEqual(p.state, {"sent": {"src": "d"}})
+        _src, p = self.planned({"sent": {"src": "d"}}, keep_name=True, prune=True)
         self.assertEqual(p.entries, [])
 
     def refused_with(self, state, code, **options):
@@ -781,7 +737,7 @@ class PathCases:
         os.remove(self.at("old"))
         os.remove(self.at("gone"))
         write_tree(self.src, {"a/1": b"11", "a/new": b"n", "b/2": b"22"})
-        src, p = self.planned(state, prune="yes")
+        src, p = self.planned(state, prune=True)
         self.assertEqual(paths(p), ["a/1", "a/new", "b/2", "gone", "old"])
         # the commit got through the delete of gone and wrote a/new, then failed
         after = src.state_after(["a/new", "not/in/the/plan"], ["gone", "b/2"])
@@ -799,7 +755,7 @@ class PathCases:
                                                             "gone": state["sent"]["gone"],
                                                             "old": state["sent"]["old"]}})
         # and the next run from there sends what's missing and deletes what's left
-        next_p = self.planned(after, prune="yes")[1]
+        next_p = self.planned(after, prune=True)[1]
         self.assertEqual([(e.op, e.path) for e in next_p.entries],
                          [("put", "a/1"), ("put", "b/2"), ("delete", "old")])
 
@@ -808,14 +764,14 @@ class PathCases:
         state = self.state_of()
         shutil.rmtree(self.at("k"))
         write_tree(self.src, {"k": b"now a file"})
-        src, p = self.planned(state, prune="yes")
+        src, p = self.planned(state, prune=True)
         self.assertEqual([(e.op, e.path) for e in p.entries],
                          [("put", "k"), ("delete", "k"), ("delete", "k/x")])
         # the commit deleted k/x, then failed on k: the directory k is still at the target
         after = src.state_after([], ["k/x"])
         self.assertEqual(after, {"sent": {"k": "d"}})
         # so the next run deletes it again before it puts the file
-        self.assertEqual([(e.op, e.path) for e in self.planned(after, prune="yes")[1].entries],
+        self.assertEqual([(e.op, e.path) for e in self.planned(after, prune=True)[1].entries],
                          [("put", "k"), ("delete", "k")])
         # had it got through the delete of k too, nothing would be left
         self.assertEqual(src.state_after([], ["k/x", "k"]), {"sent": {}})
@@ -860,7 +816,7 @@ class PathCases:
     def test_a_member_folder_over_the_limits(self):
         # the pull's source: each member folder over max_bytes or max_files is left out of
         # the plan, with a note, and keeps its sent entries as they were
-        limits = {"mailbox_me": "me", "prune": "yes", "max_bytes": "100", "max_files": "3"}
+        limits = {"mailbox_me": "me", "prune": True, "max_bytes": 100, "max_files": 3}
         write_tree(self.src, {"me/x": b"x", "a/MEMBER.md": b"m", "a/old.txt": b"o",
                               "b/b.txt": b"b"})
         first = self.state_of(**limits)
@@ -882,7 +838,7 @@ class PathCases:
         src, p = self.planned(first, full=True, **limits)
         self.assertEqual(paths(p), ["b", "b/b.txt"])
         # by size alone
-        src, p = self.planned(first, **dict(limits, max_files="10", max_bytes="3"))
+        src, p = self.planned(first, **dict(limits, max_files=10, max_bytes=3))
         self.assertEqual(paths(p), ["b/b.txt"])
         self.assertEqual(len(p.notes), 1)
         self.assertTrue(p.notes[0].startswith("left out a/: 4 B in 4 files, 1 B over the "
@@ -899,34 +855,34 @@ class PathCases:
     def test_a_whole_source_over_the_limits(self):
         # the writer's own folder (up): refused, nothing planned
         write_tree(self.src, {"MEMBER.md": b"m", "a.txt": b"aaaa", "d/b.txt": b"b"})
-        err = self.refused("too_big", max_bytes="5", max_files="10")
+        err = self.refused("too_big", max_bytes=5, max_files=10)
         self.assertEqual(err.message, "%s holds 6 B in 3 files, 1 B over the limit of 5 B and 10 "
                                       "files, so nothing was sent" % self.src)
         self.assertEqual(err.hint, "move what isn't an entry (logs, builds, data) out of %s, or "
                                    "delete it, until it holds at most 5 B and 10 files; keep "
                                    "MEMBER.md and your .md files with entries" % self.src)
-        self.refused("too_big", max_bytes="100", max_files="2")
-        self.assertEqual(paths(self.plan(max_bytes="6", max_files="3")),
+        self.refused("too_big", max_bytes=100, max_files=2)
+        self.assertEqual(paths(self.plan(max_bytes=6, max_files=3)),
                          ["MEMBER.md", "a.txt", "d", "d/b.txt"])
         # with a state too
         with self.assertRaises(VCharonError) as cm:
-            self.planned({}, max_bytes="5", max_files="10")
+            self.planned({}, max_bytes=5, max_files=10)
         self.assertEqual(cm.exception.code, "too_big")
 
     def test_vanished_file_during_full_hash_does_not_pollute_quota(self):
         # two 4-byte files with max_bytes=5: if a.txt vanishes during _hash in full=True, only
         # b.txt (4 bytes) counts toward the quota, so the plan succeeds
         write_tree(self.src, {"a.txt": b"aaaa", "b.txt": b"bbbb"})
-        real_hash = path_plugin.Source._hash
+        real_hash = source.PathSource._hash
 
-        def vanish_a(source, d, name, path):
+        def vanish_a(src, d, name, path):
             if name == "a.txt":
                 os.remove(self.at("a.txt"))
                 raise FileNotFoundError("vanished")
-            return real_hash(source, d, name, path)
+            return real_hash(src, d, name, path)
 
-        with mock.patch.object(path_plugin.Source, "_hash", vanish_a):
-            _src, p = self.planned({}, full=True, max_bytes="5", max_files="10")
+        with mock.patch.object(source.PathSource, "_hash", vanish_a):
+            _src, p = self.planned({}, full=True, max_bytes=5, max_files=10)
         self.assertEqual(paths(p), ["b.txt"])
 
 @unittest.skipIf(WINDOWS, "directory fds are POSIX only")
@@ -946,22 +902,10 @@ class ReadErrorTest(unittest.TestCase):
             with self.subTest(winerror=winerror):
                 e = PermissionError(errno.EACCES, "in use")
                 e.winerror = winerror
-                got = path_plugin._read_error(e, "secret")
+                got = source._read_error(e, "secret")
                 self.assertEqual((got.code, got.message, got.hint), (
                     "in_use", "secret: another program has it open",
                     "close that program, then run again"))
-
-
-class OptionsTest(unittest.TestCase):
-    def test_no_exclude_and_no_skip(self):
-        # neither a vcharon.ini nor a channel section can set them, so neither is an option
-        for key, value in (("exclude", "*.log"), ("symlinks", "skip")):
-            with self.subTest(key=key):
-                with self.assertRaises(VCharonError) as cm:
-                    plugin.check_side("local", "path", "source", {"path": "/p", key: value})
-                self.assertEqual(cm.exception.code, "bad_options")
-        # the rejoin's one-off pull still names symlinks = error
-        plugin.check_side("local", "path", "source", {"path": "/p", "symlinks": "error"})
 
 
 class PathDoctorTest(unittest.TestCase):
@@ -972,15 +916,17 @@ class PathDoctorTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def doctor(self, path):
-        return plugin.doctor("local", "path", "source", {"path": path},
-                             plugin.Ctx("local", home=self.tmp))
+        src = source.PathSource(plan.Ctx("local", home=self.tmp), source.SourceConfig(path=path))
+        self.addCleanup(src.close)
+        return src.doctor()
 
-    def test_file_and_directory(self):
+    def test_directory_and_file_refusal(self):
         write_tree(self.tmp, {"d/f.txt": b"f"})
         d = os.path.join(self.tmp, "d")
         self.assertEqual(self.doctor(d), [("ok", "from.path %s: a directory" % d, None)])
         f = os.path.join(d, "f.txt")
-        self.assertEqual(self.doctor(f), [("ok", "from.path %s: a file" % f, None)])
+        self.assertEqual(self.doctor(f), [("FAIL", "from.path %s isn't a directory" % f,
+                                           "point from.path at a directory")])
         # ~ is this end's home
         self.assertEqual(self.doctor("~/d"), [("ok", "from.path %s: a directory" % d, None)])
 
@@ -995,62 +941,69 @@ class PathDoctorTest(unittest.TestCase):
     def test_unreadable(self):
         if os.geteuid() == 0:
             self.skipTest("root reads anything")
-        write_tree(self.tmp, {"d/x": b"x", "f.txt": b"f"})
-        d, f = os.path.join(self.tmp, "d"), os.path.join(self.tmp, "f.txt")
+        write_tree(self.tmp, {"d/x": b"x"})
+        d = os.path.join(self.tmp, "d")
         os.chmod(d, 0)
         self.addCleanup(os.chmod, d, 0o700)
-        os.chmod(f, 0)
         [(level, message, hint)] = self.doctor(d)
         self.assertEqual((level, hint), ("FAIL", "check its permissions"))
         self.assertTrue(message.startswith("can't list %s: " % d), message)
-        self.assertEqual(self.doctor(f), [("FAIL", "can't read %s: %s"
-                                           % (f, os.strerror(errno.EACCES)),
-                                           "check its permissions")])
-
-    def test_a_file_it_cant_open(self):
-        # the file is opened for real: on Windows an ACL can refuse what os.access allows
-        write_tree(self.tmp, {"f.txt": b"f"})
-        f = os.path.join(self.tmp, "f.txt")
-
-        def refuse(*args, **kwargs):
-            raise PermissionError(errno.EACCES, "Access is denied")
-
-        # the Windows branch, which opens with open(); POSIX's os.open is test_unreadable's
-        with mock.patch.object(path_plugin.fsops, "WINDOWS", True), \
-                mock.patch.object(path_plugin, "open", refuse, create=True):
-            self.assertEqual(self.doctor(f), [("FAIL", "can't read %s: Access is denied" % f,
-                                               "check its permissions")])
-
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs mkfifo")
-    def test_a_fifo_swapped_in_after_the_stat(self):
-        # no writer ever opens the FIFO, so a blocking open would hang
-        write_tree(self.tmp, {"f.txt": b"f"})
-        fifo = os.path.join(self.tmp, "fifo")
-        os.mkfifo(fifo)
-        file_st = os.stat(os.path.join(self.tmp, "f.txt"))
-        real_stat = os.stat
-
-        def stat(p, *args, **kwargs):
-            return file_st if p == fifo else real_stat(p, *args, **kwargs)
-
-        rows = []
-        with mock.patch.object(path_plugin.os, "stat", stat):
-            t = threading.Thread(target=lambda: rows.append(self.doctor(fifo)), daemon=True)
-            t.start()
-            t.join(30)
-        if t.is_alive():
-            # free the blocked open, so the thread ends
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-            self.fail("doctor blocked on a FIFO")
-        self.assertEqual(rows, [[("ok", "from.path %s: a file" % fifo, None)]])
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs mkfifo")
     def test_fifo(self):
         fifo = os.path.join(self.tmp, "fifo")
         os.mkfifo(fifo)
-        self.assertEqual(self.doctor(fifo), [("FAIL", "from.path %s is neither a file nor a "
-                                              "directory" % fifo,
-                                              "point from.path at a file or a directory")])
+        self.assertEqual(self.doctor(fifo), [("FAIL", "from.path %s isn't a directory" % fifo,
+                                              "point from.path at a directory")])
+
+    def test_windows_doctor_uses_long_path(self):
+        long_dir = "C:\\" + "\\".join("d%02d-%s" % (i, "x" * 60) for i in range(5))
+        real_stat = os.stat(self.tmp)
+        real_scandir = os.scandir
+        seen_stat, seen_scan = [], []
+
+        def fake_stat(p):
+            seen_stat.append(p)
+            return real_stat
+
+        def fake_scandir(p):
+            seen_scan.append(p)
+            return real_scandir(self.tmp)
+
+        src = source.PathSource(plan.Ctx("local", home="C:\\home", osn="windows"),
+                                source.SourceConfig(path=long_dir))
+        self.addCleanup(src.close)
+        with mock.patch.object(fsops, "WINDOWS", True), \
+                mock.patch.object(os.path, "abspath", lambda p: p), \
+                mock.patch.object(os, "stat", side_effect=fake_stat), \
+                mock.patch.object(os, "scandir", side_effect=fake_scandir):
+            got = src.doctor()
+        want = pathrules.win_long_path(long_dir)
+        self.assertEqual(got, [("ok", "from.path %s: a directory" % long_dir, None)])
+        self.assertEqual(seen_stat, [want])
+        self.assertEqual(seen_scan, [want])
+
+    def test_windows_plan_stat_uses_long_path(self):
+        long_dir = "C:\\" + "\\".join("d%02d-%s" % (i, "x" * 60) for i in range(5))
+        real_stat = os.stat(self.tmp)
+        seen_stat = []
+
+        def fake_stat(p):
+            seen_stat.append(p)
+            return real_stat
+
+        src = source.PathSource(plan.Ctx("local", home="C:\\home", osn="windows"),
+                                source.SourceConfig(path=long_dir))
+        self.addCleanup(src.close)
+        with mock.patch.object(fsops, "WINDOWS", True), \
+                mock.patch.object(os.path, "abspath", lambda p: p), \
+                mock.patch.object(os.path, "realpath", lambda p: p), \
+                mock.patch.object(os, "stat", side_effect=fake_stat), \
+                mock.patch.object(source.PathSource, "_plan_dir", return_value=([], {}, [])):
+            p = src.plan(None)
+        self.assertEqual(seen_stat, [pathrules.win_long_path(long_dir)])
+        self.assertEqual(p.identity["path"], long_dir)
+        self.assertEqual(p.identity["kind"], "dir")
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ class CliTest(FakeSshCase):
         lines = out.splitlines()
         self.assertEqual(lines[0], "vcharon: ping fake-dest")
         self.assertRegex(lines[1], r"\A  helper   vcharon " + re.escape(VERSION)
-                         + r", protocol 4, Python 3\.")
+                         + r", protocol 5, Python 3\.")
         self.assertRegex(lines[2], r"\A  server   .+, user .*, home " + re.escape(self.home)
                          + r"\Z")
         # hashed, as doctor shows the server's own: never the raw id, nor in the -v log
@@ -696,7 +696,7 @@ class JobTest(FakeSshCase):
         out, err = self.failed(3, "push")
         self.assertEqual(self.state_bytes(), before)
         self.assertEqual(err[0], "ERROR state_mismatch: the state of push was saved for another "
-                                 "config: its ssh, from, to, from.path or to.path changed")
+                                 "config: its ssh, direction, from.path or to.path changed")
         self.assertIn(RESET_HINT, err)
         self.assertEqual(err[-1], "  log: %s" % os.path.join(self.vcharon_home, "logs",
                                                             "push.log"))
@@ -704,8 +704,8 @@ class JobTest(FakeSshCase):
         self.assertFalse(os.path.exists(self.argv_file))
         self.assertEqual(out, [])
         # the other options can change
-        self.write_config(PUSH.format(src=self.src) + "from.allow_empty = yes\n"
-                          "to.create = yes\nidle_timeout = 60\n")
+        self.write_config(PUSH.format(src=self.src)
+                          + "to.create = yes\nidle_timeout = 60\n")
         self.assertEqual(self.ok("push")[1], "  nothing to do")
 
     def test_pull_from_another_server(self):
@@ -827,15 +827,13 @@ class JobTest(FakeSshCase):
         write_tree(back, {"sub/mine.txt": b"m"})
         os.remove(os.path.join(outbox, "sub", "y.txt"))
         os.rmdir(os.path.join(outbox, "sub"))
-        self.write_config(PULL.format(dst=back) + "from.allow_empty = yes\n")
         lines = self.ok("pull")
         self.assertEqual([l for l in lines if l.startswith("  note")],
                          ["  note    kept sub: it isn't empty"])
         self.assertRegex(lines[-1], OK_LINE % (0, 1))
         self.assertEqual(read_tree(back), {"sub/": None, "sub/mine.txt": b"m"})
 
-    # prune refuses an emptied source (test_path pins this in the plugin: test_prune,
-    # test_empty_source); here, through the CLI
+    # prune deletes all previously sent files when the source is emptied
 
     def test_prune_pull(self):
         back = os.path.join(self.local, "back")
@@ -846,19 +844,8 @@ class JobTest(FakeSshCase):
         self.ok("pull")
         everything = {"keep.txt": b"k", "sub/": None, "sub/y.txt": b"y"}
         self.assertEqual(read_tree(back), everything)
-        # the server's outbox emptied, as an unmounted disk looks: refused
         shutil.rmtree(outbox)
         os.mkdir(outbox)
-        before = self.state_bytes("pull")
-        _out, err = self.failed(1, "pull")
-        self.assertEqual(err[:2], ["ERROR empty_source: %s is empty, but earlier runs sent 3 paths "
-                                   "from it" % self.server_shows(outbox),
-                                   "  fix: check that its disk is mounted; if it's really empty, "
-                                   "set from.allow_empty = yes"])
-        self.assertEqual(read_tree(back), everything)
-        self.assertEqual(self.state_bytes("pull"), before)
-        # with allow_empty the sent files go
-        self.write_config(PULL.format(dst=back) + "from.allow_empty = yes\n")
         lines = self.ok("pull")
         self.assertEqual(lines[1:3], ["  put     0 files, 0 dirs (0 B)", "  delete  3"])
         self.assertRegex(lines[3], OK_LINE % (0, 3))
@@ -1011,9 +998,11 @@ class JobTest(FakeSshCase):
         self.assertEqual(err[:2], ["ERROR config: no channel section nope in %s"
                                    % os.path.join(self.vcharon_home, "channels.d"),
                                    "  fix: " + sync.NO_SECTION_HINT])
-        self.write_config(PUSH.format(src=self.src) + "from.pth = x\n")
+        self.write_config(PUSH.format(src=self.src) + "from.max_bytes = 10\n")
         _out, err = self.failed(3, "push")
-        self.assertEqual(err[0], "ERROR bad_options: from.pth: unknown option")
+        self.assertEqual(err[0],
+                         "ERROR bad_options: from.max_bytes and from.max_files must be set "
+                         "together")
         os.remove(self.config)
         _out, err = self.failed(3, "push")
         # no config file: as no section (a join writes the section, and needs no config file)
@@ -1067,7 +1056,7 @@ from vcharon.proto import VCharonError
 _check = _real.HANDLERS["sink.check"]
 
 def sink_check(h, call_id, args):
-    if args["options"].get("path") == "inbox_a":
+    if args["config"].get("path") == "inbox_a":
         if HOW == "lost":
             os._exit(1)
         raise VCharonError("protocol", "broken on purpose")
@@ -1186,13 +1175,14 @@ class MultiJobTest(FakeSshCase):
         self.assertEqual(self.run_jobs("a", "b")[0], 0)
 
     def test_bad_option_in_the_second_job(self):
-        self.config(MULTI.replace("to.path   = inbox_b\n", "to.path   = inbox_b\nto.bogus  = 1\n"))
+        self.config(MULTI.replace("to.path   = inbox_b\n",
+                                  "to.path   = inbox_b\nto.max_deletes = -1\n"))
         code, out, err = self.run_jobs("a", "b")
         self.assertEqual(code, 3)
         self.assertEqual(out, "")
         # the option's text doesn't name the job; with several jobs the line does
         self.assertTrue(err.startswith("ERROR b: bad_options: "), err)
-        self.assertIn("bogus", err.splitlines()[0])
+        self.assertIn("max_deletes", err.splitlines()[0])
         self.assertEqual(self.dests(), [])
         self.assertEqual(self.job_log("a"), "")
         self.assertFalse(os.path.exists(state.path("a")))
@@ -1297,7 +1287,7 @@ class MultiJobTest(FakeSshCase):
         calls = []
 
         def interrupted(eng, *args, **kw):
-            calls.append(eng.sink_side.options["path"])
+            calls.append(eng.sink_config.path)
             raise KeyboardInterrupt
 
         with mock.patch.object(engine.Engine, "run", interrupted):
@@ -2186,7 +2176,7 @@ class MailboxTest(FakeSshCase):
             "would leave it so" % self.own,
             "  fix: " + client_env.runnable(REJOIN)])
         self.assertTrue(os.path.exists(state.path("mb.windows.up")))
-        # the reset itself: after it, an empty own folder is fine (allow_empty) and up, with
+        # the reset itself: after it, an empty own folder is fine and up, with
         # no state, deletes nothing
         self.assertEqual(self.reset_job("mb.windows.up")[0], 0)
         self.ok(*SYNC)
@@ -2754,7 +2744,7 @@ class PullGuardTest(unittest.TestCase):
         cases = [
             ("logs", [put_dir("logs"), delete("logs/old")],
              "the server's plan deletes logs/old, and a pull never deletes"),
-            ("logs", [delete("x", tree=True), put_dir("logs")],
+            ("logs", [delete("x"), put_dir("logs")],
              "the server's plan deletes x, and a pull never deletes"),
             ("logs", [f("logs/a")], 'the server\'s plan starts with "logs/a", not with one name'),
             ("logs", [f("")], 'the server\'s plan starts with "", not with one name'),

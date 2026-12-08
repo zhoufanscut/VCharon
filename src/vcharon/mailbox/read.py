@@ -96,8 +96,8 @@ from .. import (
     fsops,
     membership,
     pathrules,
+    plan,
     platform,
-    plugin,
     proto,
 )
 from .. import kind as kinds
@@ -586,7 +586,7 @@ def member_doc(cfg, record):
         tree, _ = membership.tree_of(cfg, record)
     except VCharonError:
         # the section is gone; where it would be
-        tree = plugin.Ctx("local").resolve(membership.local_text(membership.section_of(record)),
+        tree = plan.Ctx("local").resolve(membership.local_text(membership.section_of(record)),
                                            "mailbox.local")
     kind_ = kinds.of(record)
     # a lobby has no leader: the record's leader is its founder, who leads nothing

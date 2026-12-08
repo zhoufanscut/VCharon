@@ -19,7 +19,7 @@ import zlib
 from unittest import mock
 
 import vcharon
-from vcharon import bundle, channels, plugins
+from vcharon import bundle, channels
 from vcharon.proto import VCharonError
 
 from tests.util import PACKAGE_DIR
@@ -154,11 +154,9 @@ def imported_by(name):
 
 def helper_closure(roots=None):
     """{module: the module that imports it} for every vcharon module the helper can import,
-    from vcharon.helper and each plugin (plugin.load() imports vcharon.plugins.<name> by name,
-    which no import statement shows), or from roots. Importing a.b runs a too."""
+    from vcharon.helper (or from roots). Importing a.b runs a too."""
     if roots is None:
-        roots = ["vcharon.helper"] + ["vcharon.plugins." + name.replace("-", "_")
-                                      for name in plugins.ALL]
+        roots = ["vcharon.helper"]
     reached = {}
     todo = [(root, "a root") for root in roots]
     while todo:
@@ -186,7 +184,7 @@ class BundleTest(unittest.TestCase):
                                           sort_keys=True).encode("utf-8"))
         self.assertEqual(bundle.key_line(NONCE, digest),
                          ("%s %s\n" % (NONCE, digest)).encode("ascii"))
-        self.assertEqual(doc["packages"], ["vcharon", "vcharon.plugins"])
+        self.assertEqual(doc["packages"], ["vcharon"])
         # the bundle carries LF line ends; a Windows checkout's files are CRLF
         expected = {}
         for name in bundle.SERVER:
@@ -195,7 +193,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(doc["modules"], expected)
         self.assertEqual(list(doc["modules"]), sorted(expected))
         for name in ("vcharon", "vcharon.helper", "vcharon.proc", "vcharon.proto",
-                     "vcharon.plugins", "vcharon.plugins.path", "vcharon.plugins.dir"):
+                     "vcharon.source", "vcharon.sink"):
             self.assertIn(name, doc["modules"])
         # the client's own modules stay home
         for client_only in ("vcharon.cli", "vcharon.client_env", "vcharon.ssh",
@@ -211,11 +209,8 @@ class BundleTest(unittest.TestCase):
         # alphabetically: a module reached only through another missing one follows it in.
         if "vcharon.helper" in missing:
             self.fail("bundle.SERVER must list vcharon.helper, the helper itself")
-        plugin_roots = {"vcharon.plugins." + p.replace("-", "_") for p in plugins.ALL}
         for name in sorted(missing):
             by = [m for m in bundle.SERVER if m in reached and name in imported_by(m)]
-            if name in plugin_roots:
-                by.append("plugin.load(), as a plugin")
             if by:
                 others = len(missing) - 1
                 self.fail("the helper imports %s (from %s), not in bundle.SERVER%s: add it if "
@@ -244,7 +239,8 @@ class BundleTest(unittest.TestCase):
         # imported only inside a function
         self.assertIn("vcharon.update", reached)
         self.assertIn("vcharon.helper", helper_closure())
-        self.assertIn("vcharon.plugins", helper_closure())
+        self.assertIn("vcharon.source", helper_closure())
+        self.assertIn("vcharon.sink", helper_closure())
 
     def copy_server(self, root):
         for name in bundle.SERVER:
@@ -268,7 +264,7 @@ class BundleTest(unittest.TestCase):
             f.write("M = 1\n")
         modules, packages = bundle._sources(root)
         self.assertEqual(sorted(modules), sorted(bundle.SERVER))
-        self.assertEqual(packages, ["vcharon", "vcharon.plugins"])
+        self.assertEqual(packages, ["vcharon"])
 
     def test_a_missing_module_is_an_error_on_the_client(self):
         # a broken install: the bundle isn't sent, rather than failing to import on the server
@@ -276,12 +272,12 @@ class BundleTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         self.copy_server(root)
         os.remove(os.path.join(root, "stage.py"))
-        os.remove(os.path.join(root, "plugins", "dir.py"))
+        os.remove(os.path.join(root, "sink.py"))
         with self.assertRaises(VCharonError) as caught:
             bundle._sources(root)
         self.assertEqual(caught.exception.code, "internal")
         self.assertEqual(caught.exception.message, "this install has no source (.py) of "
-                         "vcharon.plugins.dir, vcharon.stage, which the helper imports (in %s)"
+                         "vcharon.sink, vcharon.stage, which the helper imports (in %s)"
                          % root)
         self.assertEqual(caught.exception.hint, bundle.BROKEN_HINT)
 
@@ -349,7 +345,7 @@ class BundleTest(unittest.TestCase):
             found = bundle.summary()
         self.assertEqual(sorted(modules), sorted(bundle.SERVER))
         self.assertEqual(modules["vcharon.helper"], "H = 1\n")
-        self.assertEqual(packages, ["vcharon", "vcharon.plugins"])
+        self.assertEqual(packages, ["vcharon"])
         self.assertEqual((found["modules"], found["has_helper"]), (len(bundle.SERVER), True))
 
     def test_extra_modules(self):

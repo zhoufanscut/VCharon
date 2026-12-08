@@ -48,10 +48,12 @@ from . import (
     install,
     keys,
     membership,
+    plan,
     platform,
-    plugin,
     proc,
+    sink,
     skill,
+    source,
     ssh,
     ssh_probe,
     state,
@@ -579,14 +581,15 @@ def server_json(dest, hello):
 def _job(rep, job, session, hello, log):
     name = job.name
     sides = []
-    for side, role in ((job.source, "source"), (job.sink, "sink")):
+    for role, end, cfg in (("source", job.source_end, job.source),
+                           ("sink", job.sink_end, job.sink)):
         try:
-            plugin.check_side(side.end, side.plugin, role, side.options)
+            cfg.validate()
         except VCharonError as e:
-            # and that side's plugin doctor is skipped
+            # and that side's doctor is skipped
             rep.check("FAIL", name, e.message, e.hint)
             continue
-        sides.append((side, role))
+        sides.append((role, end, cfg))
     hint = state.reset_hint(name)
     try:
         saved = state.load(name)
@@ -607,22 +610,21 @@ def _job(rep, job, session, hello, log):
     elif hello is not None and not hello.get("machine"):
         rep.check("FAIL", name, "the server has no machine id, so %s can't keep state there"
                   % name, ssh.NO_MACHINE_HINT)
-    for side, role in sides:
+    for role, end, cfg in sides:
         server_home = None
-        if side.end == "remote":
+        fn = "source.doctor" if role == "source" else "sink.doctor"
+        if end == "remote":
             # skipped, without a line, when the destination failed
             if session is None or not session.usable:
                 continue
             try:
-                raw = session.call(
-                    "plugin.doctor", {"plugin": side.plugin, "role": role,
-                                      "options": side.options})
+                raw = session.call(fn, {"config": cfg.to_json()})
             except VCharonError as e:
                 # a server's error came with its home as server:~ already (the helper's)
                 checks = [("FAIL", e.message, e.hint)]
             else:
                 try:
-                    checks = plugin.checks_from_json(raw)
+                    checks = plan.checks_from_json(raw, fn)
                 except VCharonError as e:
                     session.mark_unhealthy()
                     checks = [("FAIL", e.message, e.hint)]
@@ -630,15 +632,18 @@ def _job(rep, job, session, hello, log):
                     server_home = hello.get("home") if hello is not None else None
         else:
             prefix = role + ": "
-            ctx = plugin.Ctx("local", log=lambda msg, prefix=prefix: log.info(prefix + msg))
+            ctx = plan.Ctx("local", log=lambda msg, prefix=prefix: log.info(prefix + msg))
             try:
-                # through the wire form, so a local plugin's checks pass the same test
-                checks = plugin.checks_from_json(plugin.checks_to_json(
-                    plugin.doctor("local", side.plugin, role, side.options, ctx)))
+                obj = source.PathSource(ctx, cfg) if role == "source" else sink.DirSink(ctx, cfg)
+                try:
+                    # through the wire form, so a local side's checks pass the same test
+                    checks = plan.checks_from_json(plan.checks_to_json(obj.doctor()), fn)
+                finally:
+                    obj.close()
             except VCharonError as e:
                 checks = [("FAIL", e.message, e.hint)]
         for level, message, fix in checks:
-            if job.mailbox is not None and side.end == "remote" and level == "FAIL":
+            if job.mailbox is not None and end == "remote" and level == "FAIL":
                 # the closed channel's hint, as a sync shows it
                 fix = sync.channel_gone_hint(job, "not_found", fix) or fix
             elif job.mailbox is not None and role == "source":
@@ -651,7 +656,7 @@ def _made_by_the_run(job, level, message, fix):
     makes it while up has sent nothing (DESIGN, "Channel sections"). The server's tree is never made
     by a run: its absence is a closed channel."""
     if not (level == "FAIL" and message.startswith("from.path ")
-            and message.endswith(" doesn't exist")) or job.source.end == "remote":
+            and message.endswith(" doesn't exist")) or job.direction != "up":
         return level, message, fix
     section = job.mailbox.section
     try:

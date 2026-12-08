@@ -1,20 +1,101 @@
-"""Plan types, their JSON form and their structure checks (DESIGN, "Plans"), on both ends."""
+"""Plan types, their JSON form, Ctx and doctor check codecs (DESIGN, "Plans"), on both ends."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import math
+import ntpath
+import os
+import posixpath
 import re
 
+from . import pathrules, platform
 from .proto import VCharonError, is_id, quote
+
+# the levels of a doctor check (DESIGN, "Command line")
+DOCTOR_LEVELS = ("ok", "warn", "FAIL")
+
+
+def _no_tick():
+    pass
+
+
+class Ctx:
+    """What a source or sink knows about its end (DESIGN, "Source and sink interface")."""
+
+    def __init__(self, end, log=None, tick=None, home=None, osn=None):
+        # end: "local" or "remote"; the rest default to this machine
+        self.end = end
+        self.os = osn or platform.os_name()
+        self.home = home or platform.home()
+        self._log = log
+        self._tick = tick or _no_tick
+
+    def log(self, msg):
+        """Never raises: logging never fails a run."""
+        if self._log is None:
+            return
+        with contextlib.suppress(Exception):
+            self._log(msg)
+
+    def tick(self):
+        self._tick()
+
+    def _resep(self, path):
+        """path with this end's own separators: on a Windows end "a/b" is "a\\b". On any other
+        end it's unchanged, where / is the only separator and \\ is part of a name."""
+        return path.replace("/", "\\") if self.os == "windows" else path
+
+    def resolve(self, path, where):
+        """path with ~ expanded, as an absolute path, by the rules of this end (DESIGN,
+        "Source and sink interface"): that end's path module, and that end's home. A relative
+        path is relative to the home on the remote end; on the local end it's refused, since a
+        command's current directory is unpredictable. The process's current directory is never
+        used."""
+        mod = ntpath if self.os == "windows" else posixpath
+        seps = "/\\" if self.os == "windows" else "/"
+        if path == "~":
+            path = self.home
+        elif path[:1] == "~" and path[1:2] and path[1:2] in seps:
+            rest = path[2:].lstrip(seps)
+            path = mod.join(self.home, self._resep(rest)) if rest else mod.join(self.home, "")
+        elif path.startswith("~") and self.os == platform.os_name():
+            # "~user": only this machine's user database can answer for another user, and only
+            # with this machine's own paths. For another OS's end the text stays a name relative
+            # to that end's home, as it does here for a user that doesn't exist.
+            path = os.path.expanduser(self._resep(path))
+        if pathrules.is_absolute(path, self.os):
+            return path
+        if self.end == "remote":
+            return mod.join(self.home, self._resep(path))
+        raise VCharonError("bad_options", "%s: must be an absolute path or start with ~" % where,
+                           "fix %s" % where)
+
+
+def checks_to_json(checks):
+    """source.doctor / sink.doctor result on the wire."""
+    return {"checks": [[level, message, hint] for level, message, hint in checks]}
+
+
+def checks_from_json(obj, fn="doctor"):
+    """The checks of a source.doctor or sink.doctor result; anything else is protocol."""
+    checks = obj.get("checks") if isinstance(obj, dict) and set(obj) == {"checks"} else None
+    good = isinstance(checks, list) and all(
+        isinstance(c, list) and len(c) == 3 and isinstance(c[0], str) and c[0] in DOCTOR_LEVELS
+        and isinstance(c[1], str) and (c[2] is None or isinstance(c[2], str))
+        for c in checks)
+    if not good:
+        raise VCharonError("protocol", "a malformed %s result: %s" % (fn, quote(obj)))
+    return [(c[0], c[1], c[2]) for c in checks]
 
 
 @dataclasses.dataclass
 class Entry:
-    """One step of a plan. kind, size, mtime and executable are for puts; tree and why for
-    deletes. executable is JSON "exec"; None means the source left it out (a source on
-    Windows), so the execute bits stay as they are. sha256 is for file puts in a --full run:
-    64 lowercase hex digits, or None."""
+    """One step of a plan. kind, size, mtime and executable are for puts; why for deletes.
+    executable is JSON "exec"; None means the source left it out (a source on Windows), so the
+    execute bits stay as they are. sha256 is for file puts in a --full run: 64 lowercase hex
+    digits, or None."""
 
     op: str
     path: str
@@ -22,7 +103,6 @@ class Entry:
     size: int = 0
     mtime: float = 0.0
     executable: bool | None = None
-    tree: bool = False
     why: str = ""
     sha256: str | None = None
 
@@ -44,8 +124,8 @@ def put_dir(path):
     return Entry("put", path, kind="dir")
 
 
-def delete(path, tree=False, why=""):
-    return Entry("delete", path, tree=tree, why=why)
+def delete(path, why=""):
+    return Entry("delete", path, why=why)
 
 
 def to_json(plan):
@@ -62,8 +142,6 @@ def to_json(plan):
             obj = {"op": "put", "path": e.path, "kind": e.kind}
         else:
             obj = {"op": "delete", "path": e.path}
-            if e.tree:
-                obj["tree"] = True
             if e.why:
                 obj["why"] = e.why
         entries.append(obj)
@@ -119,20 +197,17 @@ def _entry(obj, i):
         else:
             raise _bad("entry %d has an unknown kind %s" % (i, quote(kind)))
     elif op == "delete":
-        _keys(obj, i, ("op", "path"), ("tree", "why"))
+        _keys(obj, i, ("op", "path"), ("why",))
     else:
         raise _bad("entry %d has an unknown op %s" % (i, quote(op)))
     path = obj["path"]
     if not isinstance(path, str):
         raise _bad("entry %d has a path that isn't a string: %s" % (i, quote(path)))
     if op == "delete":
-        tree = obj.get("tree", False)
         why = obj.get("why", "")
-        if not isinstance(tree, bool):
-            raise _bad("entry %d has a tree that isn't true or false" % i)
         if not isinstance(why, str):
             raise _bad("entry %d has a why that isn't a string" % i)
-        return Entry("delete", path, tree=tree, why=why)
+        return Entry("delete", path, why=why)
     if kind == "dir":
         return Entry("put", path, kind="dir")
     size, mtime, executable = obj["size"], obj["mtime"], obj.get("exec")

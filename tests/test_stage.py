@@ -159,7 +159,7 @@ class StagerCases:
         before = (read_tree(self.root), os.stat(self.root).st_mtime_ns)
         entries, _ = fputs({"n/new.txt": b"n"})
         s = self.stager()
-        checked = s.check(Plan(entries + [delete("old.txt"), delete("d", tree=True)]))
+        checked = s.check(Plan(entries + [delete("old.txt"), delete("d/x"), delete("d")]))
         self.assertEqual(checked.deletes, 3)
         s.close()
         self.assertEqual((read_tree(self.root), os.stat(self.root).st_mtime_ns), before)
@@ -197,22 +197,19 @@ class StagerCases:
     def test_deletes(self):
         write_tree(self.root, {"keep/x": b"x", "t/a": b"a", "t/s/b": b"b", "t/s/c": b"c",
                                "p/a": b"a", "p/b/": None, "f.txt": b"f"})
-        if POSIX:
-            os.symlink(self.outside, self.path("t/s/link"))
-            # inside a tree delete only the device rule holds
-            os.chmod(self.path("t/s"), 0o777)
-        tree_count = 6 if POSIX else 5
-        entries = [delete("keep"), delete("t", tree=True), delete("missing"),
-                   delete("missing/below"), delete("f.txt/below"), delete("p"), delete("p/a"),
-                   delete("p/b"), delete("f.txt")]
+        entries = [delete("keep"), delete("t/a"), delete("t/s/b"), delete("t/s/c"),
+                   delete("t/s"), delete("t"), delete("missing"), delete("missing/below"),
+                   delete("f.txt/below"), delete("p"), delete("p/a"), delete("p/b"),
+                   delete("f.txt")]
         checked, done = self.run_plan(entries)
         self.assertEqual(checked.notes, ["kept keep: it isn't empty"])
-        self.assertEqual(checked.deletes, tree_count + 4)
-        self.assertEqual(done.deleted, tree_count + 4)
+        self.assertEqual(checked.deletes, 9)
+        self.assertEqual(done.deleted, 9)
         self.assertEqual(done.notes, ["kept keep: it isn't empty"])
-        # in the order done, deepest first: removed, already gone, kept, and a tree once
-        self.assertEqual(done.deletes_done, ["f.txt/below", "missing/below", "p/a", "p/b",
-                                             "f.txt", "keep", "missing", "p", "t"])
+        # in the order done, deepest first: removed, already gone, kept
+        self.assertEqual(done.deletes_done, ["t/s/b", "t/s/c", "f.txt/below", "missing/below",
+                                             "p/a", "p/b", "t/a", "t/s", "f.txt", "keep",
+                                             "missing", "p", "t"])
         self.assertEqual(read_tree(self.root), {"keep/": None, "keep/x": b"x"})
         self.assertEqual(read_tree(self.outside), {"z.txt": b"z", "b/": None})
 
@@ -236,7 +233,7 @@ class StagerCases:
                 e = self.refused_at_check(entries, "kind_change")
                 self.assertEqual(e.message, message)
                 self.assertEqual(e.hint, "remove or rename it at the target, then run again")
-        self.run_plan([delete("full", tree=True), put_file("full", 1, MTIME), delete("d"),
+        self.run_plan([delete("full/x"), delete("full"), put_file("full", 1, MTIME), delete("d"),
                        put_file("d", 1, MTIME), delete("f"), put_dir("f"), delete("a"),
                        put_file("a/b.txt", 1, MTIME)], data)
         self.assertEqual(read_tree(self.root), {"full": b"1", "d": b"1", "f/": None, "a/": None,
@@ -274,7 +271,8 @@ class StagerCases:
     # 7
     def test_max_deletes(self):
         write_tree(self.root, {"t/1": b"", "t/2": b"", "t/3": b"", "t/s/4": b"", "t/s/5": b""})
-        entries = [delete("t", tree=True)]
+        entries = [delete("t/1"), delete("t/2"), delete("t/3"), delete("t/s/4"), delete("t/s/5"),
+                   delete("t/s"), delete("t")]
         e = self.refused_at_check(entries, "too_many_deletes", max_deletes=6)
         self.assertEqual(e.message, "the plan deletes 7 files and directories, more than "
                                     "max_deletes (6)")
@@ -471,12 +469,6 @@ class StagerCases:
         self.assertEqual(e.message, "a is on another file system")
         self.assertEqual(e.hint, "pick a root with no mount points under it")
 
-    def test_other_file_system_in_tree_delete(self):
-        write_tree(self.root, {"t/sub/x": b"x"})
-        self.fake_device("t/sub")
-        e = self.refused_at_check([delete("t", tree=True)], "unsafe_dir")
-        self.assertEqual(e.message, "t/sub is on another file system")
-
     # 12
     def test_stage_dir(self):
         entries, _data = fputs({"x": b"x", "y": b"y"})
@@ -646,7 +638,7 @@ class StagerCases:
         entries, data = fputs({"a/x": b"x"})
         e = self.refused_at_check(entries, "not_found", root=missing)
         self.assertEqual(e.message, "the root %s doesn't exist" % missing)
-        self.assertEqual(e.hint, "create it first (in a job: to.create = yes)")
+        self.assertEqual(e.hint, "create it first")
         checked, _done = self.run_plan(entries, data, root=missing, create=True)
         self.assertEqual(checked, stage.Checked(root=missing, notes=[], deletes=0))
         self.assertEqual(read_tree(missing), {"a/": None, "a/x": b"x"})
@@ -798,7 +790,7 @@ class StagerCases:
         write_tree(self.root, {"d/x": b"same", "y": b"same"})
         opened = self.count_reads()
         # a put under a deleted parent, and a delete-and-put of the same path: new files
-        entries = [delete("d", tree=True), hashed("d/x", b"same"), delete("y"),
+        entries = [delete("d/x"), delete("d"), hashed("d/x", b"same"), delete("y"),
                    hashed("y", b"same")]
         checked, _done = self.run_plan(entries, {"d/x": b"same", "y": b"same"})
         self.assertEqual((checked.have, opened), ([], []))
@@ -1064,7 +1056,8 @@ class StagerCases:
         write_tree(self.root, {"t/a/b/c": b"c", "p/q/r": b"r", "d/": None})
         before = len(os.listdir("/dev/fd"))
         entries, data = fputs({"n/m/o.txt": b"o", "p/q/s": b"s"})
-        self.run_plan(entries + [delete("t", tree=True), delete("p/q/r"), delete("d")], data)
+        self.run_plan(entries + [delete("t/a/b/c"), delete("t/a/b"), delete("t/a"), delete("t"),
+                                 delete("p/q/r"), delete("d")], data)
         self.assertEqual(len(os.listdir("/dev/fd")), before)
         s = self.stager()
         s.check(Plan(entries))
@@ -1176,7 +1169,8 @@ class WindowsStagerTest(unittest.TestCase):
         long_path = pathrules.win_long_path(self.root, tuple(rel.split("/")))
         with open(long_path, "rb") as f:
             self.assertEqual(f.read(), b"1")
-        self.run_plan([delete(parts[0], tree=True)])
+        self.run_plan([delete(rel)] + [delete("/".join(parts[:k]))
+                                       for k in range(len(parts), 0, -1)])
         self.assertEqual(os.listdir(self.root), [])
 
     def test_in_use(self):

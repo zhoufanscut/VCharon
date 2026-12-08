@@ -642,40 +642,36 @@ class SessionTest(FakeSshCase):
         self.assertFalse(s.usable)
         self.assertEqual(s.ssh_exit, 3)
 
-    def test_plugin_doctor(self):
-        """The helper's plugin.doctor."""
+    def test_source_and_sink_doctor(self):
+        """The helper's source.doctor and sink.doctor."""
         os.mkdir(os.path.join(self.home, "outbox"))
         s = self.session()
         s.open()
-        args = {"plugin": "path", "role": "source", "options": {"path": "outbox"}}
+        args = {"config": {"path": "outbox"}}
         want = {"checks": [["ok", "from.path %s: a directory"
                             % os.path.join(self.home, "outbox"), None]]}
         # any number of times
-        self.assertEqual(s.call("plugin.doctor", args), want)
-        self.assertEqual(s.call("plugin.doctor", {"plugin": "dir", "role": "sink",
-                                                  "options": {"path": "inbox"}})["checks"][0][0],
+        self.assertEqual(s.call("source.doctor", args), want)
+        self.assertEqual(s.call("sink.doctor", {"config": {"path": "inbox"}})["checks"][0][0],
                          "FAIL")
-        self.assertEqual(s.call("plugin.doctor", args), want)
+        self.assertEqual(s.call("source.doctor", args), want)
         # it set no source: planning still works
-        plan = s.call("source.plan", {"plugin": "path", "options": {"path": "outbox"},
+        plan = s.call("source.plan", {"config": {"path": "outbox"},
                                       "state": None, "full": False})
         self.assertEqual(plan["entries"], [])
-        err = self.failure(s.call, "plugin.doctor", {"plugin": "path", "role": "source",
-                                                     "options": {"nope": "x"}})
+        err = self.failure(s.call, "source.doctor", {"config": {"path": ""}})
         self.assertEqual(err.code, "bad_options")
         self.assertTrue(s.usable)
         s.close()
         self.assertEqual(s.ssh_exit, 0)
 
-    def test_plugin_doctor_leaves_source_and_sink_unset(self):
+    def test_doctor_leaves_source_and_sink_unset(self):
         # pins h.source and h.sink themselves, not just the calls that read them
         os.mkdir(os.path.join(self.home, "outbox"))
         s = self.session(extra_modules=helper_override(PLUGINS_SET))
         s.open()
-        s.call("plugin.doctor", {"plugin": "path", "role": "source",
-                                 "options": {"path": "outbox"}})
-        s.call("plugin.doctor", {"plugin": "dir", "role": "sink",
-                                 "options": {"path": "outbox"}})
+        s.call("source.doctor", {"config": {"path": "outbox"}})
+        s.call("sink.doctor", {"config": {"path": "outbox"}})
         self.assertEqual(s.call("plugins_set"), {"source": False, "sink": False, "plan": False})
         s.close()
 
@@ -720,17 +716,16 @@ class SessionTest(FakeSshCase):
         self.assertIsNotNone(nxt.call_args[0][0])
         s.close()
 
-    def test_plugin_doctor_malformed(self):
-        good = {"plugin": "path", "role": "source", "options": {"path": "x"}}
-        for bad in (dict(good, role="both"), dict(good, options={"path": 1}),
-                    dict(good, extra=1), {"plugin": "path", "role": "source"}):
-            with self.subTest(args=bad):
-                s = self.session()
-                s.open()
-                err = self.failure(s.call, "plugin.doctor", bad)
-                self.assertEqual(err.code, "protocol")
-                self.assertIn("a malformed plugin.doctor call", err.message)
-                s.close()
+    def test_doctor_malformed(self):
+        for fn in ("source.doctor", "sink.doctor"):
+            for bad in ({"config": {"path": 1}}, {"config": {"path": "x", "extra": 1}},
+                        {"config": {"path": "x"}, "extra": 1}, {}):
+                with self.subTest(fn=fn, args=bad):
+                    s = self.session()
+                    s.open()
+                    err = self.failure(s.call, fn, bad)
+                    self.assertEqual(err.code, "protocol")
+                    s.close()
 
 
 if __name__ == "__main__":

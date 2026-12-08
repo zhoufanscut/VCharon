@@ -53,22 +53,30 @@ def split_job(name):
     return channel, me, which
 
 
+def _side_tags(direction):
+    """The original from/to tags kept in fingerprint() so saved state files stay valid."""
+    if direction == "up":
+        return "local:path", "remote:dir"
+    return "remote:path", "local:dir"
+
+
 def config_changed(job):
     """The message of a state saved for another config: the keys that make the fingerprint,
     as the job's section spells them."""
     keys = ("ssh, mailbox.me, mailbox.local or mailbox.remote" if job.mailbox is not None
-            else "ssh, from, to, from.path or to.path")
+            else "ssh, direction, from.path or to.path")
     return "the state of %s was saved for another config: its %s changed" % (job.name, keys)
 
 
 def fingerprint(job):
-    """What ties a state to its config (DESIGN, "State file"): a config.Job's ssh, from, to,
-    from.path and to.path, as written; null for a missing path. Other options (prune,
-    allow_empty, create) can change without a reset. A mailbox job's list also ends with its
-    writer name, which reaches down only through mailbox_me: renaming the writer refuses both
-    states."""
-    raw = [job.ssh, job.from_text, job.to_text, job.source.options.get("path"),
-           job.sink.options.get("path")]
+    """What ties a state to its config (DESIGN, "State file"): a config.Job's ssh, direction,
+    source path and sink path, as written; null for a missing path. Encoded with the original
+    local:path / remote:dir tags so existing state files hash identically. Other options
+    (prune, create, max_deletes) can change without a reset. A mailbox job's list also ends
+    with its writer name, which reaches down only through mailbox_me: renaming the writer
+    refuses both states."""
+    from_tag, to_tag = _side_tags(job.direction)
+    raw = [job.ssh, from_tag, to_tag, job.source.path, job.sink.path]
     if job.mailbox is not None:
         raw.append(job.mailbox.me)
     text = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))

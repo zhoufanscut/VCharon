@@ -13,8 +13,8 @@ from .. import (
     entries,
     fsops,
     membership,
+    plan,
     platform,
-    plugin,
     state,
     sync,
 )
@@ -277,7 +277,7 @@ def _remove_membership(cfg, record, section, say, watcher):
         jobs = cfg.named(section)
         computed = membership.local_text(section)
         if jobs and jobs[0].mailbox.local == computed:
-            local = plugin.Ctx("local").resolve(computed, "mailbox.local")
+            local = plan.Ctx("local").resolve(computed, "mailbox.local")
             if os.path.lexists(local):
                 _remove_tree(local)
                 say("  removed %s" % platform.tilde(local))

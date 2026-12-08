@@ -24,8 +24,8 @@ from . import (
     keys,
     membership,
     pathrules,
+    plan,
     platform,
-    plugin,
     skill,
     ssh,
     sync,
@@ -39,12 +39,11 @@ from .mailbox import post as post_mod
 from .mailbox import read as read_mod
 from .mailbox import stop as stop_mod
 from .mailbox import watch as watch_mod
-from .plugins import dir as dir_plugin  # noqa: F401  (loaded at start: see below)
 from .proto import VCharonError
 
-# Importing this module loads every client module, the plugins too though plugin.py loads them by
-# name (helper.py runs only on the server, and update.py is left for vcharon --update): a
-# long-running command imports nothing after its start (DESIGN, "Running watchers").
+# Importing this module loads every client module (helper.py runs only on the server, and
+# update.py is left for vcharon --update): a long-running command imports nothing after its
+# start (DESIGN, "Running watchers").
 
 EXIT_CODES = """exit codes: 0 ok, 1 refused or failed, 2 busy (a lock is held), 3 usage or config,
   4 couldn't connect or start the helper, 130 Ctrl-C, 143 SIGTERM (watch, sync --repeat).
@@ -722,7 +721,7 @@ def _own_folder_intact(cfg, record):
     jobs = cfg.named(membership.section_of(record))
     if not jobs:
         return
-    own = plugin.Ctx("local").resolve(jobs[0].mailbox.own_folder, "mailbox.local")
+    own = plan.Ctx("local").resolve(jobs[0].mailbox.own_folder, "mailbox.local")
     if fsops.missing(os.path.join(own, entries.MEMBER_FILE)):
         raise channels.refused(
             "your own folder %s has no %s: forgetting what up has sent would leave it so"

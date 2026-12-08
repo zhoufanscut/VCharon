@@ -14,7 +14,6 @@ EXAMPLE = {
         {"op": "put", "path": "docs/a.txt", "kind": "file", "size": 1234,
          "mtime": 1790000000.25, "exec": False},
         {"op": "delete", "path": "old.txt", "why": "pruned"},
-        {"op": "delete", "path": "build", "tree": True, "why": "deleted in svn"},
     ],
     "identity": None,
     "state": {},
@@ -33,7 +32,7 @@ class RoundTripTest(unittest.TestCase):
     def test_example(self):
         p = plan.from_json(json.loads(json.dumps(EXAMPLE)))
         self.assertEqual(p.entries[1], plan.put_file("docs/a.txt", 1234, 1790000000.25, False))
-        self.assertEqual(p.entries[3], plan.delete("build", tree=True, why="deleted in svn"))
+        self.assertEqual(p.entries[2], plan.delete("old.txt", why="pruned"))
         text = json.dumps(plan.to_json(p))
         self.assertEqual(json.loads(text), EXAMPLE)
 
@@ -45,7 +44,7 @@ class RoundTripTest(unittest.TestCase):
                                            "notes": []})
         # a new list per Plan
         self.assertIsNot(plan.Plan([]).notes, plan.Plan([]).notes)
-        # builders: a delete without tree or why sends only op and path
+        # builders: a delete without why sends only op and path
         self.assertEqual(plan.put_dir("d"), plan.Entry("put", "d", kind="dir"))
         self.assertEqual(plan.to_json(plan.Plan([plan.delete("x")]))["entries"],
                          [{"op": "delete", "path": "x"}])
@@ -117,7 +116,8 @@ class RefusalTest(unittest.TestCase):
             dict(FILE, mtime=-10 ** 400),
             dict(FILE, exec=1),
             dict(FILE, exec=None),
-            {"op": "delete", "path": "a", "tree": 1},
+            {"op": "delete", "path": "a", "tree": True},
+            {"op": "delete", "path": "a", "tree": False},
             {"op": "delete", "path": "a", "why": 3},
             {"op": "delete", "path": 3},
             {"op": "delete"},
@@ -145,9 +145,9 @@ class RefusalTest(unittest.TestCase):
 
     def test_accepts(self):
         p = plan.from_json({"entries": [dict(FILE, mtime=1.5, exec=True),
-                                        {"op": "delete", "path": "x", "tree": False}]})
+                                        {"op": "delete", "path": "x"}]})
         self.assertTrue(p.entries[0].executable)
-        self.assertFalse(p.entries[1].tree)
+        self.assertEqual(p.entries[1], plan.delete("x"))
         for mtime in (1e11, -1e11, 0, 10 ** 11):
             self.assertEqual(plan.from_json(with_entry(dict(FILE, mtime=mtime))).entries[0].mtime,
                              mtime)

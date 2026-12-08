@@ -385,7 +385,7 @@ class Session:
         argv = ssh_command(self.settings, self.dest, probe=self.probe)
         self.log.info("starting ssh: %r" % (argv,))
         # Without a controlling terminal ssh can't prompt even where BatchMode doesn't reach,
-        # so a terminal run behaves like a hotkey run. Ctrl-C still reaches us.
+        # so a terminal run behaves like a non-interactive run. Ctrl-C still reaches us.
         extra = {"start_new_session": True} if os.name == "posix" else {}
         try:
             self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

@@ -19,14 +19,13 @@ class RemoteSource:
 
     remote = True
 
-    def __init__(self, session, name, options, log=None, plan_args=None):
-        # options: the raw strings; the helper converts and checks them itself. log: the
-        # running job's own; the session's belongs to the job that opened it (a sync's up, of
-        # up and down). plan_args: more args of source.plan (a watcher's down: its pace).
+    def __init__(self, session, config, log=None, plan_args=None):
+        # config: source.SourceConfig; sent as typed JSON and checked again by the helper.
+        # log: the running job's own; the session's belongs to the job that opened it (a sync's
+        # up, of up and down). plan_args: more args of source.plan (a watcher's down: its pace).
         self.session = session
         self.log = log if log is not None else session.log
-        self.name = name
-        self.options = options
+        self.config = config
         self.plan_args = plan_args or {}
         # the plan reply's fields of PLAN_EXTRA, once plan() ran
         self.reply = {}
@@ -35,7 +34,7 @@ class RemoteSource:
         """The source's plan. A state the helper holds from an earlier call of this session
         goes by its reference, and a state that came back unchanged comes back as one: an
         idle watcher's round then carries neither (DESIGN, "Calls")."""
-        args = {"plugin": self.name, "options": self.options, "full": bool(full)}
+        args = {"config": self.config.to_json(), "full": bool(full)}
         args.update(self.plan_args)
         refs = self.session.state_refs
         ref = proto.state_ref(state)[0] if isinstance(state, dict) else None
@@ -105,21 +104,20 @@ class RemoteSink:
 
     remote = True
 
-    def __init__(self, session, name, options, log=None):
+    def __init__(self, session, config, log=None):
         self.session = session
         self.log = log if log is not None else session.log
-        self.name = name
-        self.options = options
+        self.config = config
         # what the commit did so far; after a failed commit, from its err reply
         self.done = stage.Done([], 0, [])
 
     def check(self, plan):
         obj = planmod.to_json(plan)
-        # The sink never reads the source's state, which holds every path sent so far; the
-        # identity stays (the file sink reads it).
+        # The sink never reads the source's state or identity (only client-side sync and state
+        # use them).
         obj["state"] = None
-        result = self.session.call("sink.check", {"plugin": self.name, "options": self.options,
-                                                  "plan": obj})
+        obj["identity"] = None
+        result = self.session.call("sink.check", {"config": self.config.to_json(), "plan": obj})
         try:
             return stage.checked_from_json(result)
         except VCharonError as e:

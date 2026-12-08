@@ -259,19 +259,6 @@ class SshPathTest(PatchedCase):
             self.assertFalse(client_env.is_wow64())
 
 
-class CapsTest(PatchedCase):
-    def test_rules(self):
-        # (os, environment, desktop): a Mac reached over ssh has no desktop
-        cases = [("windows", {}, True), ("windows", {"SSH_CONNECTION": "x"}, True),
-                 ("darwin", {}, True), ("darwin", {"SSH_CONNECTION": "1 2 3 4"}, False),
-                 ("linux", {}, False), ("linux", {"DISPLAY": ":0"}, True),
-                 ("linux", {"WAYLAND_DISPLAY": "wayland-0"}, True)]
-        for osn, env, desktop in cases:
-            with mock.patch.object(platform, "os_name", return_value=osn), \
-                    mock.patch.dict(os.environ, env, clear=True):
-                self.assertEqual(platform.caps(), {"desktop": desktop}, (osn, env))
-
-
 class FilesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="vcharon-test-")

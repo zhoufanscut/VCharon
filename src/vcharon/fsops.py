@@ -502,11 +502,6 @@ _DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOL
 _NEW_FILE_FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                    | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
                    | getattr(os, "O_NOINHERIT", 0))
-# A directory that is only searched, never listed: a single file's own directory, which may
-# grant x without r. O_PATH on Linux, O_SEARCH on macOS; elsewhere _DIR_FLAGS.
-_SEARCH = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
-_SEARCH_FLAGS = ((_SEARCH | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-                  | getattr(os, "O_CLOEXEC", 0)) if _SEARCH else _DIR_FLAGS)
 # A source's file (DESIGN, "The path source"): a link isn't followed, and a FIFO or a device can't
 # block the open; O_NOCTTY keeps a terminal device from becoming the helper's controlling terminal.
 _READ_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -523,11 +518,10 @@ class FdDir(_Dir):
         self.fd = fd
 
     @classmethod
-    def open_root(cls, path, same_device=True, list=True):
+    def open_root(cls, path, same_device=True):
         """path is the resolved root. same_device=False: no device rule below it (a source).
-        list=False: opened to search only, so lstat, enter and open_read work but scan and
-        listdir don't; it needs x on the directory, not r. OSError propagates."""
-        fd = os.open(path, _DIR_FLAGS if list else _SEARCH_FLAGS)
+        OSError propagates."""
+        fd = os.open(path, _DIR_FLAGS)
         try:
             st = os.fstat(fd)
         except BaseException:
@@ -638,9 +632,9 @@ class PathDir(_Dir):
         self.chain = chain
 
     @classmethod
-    def open_root(cls, path, same_device=True, list=True):
+    def open_root(cls, path, same_device=True):
         """path is the resolved root. same_device=False: no device rule below it (a source).
-        list is for FdDir's sake; a path handle never opens anything. OSError propagates."""
+        OSError propagates."""
         if WINDOWS:
             path = pathrules.win_long_path(path)
         st = os.lstat(path)
@@ -822,9 +816,10 @@ def remove_entry(d, name, st):
         d.unlink(name)
 
 
-def _walk(parent, name, tick, remove):
-    """count_tree and remove_tree: one explicit stack of open directories, as deep as the
-    tree, never wider."""
+def remove_tree(parent, name, tick):
+    """Removes the directory parent/name, bottom-up, with one explicit stack of open directories
+    (as deep as the tree, never wider). Returns how many entries it held, itself included. Links
+    are removed, never entered."""
     count = 0
     # [handle, names left to look at, its name in the directory above]
     stack = []
@@ -847,11 +842,10 @@ def _walk(parent, name, tick, remove):
                 stack.pop()
                 d.close()
                 above = stack[-1][0] if stack else parent
-                if remove:
-                    try:
-                        above.rmdir(own)
-                    except FileNotFoundError:
-                        continue
+                try:
+                    above.rmdir(own)
+                except FileNotFoundError:
+                    continue
                 count += 1
                 tick()
                 continue
@@ -863,25 +857,13 @@ def _walk(parent, name, tick, remove):
                 # The device rule still holds inside: nothing crosses into another file system.
                 push(d.enter(n, owner_rule=False), n)
                 continue
-            if remove:
-                try:
-                    remove_entry(d, n, st)
-                except FileNotFoundError:
-                    continue
+            try:
+                remove_entry(d, n, st)
+            except FileNotFoundError:
+                continue
             count += 1
             tick()
     finally:
         for d, names, own in stack:
             d.close()
     return count
-
-
-def count_tree(parent, name, tick):
-    """How many entries the directory parent/name holds, itself included."""
-    return _walk(parent, name, tick, False)
-
-
-def remove_tree(parent, name, tick):
-    """Removes the directory parent/name, bottom-up; returns how many entries it held, itself
-    included. Links are removed, never entered."""
-    return _walk(parent, name, tick, True)

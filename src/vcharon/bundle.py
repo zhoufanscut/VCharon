@@ -71,9 +71,9 @@ def summary():
             "bytes": len(blob)}
 
 
-# Every module the helper can import, and only those: the bundle a session sends. The plugins
-# are here because plugin.load() imports vcharon.plugins.<name> by name. tests/test_bundle.py
-# walks the helper's imports and fails when this list misses one or names one it can't reach.
+# Every module the helper can import, and only those: the bundle a session sends.
+# tests/test_bundle.py walks the helper's imports and fails when this list misses one or names
+# one it can't reach.
 SERVER = (
     "vcharon",
     "vcharon.channels",
@@ -85,12 +85,10 @@ SERVER = (
     "vcharon.pathrules",
     "vcharon.plan",
     "vcharon.platform",
-    "vcharon.plugin",
-    "vcharon.plugins",
-    "vcharon.plugins.dir",
-    "vcharon.plugins.path",
     "vcharon.proc",
     "vcharon.proto",
+    "vcharon.sink",
+    "vcharon.source",
     "vcharon.stage",
 )
 

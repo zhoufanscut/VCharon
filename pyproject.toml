@@ -84,7 +84,7 @@ ignore = [
   "ISC004",  # wrapped strings inside tuples and lists are the house style
 ]
 # BLE001 stays on: each deliberate broad catch (cleanup that must not hide the first error, the
-# top-level guard, plugin and wire boundaries) carries its own noqa, so a new one is flagged.
+# top-level guard, source/sink and wire boundaries) carries its own noqa, so a new one is flagged.
 
 [tool.ruff.lint.isort]
 # imports go stdlib, then vcharon, then the tests' own modules

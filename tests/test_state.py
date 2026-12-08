@@ -60,15 +60,15 @@ class FingerprintTest(StateCase):
         # stable
         self.assertEqual(state.fingerprint(self.job()), base)
         changed = [("ssh       = devbox", "ssh       = other"),
-                   ("from      = local:path", "from      = local:svn-changes"),
-                   ("to        = remote:dir", "to        = remote:file"),
+                   ("from      = local:path\nfrom.path = ~/src\nto        = remote:dir",
+                    "from      = remote:path\nfrom.path = ~/src\nto        = local:dir"),
                    ("from.path = ~/src", "from.path = ~/src2"),
                    ("to.path   = inbox", "to.path   = inbox2")]
         for old, new in changed:
             with self.subTest(new=new):
                 self.assertNotEqual(state.fingerprint(self.job(JOB.replace(old, new))), base)
         # the other options can change without a reset
-        for extra in ("from.allow_empty = yes", "from.prune = yes", "to.create = yes",
+        for extra in ("from.prune = yes", "to.create = yes",
                       "idle_timeout = 60", "to.max_deletes = 5"):
             with self.subTest(extra=extra):
                 self.assertEqual(state.fingerprint(self.job(JOB + extra + "\n")), base)

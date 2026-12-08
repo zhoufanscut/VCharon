@@ -15,9 +15,9 @@ import tracemalloc
 import unittest
 from unittest import mock
 
-from vcharon import helper, pathrules, platform, proto, remote, stage
+from vcharon import helper, pathrules, platform, proto, remote, sink, source, stage
 from vcharon.proto import VCharonError
-from vcharon.run import Engine, Side
+from vcharon.run import Engine
 
 from tests.util import (
     FakeSshCase,
@@ -184,15 +184,16 @@ class RunTest(FakeSshCase):
         # relative to the server's home, as a remote path may be written
         return os.path.relpath(path, self.home)
 
-    def sides(self, direction, src, dst, sink="dir", **source_options):
-        """Sides that copy src into dst; path with keep_name unless told otherwise."""
-        options = {"path": src, "keep_name": "yes"}
-        options.update(source_options)
+    def sides(self, direction, src, dst, **source_options):
+        """(engine direction, SourceConfig, SinkConfig) copying src into dst; keep_name=True
+        unless told otherwise."""
+        opts = {"keep_name": True}
+        opts.update(source_options)
         if direction == "push":
-            return (Side("local", "path", options),
-                    Side("remote", sink, {"path": self.on_server(dst)}))
-        options["path"] = self.on_server(src)
-        return Side("remote", "path", options), Side("local", sink, {"path": dst})
+            return ("up", source.SourceConfig(path=src, **opts),
+                    sink.SinkConfig(path=self.on_server(dst)))
+        return ("down", source.SourceConfig(path=self.on_server(src), **opts),
+                sink.SinkConfig(path=dst))
 
     def stage_dirs(self):
         """Every stage dir under the test's temp dir: on either end."""
@@ -246,11 +247,14 @@ class RunTest(FakeSshCase):
 
     def big(self, direction):
         src_base, dst_base = self.ends(direction)
-        src, dst = os.path.join(src_base, "big.bin"), os.path.join(dst_base, "dst")
+        src, dst = os.path.join(src_base, "src"), os.path.join(dst_base, "dst")
+        os.mkdir(src)
         os.mkdir(dst)
-        big_file(src, 80 * 1000 * 1000)
-        want = sha256(src)
-        eng = self.engine(*self.sides(direction, src, dst), extra_modules=helper_override(PEAK))
+        big_path = os.path.join(src, "big.bin")
+        big_file(big_path, 80 * 1000 * 1000)
+        want = sha256(big_path)
+        eng = self.engine(*self.sides(direction, src, dst, keep_name=False),
+                          extra_modules=helper_override(PEAK))
         tracemalloc.start()
         try:
             started = time.monotonic()
@@ -322,9 +326,9 @@ class RunTest(FakeSshCase):
         self.assertEqual(self.stage_dirs(), [])
         # create on a missing root leaves it missing
         new = os.path.join(os.path.dirname(dst), "new")
-        source, sink = self.sides(direction, src, os.path.join(new, "root"))
-        sink.options["create"] = "yes"
-        eng = self.engine(source, sink)
+        eng_dir, src_cfg, snk_cfg = self.sides(direction, src, os.path.join(new, "root"))
+        snk_cfg.create = True
+        eng = self.engine(eng_dir, src_cfg, snk_cfg)
         self.assertIsNone(eng.run(dry_run=True))
         self.assertFalse(os.path.exists(new))
 
@@ -504,7 +508,7 @@ class RunTest(FakeSshCase):
 
     def test_helper_call_checks(self):
         write_tree(os.path.join(self.home, "src"), {"d/f": b"f"})
-        good = {"plugin": "path", "options": {"path": "src"}, "state": None, "full": False}
+        good = {"config": {"path": "src"}, "state": None, "full": False}
         plan_first = [("source.plan", good)]
         cases = [
             ("sink.receive before sink.check", [], ("sink.receive", {"indexes": []})),
@@ -514,21 +518,22 @@ class RunTest(FakeSshCase):
             ("source.send with a repeat", plan_first, ("source.send", {"indexes": [1, 1]})),
             ("source.send out of range", plan_first, ("source.send", {"indexes": [-1]})),
             ("a second source.plan", plan_first, ("source.plan", good)),
-            ("options that aren't strings", [],
-             ("source.plan", dict(good, options={"path": 1}))),
-            ("options that aren't a dict", [], ("source.plan", dict(good, options=["x"]))),
-            ("a missing state", [], ("source.plan", {"plugin": "path",
-                                                      "options": {"path": "src"}})),
+            ("config path that isn't a string", [],
+             ("source.plan", dict(good, config={"path": 1}))),
+            ("config that isn't a dict", [], ("source.plan", dict(good, config=["x"]))),
+            ("config with unknown key", [],
+             ("source.plan", dict(good, config={"path": "src", "pth": "x"}))),
+            ("a missing state", [], ("source.plan", {"config": {"path": "src"}})),
             ("an extra key", [], ("source.plan", dict(good, extra=1))),
             ("indexes that aren't ids", plan_first, ("source.send", {"indexes": [True]})),
-            ("a malformed plan", [], ("sink.check", {"plugin": "dir", "options": {"path": "x"},
+            ("a malformed plan", [], ("sink.check", {"config": {"path": "x"},
                                                      "plan": {"entries": "x"}})),
-            ("a missing full", [], ("source.plan", {"plugin": "path", "options": {"path": "src"},
+            ("a missing full", [], ("source.plan", {"config": {"path": "src"},
                                                     "state": None})),
             ("a full that isn't a bool", [], ("source.plan", dict(good, full=1))),
             ("a state and a state_ref", [], ("source.plan", dict(good, state_ref="0" * 64))),
             ("a state_ref that isn't a sha256", [],
-             ("source.plan", {"plugin": "path", "options": {"path": "src"}, "full": False,
+             ("source.plan", {"config": {"path": "src"}, "full": False,
                               "state_ref": "0" * 63})),
             ("a want_seen that isn't a bool", [], ("source.plan", dict(good, want_seen=1))),
             ("source.state_after before source.plan", [],
@@ -547,7 +552,7 @@ class RunTest(FakeSshCase):
         # An order error and a malformed call go over a real session, which shows the whole
         # way: the client sees a protocol error and the helper exits 3. The rest run the
         # helper's own loop in this process, one session each being slow.
-        over_ssh = ("sink.receive before sink.check", "options that aren't strings")
+        over_ssh = ("sink.receive before sink.check", "config path that isn't a string")
         for what, first, (fn, args) in cases:
             with self.subTest(what=what):
                 if what in over_ssh:
@@ -569,7 +574,7 @@ class RunTest(FakeSshCase):
                     try:
                         code = helper.serve(h)
                     finally:
-                        h.close_plugins()
+                        h.close_sides()
                 replies = [m for m in conn.sent if m["t"] in ("ok", "err")]
                 self.assertEqual([m["t"] for m in replies], ["ok"] * len(first) + ["err"],
                                  replies)
@@ -581,7 +586,7 @@ class RunTest(FakeSshCase):
         # after bye, and at end of file, without any sink.abort
         dst = os.path.join(self.home, "dst")
         os.mkdir(dst)
-        args = {"plugin": "dir", "options": {"path": "dst"},
+        args = {"config": {"path": "dst"},
                 "plan": {"entries": [{"op": "put", "path": "x", "kind": "file", "size": 1,
                                       "mtime": 1790000000.0}]}}
         for how in ("bye", "end of file"):
@@ -604,8 +609,8 @@ class RunTest(FakeSshCase):
         write_tree(os.path.join(self.home, "src"), {"f": b"f"})
         dst = os.path.join(self.home, "dst")
         os.mkdir(dst)
-        plan_args = {"plugin": "path", "options": {"path": "src"}, "state": None, "full": False}
-        check_args = {"plugin": "dir", "options": {"path": "dst"},
+        plan_args = {"config": {"path": "src"}, "state": None, "full": False}
+        check_args = {"config": {"path": "dst"},
                       "plan": {"entries": [{"op": "put", "path": "x", "kind": "file", "size": 1,
                                             "mtime": 1790000000.0}]}}
         s = self.session()
@@ -667,15 +672,15 @@ class RunTest(FakeSshCase):
         write_tree(src, {"a": b"a", "ro/b": b"b"})
         s = self.session()
         s.open()
-        first = Engine(s, Side("local", "path", {"path": src}),
-                       Side("remote", "dir", {"path": "dst"}), self.log)
+        first = Engine(s, "up", source.SourceConfig(path=src),
+                       sink.SinkConfig(path="dst"), self.log)
         self.assertEqual(self.failure(first).code, "permission")
         self.assertTrue(s.usable)
         remote.reset(s)
         self.assertEqual(self.stage_dirs(), [])
         os.chmod(os.path.join(dst, "ro"), 0o755)
-        second = Engine(s, Side("local", "path", {"path": src}),
-                        Side("remote", "dir", {"path": "dst"}), self.log)
+        second = Engine(s, "up", source.SourceConfig(path=src),
+                        sink.SinkConfig(path="dst"), self.log)
         second.run()
         self.assertEqual(read_tree(dst), read_tree(src))
         self.assertEqual(self.stage_dirs(), [])
@@ -685,12 +690,13 @@ class RunTest(FakeSshCase):
         s = self.session()
         s.open()
         with self.assertRaises(VCharonError) as cm:
-            s.call("source.plan", {"plugin": "path", "options": {"pth": "src"}, "state": None,
-                                   "full": False})
+            s.call("source.plan", {"config": {"path": "src", "mailbox_me": "Windows"},
+                                   "state": None, "full": False})
         self.assertEqual(cm.exception.code, "bad_options")
         with self.assertRaises(VCharonError) as cm:
-            s.call("sink.check", {"plugin": "nope", "options": {}, "plan": {"entries": []}})
-        self.assertEqual(cm.exception.code, "config")
+            s.call("sink.check", {"config": {"path": "dst", "max_deletes": -1},
+                                  "plan": {"entries": []}})
+        self.assertEqual(cm.exception.code, "bad_options")
         self.assertTrue(s.usable)
         self.assertEqual(s.echo(b"still in step"), b"still in step")
         s.close()
@@ -742,7 +748,7 @@ class RunTest(FakeSshCase):
 
     def job_sides(self, direction, src, dst, **options):
         """A job's sides: path, without keep_name, onto dir."""
-        return self.sides(direction, src, dst, keep_name="no", **options)
+        return self.sides(direction, src, dst, keep_name=False, **options)
 
     def job_run(self, direction, src, dst, state, full=False, **options):
         """One run of the engine with a state, as vcharon run does; the engine."""
@@ -902,13 +908,13 @@ class RunTest(FakeSshCase):
     def prune_only_sent(self, direction):
         spec = {"keep.txt": b"k", "gone.txt": b"g", "d/gone.txt": b"g", "d2/x.txt": b"x"}
         src, dst = self.setup_run(direction, spec)
-        state = self.state_of(self.job_run(direction, src, dst, {}, prune="yes"))
+        state = self.state_of(self.job_run(direction, src, dst, {}, prune=True))
         # added at the target by someone else
         write_tree(dst, {"mine.txt": b"m", "d2/mine.txt": b"m"})
         os.remove(os.path.join(src, "gone.txt"))
         shutil.rmtree(os.path.join(src, "d"))
         shutil.rmtree(os.path.join(src, "d2"))
-        eng = self.job_run(direction, src, dst, state, prune="yes")
+        eng = self.job_run(direction, src, dst, state, prune=True)
         self.assertEqual([(e.op, e.path) for e in eng.plan.entries],
                          [("delete", p) for p in ("d", "d/gone.txt", "d2", "d2/x.txt",
                                                   "gone.txt")])
@@ -974,14 +980,14 @@ class RunTest(FakeSshCase):
             self.skipTest("root can write in a read-only directory")
         src, dst = self.setup_run(direction, {"x.txt": b"precious", "b/": None})
         os.utime(os.path.join(src, "x.txt"), (MTIME, MTIME))
-        state = self.state_of(self.job_run(direction, src, dst, {}, prune="yes"))
+        state = self.state_of(self.job_run(direction, src, dst, {}, prune=True))
         trash = os.path.join(self.tmp, "trash-x.txt")
         os.rename(os.path.join(src, "x.txt"), trash)
         write_tree(src, {"a.txt": b"a", "b/new.txt": b"n"})
         b = os.path.join(dst, "b")
         os.chmod(b, 0o555)
         self.addCleanup(os.chmod, b, 0o755)
-        eng = self.engine(*self.job_sides(direction, src, dst, prune="yes"))
+        eng = self.engine(*self.job_sides(direction, src, dst, prune=True))
         with self.assertRaises(VCharonError) as cm:
             eng.run(state=state)
         self.assertEqual(cm.exception.code, "permission")
@@ -991,7 +997,7 @@ class RunTest(FakeSshCase):
         os.rename(trash, os.path.join(src, "x.txt"))
         os.chmod(b, 0o755)
         eng = self.job_run(direction, src, dst, json.loads(json.dumps(eng.state_after)),
-                           prune="yes")
+                           prune=True)
         self.assertEqual(self.moved(eng), ["b/new.txt", "x.txt"])
         self.assert_same_files(src, dst)
 
@@ -1010,14 +1016,14 @@ class RunTest(FakeSshCase):
             self.skipTest("root can delete in a read-only directory")
         spec = {"d1/d2/a.txt": b"a", "ro/x.txt": b"x", "z.txt": b"z", "keep.txt": b"k"}
         src, dst = self.setup_run(direction, spec)
-        state = self.state_of(self.job_run(direction, src, dst, {}, prune="yes"))
+        state = self.state_of(self.job_run(direction, src, dst, {}, prune=True))
         shutil.rmtree(os.path.join(src, "d1"))
         os.remove(os.path.join(src, "ro", "x.txt"))
         os.remove(os.path.join(src, "z.txt"))
         ro = os.path.join(dst, "ro")
         os.chmod(ro, 0o555)
         self.addCleanup(os.chmod, ro, 0o755)
-        eng = self.engine(*self.job_sides(direction, src, dst, prune="yes"))
+        eng = self.engine(*self.job_sides(direction, src, dst, prune=True))
         with self.assertRaises(VCharonError) as cm:
             eng.run(state=state)
         self.assertEqual(cm.exception.code, "permission")
@@ -1030,7 +1036,7 @@ class RunTest(FakeSshCase):
         self.assertIn("state_after: 0 written, 2 deleted", self.log_text())
         os.chmod(ro, 0o755)
         eng = self.job_run(direction, src, dst, json.loads(json.dumps(eng.state_after)),
-                           prune="yes")
+                           prune=True)
         self.assertEqual([(e.op, e.path) for e in eng.plan.entries],
                          [("delete", "d1"), ("delete", "ro/x.txt"), ("delete", "z.txt")])
         self.assertEqual(read_tree(dst), read_tree(src))
@@ -1050,21 +1056,21 @@ class RunTest(FakeSshCase):
         if os.geteuid() == 0:
             self.skipTest("root can delete in a read-only directory")
         src, dst = self.setup_run(direction, {"code/Foo.cpp": b"v1", "code/deep/old.txt": b"o"})
-        state = self.state_of(self.job_run(direction, src, dst, {}, prune="yes"))
+        state = self.state_of(self.job_run(direction, src, dst, {}, prune=True))
         os.rename(os.path.join(src, "code", "Foo.cpp"), os.path.join(src, "code", "foo.cpp"))
         os.remove(os.path.join(src, "code", "deep", "old.txt"))
         # the target's code/ is read-only: the commit gets through deep/old.txt, then fails
         code = os.path.join(dst, "code")
         os.chmod(code, 0o555)
         self.addCleanup(os.chmod, code, 0o755)
-        eng = self.engine(*self.job_sides(direction, src, dst, prune="yes"))
+        eng = self.engine(*self.job_sides(direction, src, dst, prune=True))
         with self.assertRaises(VCharonError) as cm:
             eng.run(state=state)
         self.assertEqual(cm.exception.code, "permission")
         self.assertEqual(eng.done.deletes_done, ["code/deep/old.txt"])
         os.chmod(code, 0o755)
         eng = self.job_run(direction, src, dst, json.loads(json.dumps(eng.state_after)),
-                           prune="yes")
+                           prune=True)
         self.assertEqual([(e.op, e.path) for e in eng.plan.entries],
                          [("put", "code/foo.cpp"), ("delete", "code/Foo.cpp")])
         self.assertEqual(read_tree(dst), read_tree(src))
@@ -1077,18 +1083,18 @@ class RunTest(FakeSshCase):
     def test_case_rename_then_a_failed_commit_pull(self):
         self.case_rename_then_failure("pull")
 
-    def test_push_check_leaves_the_state_out(self):
-        # the sink never reads it, and it holds every path sent so far
+    def test_push_check_leaves_state_and_identity_out(self):
+        # the sink never reads either; only client-side sync and state use them
         src, dst = self.setup_run("push", {"a/b.txt": b"b", "c.txt": b"c"})
         state = self.state_of(self.job_run("push", src, dst, {}))
         write_tree(src, {"new.txt": b"n"})
         eng = self.job_run("push", src, dst, state)
         [args] = [a for fn, a in self.call_args if fn == "sink.check"]
         self.assertIsNone(args["plan"]["state"])
-        # the identity stays
-        self.assertEqual(args["plan"]["identity"], eng.plan.identity)
+        self.assertIsNone(args["plan"]["identity"])
         self.assertEqual([e["path"] for e in args["plan"]["entries"]], ["new.txt"])
-        # the controller's plan keeps its state, for the state file
+        # the controller's plan keeps its identity and state, for the state file
+        self.assertEqual(eng.plan.identity, {"end": "local", "path": src, "kind": "dir"})
         self.assertEqual(sorted(eng.plan.state["sent"]), ["a", "a/b.txt", "c.txt", "new.txt"])
 
     # the engine refuses a have that names anything but a hashed file put
@@ -1111,13 +1117,14 @@ class RunTest(FakeSshCase):
                 self.assertFalse(eng.session.usable)
                 self.assertEqual(self.snapshot(dst), before)
 
-    def test_sides_must_be_one_local_one_remote(self):
+    def test_direction_must_be_up_or_down(self):
         from vcharon import run
         s = self.session()
-        for ends in (("local", "local"), ("remote", "remote")):
-            with self.subTest(ends=ends):
+        for bad in ("push", "pull", "sideways", None):
+            with self.subTest(direction=bad):
                 with self.assertRaises(VCharonError) as cm:
-                    run.Engine(s, Side(ends[0], "path", {}), Side(ends[1], "dir", {}), self.log)
+                    run.Engine(s, bad, source.SourceConfig("src"), sink.SinkConfig("dst"),
+                               self.log)
                 self.assertEqual(cm.exception.code, "internal")
 
 
@@ -1155,11 +1162,11 @@ class StateRefTest(FakeSshCase):
         s.call = call
         return s
 
-    def round(self, s, state, full=False, prune="yes"):
+    def round(self, s, state, full=False, prune=True):
         """One pull of src with state, then job.reset, as a sync's job on a shared connection;
         the engine."""
-        eng = Engine(s, Side("remote", "path", {"path": "src", "prune": prune}),
-                     Side("local", "dir", {"path": self.dst}), self.log)
+        eng = Engine(s, "down", source.SourceConfig(path="src", prune=prune),
+                     sink.SinkConfig(path=self.dst), self.log)
         eng.run(state=state, full=full)
         remote.reset(s)
         return eng
@@ -1221,7 +1228,7 @@ class StateRefTest(FakeSshCase):
         # two plans of states it never sent: each keeps the state got and the one given back
         # (without prune, which keeps the gone path, so that one is new too)
         for i in range(2):
-            self.round(s, {"sent": {"gone%d" % i: "d"}}, prune="no")
+            self.round(s, {"sent": {"gone%d" % i: "d"}}, prune=False)
         self.assertEqual(self.plans[2:], [("state", "state")] * 2)
         s.state_refs.add(proto.state_ref(state)[0])
         self.round(s, state)
@@ -1229,7 +1236,7 @@ class StateRefTest(FakeSshCase):
                                            ("state", "state_ref")])
         # an unknown reference never stops the session, and the plan may come after it
         with self.assertRaises(VCharonError) as cm:
-            s.call("source.plan", {"plugin": "path", "options": {"path": "src"},
+            s.call("source.plan", {"config": {"path": "src"},
                                    "state_ref": "0" * 64, "full": False})
         self.assertEqual(cm.exception.code, "state_unknown")
         self.assertTrue(cm.exception.hint)

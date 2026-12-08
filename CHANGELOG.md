@@ -9,6 +9,12 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 
 ## Unreleased
 
+- Wire protocol bumped to 5 (`doctor` / `doctor --json` report `protocol: 5`): replaced the generic
+  plugin registry and stringified option round-trips with typed `SourceConfig`/`SinkConfig`
+  payloads (`source.doctor` / `sink.doctor`, `source.plan`, `sink.check`). Existing `vcharon.ini`,
+  `channels.d/*.ini`, and saved `state/*.json` fingerprints remain compatible with zero resets.
+  On Windows, `vcharon doctor` and source planning now resolve `from.path` and `to.path` with
+  `\\?\` long-path prefixes when checking directories over 260 characters.
 - `vcharon sync C --allow-deletes` lifts the 500 `max_deletes` safety cap for that single run's
   `up` and `down` without editing `channels.d/*.ini` or invalidating saved state (refused with
   `--repeat` and `--reset`). A channel sync hitting `too_many_deletes` now prints a `fix:` line

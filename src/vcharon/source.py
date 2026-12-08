@@ -1,37 +1,17 @@
-"""The path source: a file or a directory tree (DESIGN, "The path source"), on either end."""
+"""The path source: a directory tree (DESIGN, "The path source"), on either end."""
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import hashlib
 import os
 import stat
 
-from .. import charter, fsops, pathrules, platform, plugin, proto
-from ..fsops import DIR, FILE, LINK, OTHER
-from ..plan import Plan, delete, good_mtime, put_dir, put_file
-from ..plugin import Option, choice
-from ..proto import VCharonError, quote
-
-NAME = "path"
-KINDS = ("source",)
-ENDS = ("local", "remote")
-NEEDS = ()
-CAPS = ()
-OPTIONS = {"path": Option(str, required=True), "keep_name": Option(bool, default=False),
-           # A symlink below the root always fails the plan; "error" is still accepted, as
-           # the rejoin's one-off pull names it.
-           "symlinks": Option(choice("error"), default="error"),
-           "prune": Option(bool, default=False), "allow_empty": Option(bool, default=False),
-           # set by a mailbox section's down job only (DESIGN, "Channel sections")
-           "mailbox_me": Option(str, default=None),
-           # a channel section's folder limits: with mailbox_me, of each other member's
-           # folder, which is left out while it's over them; without, of the whole source,
-           # which is refused then
-           "max_bytes": Option(int, default=None), "max_files": Option(int, default=None)}
-
-# options only a channel section sets: left out of the list of options
-HIDDEN = ("symlinks", "mailbox_me", "max_bytes", "max_files")
+from . import charter, fsops, pathrules, platform, proto
+from .fsops import DIR, LINK, OTHER
+from .plan import Plan, delete, good_mtime, put_dir, put_file
+from .proto import VCharonError, is_id, quote
 
 NAME_HINT = "rename it at the source"
 LINKS_HINT = "remove them at the source"
@@ -44,19 +24,80 @@ ROOT_LIST_HINT = "fix its permissions"
 MISSING_HINT = "check the path"
 # a sync gives every state_mismatch its own hint, which names the job
 STATE_HINT = "check the target; then reset the job's state, and run it with --full"
-EMPTY_HINT = "check that its disk is mounted; if it's really empty, set from.allow_empty = yes"
+
+_SOURCE_KEYS = frozenset(("path", "keep_name", "prune", "mailbox_me", "max_bytes", "max_files"))
 
 
-def check_options(options):
-    me = options["mailbox_me"]
-    if me is not None:
-        problem = pathrules.writer_problem(me)
-        if problem:
-            raise VCharonError("bad_options", "from.mailbox_me: %s" % problem,
-                               "fix mailbox.me")
-        if options["keep_name"]:
-            raise VCharonError("bad_options", "from.mailbox_me can't go with keep_name",
-                               "leave out keep_name")
+@dataclasses.dataclass
+class SourceConfig:
+    """Typed configuration for PathSource, shared by client and server."""
+
+    path: str
+    keep_name: bool = False
+    prune: bool = False
+    mailbox_me: str | None = None
+    max_bytes: int | None = None
+    max_files: int | None = None
+
+    def validate(self):
+        if not isinstance(self.path, str) or not self.path:
+            raise VCharonError("bad_options", "from.path: can't be empty", "fix from.path")
+        if not isinstance(self.keep_name, bool):
+            raise VCharonError("bad_options", "from.keep_name: must be yes or no",
+                               "fix from.keep_name")
+        if not isinstance(self.prune, bool):
+            raise VCharonError("bad_options", "from.prune: must be yes or no", "fix from.prune")
+        if self.mailbox_me is not None:
+            if not isinstance(self.mailbox_me, str):
+                raise VCharonError("bad_options", "from.mailbox_me: must be a string",
+                                   "fix mailbox.me")
+            problem = pathrules.writer_problem(self.mailbox_me)
+            if problem:
+                raise VCharonError("bad_options", "from.mailbox_me: %s" % problem,
+                                   "fix mailbox.me")
+            if self.keep_name:
+                raise VCharonError("bad_options", "from.mailbox_me can't go with keep_name",
+                                   "leave out keep_name")
+        if (self.max_bytes is None) != (self.max_files is None):
+            raise VCharonError("bad_options",
+                               "from.max_bytes and from.max_files must be set together",
+                               "set both limits, or neither")
+        if self.max_bytes is not None:
+            if not is_id(self.max_bytes) or self.max_bytes < 0:
+                raise VCharonError("bad_options",
+                                   "from.max_bytes: must be a whole number, 0 or more",
+                                   "fix from.max_bytes")
+            if not is_id(self.max_files) or self.max_files < 0:
+                raise VCharonError("bad_options",
+                                   "from.max_files: must be a whole number, 0 or more",
+                                   "fix from.max_files")
+
+    def to_json(self):
+        return {"path": self.path, "keep_name": self.keep_name, "prune": self.prune,
+                "mailbox_me": self.mailbox_me, "max_bytes": self.max_bytes,
+                "max_files": self.max_files}
+
+    @classmethod
+    def from_json(cls, obj):
+        """Parses and validates a SourceConfig from its wire JSON object."""
+        if not isinstance(obj, dict) or "path" not in obj or not set(obj) <= _SOURCE_KEYS:
+            raise VCharonError("protocol", "a malformed source config: %s" % quote(obj))
+        path = obj["path"]
+        keep_name = obj.get("keep_name", False)
+        prune = obj.get("prune", False)
+        mailbox_me = obj.get("mailbox_me")
+        max_bytes = obj.get("max_bytes")
+        max_files = obj.get("max_files")
+        if (not isinstance(path, str) or not isinstance(keep_name, bool)
+                or not isinstance(prune, bool)
+                or (mailbox_me is not None and not isinstance(mailbox_me, str))
+                or (max_bytes is not None and not is_id(max_bytes))
+                or (max_files is not None and not is_id(max_files))):
+            raise VCharonError("protocol", "a malformed source config: %s" % quote(obj))
+        cfg = cls(path=path, keep_name=keep_name, prune=prune, mailbox_me=mailbox_me,
+                  max_bytes=max_bytes, max_files=max_files)
+        cfg.validate()
+        return cfg
 
 
 def _escaped(path):
@@ -185,22 +226,18 @@ def _value(e):
     return [e.size, e.mtime, e.executable]
 
 
-def _open_to_read(path):
-    """Opens path to read and closes it at once. O_NONBLOCK on POSIX: a FIFO swapped in after
-    doctor's stat can't hang the open."""
-    if fsops.WINDOWS:
-        open(path, "rb").close()
-    else:
-        os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)))
-
-
-class Source(plugin.Source):
+class PathSource:
     # Which directory handles to use: None is PathDir on Windows and FdDir elsewhere. Tests
     # set "path" to run the Windows code on POSIX.
     impl = None
+    remote = False
 
-    def __init__(self, ctx, options):
-        plugin.Source.__init__(self, ctx, options)
+    def __init__(self, ctx, config: SourceConfig):
+        if ctx.end not in ("local", "remote"):
+            raise VCharonError("internal", "unknown end %s" % quote(ctx.end))
+        config.validate()
+        self.ctx = ctx
+        self.config = config
         self._planned = False
         self._entries = []
         # plan index -> the file's parts below the root handle
@@ -215,14 +252,13 @@ class Source(plugin.Source):
         self._deletes = set()
         # a mailbox's down: the writer's name, the names left out at the top this run (for
         # the log), and every name the walk met at the top, kept or left out
-        self._me = options.get("mailbox_me")
+        self._me = config.mailbox_me
         self._strays = []
         self._top_names = set()
         # the folder limits (max_bytes, max_files), or None; with mailbox_me, each member
         # folder's totals [bytes, files] as the walk met them, and those left out for being
         # over the limits: {name: the note's clause}
-        limits = (options.get("max_bytes"), options.get("max_files"))
-        self._limits = None if None in limits else limits
+        self._limits = None if config.max_bytes is None else (config.max_bytes, config.max_files)
         self._totals = {}
         self._over = {}
 
@@ -247,7 +283,7 @@ class Source(plugin.Source):
         self._planned = True
         sent = None if state is None else _sent_of(state)
         ctx = self.ctx
-        given = ctx.resolve(self.options["path"], "from.path")
+        given = ctx.resolve(self.config.path, "from.path")
         abs_path = os.path.abspath(given)
         try:
             abs_path.encode("utf-8")
@@ -255,32 +291,24 @@ class Source(plugin.Source):
             # It would reach the identity and the plan's names.
             raise pathrules.refusal("unsafe_path", ["%s: the path isn't valid UTF-8"
                                                     % _escaped(abs_path)], NAME_HINT)
-        # The name comes from the path as given: cp of a symlink
-        # named current.log sends current.log. Only the top is ever followed.
+        # The name comes from the path as given. Only the top is ever followed.
         name = os.path.basename(abs_path)
         real = os.path.realpath(abs_path)
+        os_real = pathrules.win_long_path(real) if fsops.WINDOWS else real
         try:
-            st = os.stat(real)
+            st = os.stat(os_real)
         except OSError as e:
             if isinstance(e, FileNotFoundError) or e.errno == errno.ENOTDIR:
                 raise VCharonError("not_found", "%s doesn't exist" % given, MISSING_HINT)
             raise fsops.error(e, given)
-        k = fsops.kind(st)
+        if fsops.kind(st) != DIR:
+            raise pathrules.refusal("unsafe_path", ["%s isn't a directory" % given],
+                                    "point from.path at a directory")
         try:
-            if k == FILE:
-                entries, files, notes = self._plan_file(real, name, given, abs_path, full)
-                top = None
-            elif k == DIR:
-                entries, files, notes = self._plan_dir(real, name, abs_path, full)
-                top = name if self.options["keep_name"] else None
-            else:
-                raise pathrules.refusal("unsafe_path", ["%s is neither a file nor a directory"
-                                                        % given],
-                                        "point from.path at a file or a directory")
+            entries, files, notes = self._plan_dir(real, name, abs_path, full)
             new_state = None
             if sent is not None:
-                entries, files, new_state = self._since(sent, entries, files, k == FILE, top,
-                                                        abs_path, full)
+                entries, files, new_state = self._since(sent, entries, files, full)
         except BaseException:
             self._close_root()
             raise
@@ -290,8 +318,8 @@ class Source(plugin.Source):
         if ctx.end == "remote":
             identity["machine"] = platform.machine_id()
         identity["path"] = abs_path
-        # The file sink refuses a directory, even when its plan holds one file or none.
-        identity["kind"] = "file" if k == FILE else "dir"
+        # kept for saved state/*.json identity compatibility
+        identity["kind"] = "dir"
         return Plan(entries, identity=identity, state=new_state, notes=notes)
 
     def _open_root(self, path, where):
@@ -302,37 +330,10 @@ class Source(plugin.Source):
             raise _walk_error(e, where, ROOT_LIST_HINT)
         return self._root
 
-    def _plan_file(self, real, name, given, abs_path, full):
-        # The root handle is the file's directory, so open() reads it without following a
-        # link, as it does in a tree. It's only searched, never listed: a directory with x
-        # but no r (a drop box) still lets the file be read.
-        parent, base = os.path.split(real)
-        try:
-            root = self._root = self._handles().open_root(parent, same_device=False,
-                                                          list=False)
-        except OSError as e:
-            if e.errno in (errno.EACCES, errno.EPERM):
-                raise VCharonError("permission", "can't read %s: %s" % (given, e.strerror or e),
-                                   "check the permissions of its directory")
-            raise _walk_error(e, parent)
-        try:
-            st = root.lstat(base)
-        except OSError as e:
-            raise _walk_error(e, parent)
-        if st is None or fsops.kind(st) != FILE:
-            raise _changed(abs_path)
-        digest = None
-        if full:
-            try:
-                st, digest = self._hash(root, base, name)
-            except FileNotFoundError:
-                raise _changed(abs_path)
-        return [put_file(name, st.st_size, st.st_mtime, self._exec(st), digest)], {0: (base,)}, []
-
     def _plan_dir(self, real, name, abs_path, full):
         entries = []
         prefix = ()
-        if self.options["keep_name"]:
+        if self.config.keep_name:
             if not name:
                 raise VCharonError("bad_options", "from.path: keep_name needs a directory with a "
                                    "name, and %s is a file system root" % abs_path,
@@ -562,10 +563,10 @@ class Source(plugin.Source):
             return True
         return self._top_left_out(name, True)
 
-    def _since(self, sent, walked, files, single, top, abs_path, full):
+    def _since(self, sent, walked, files, full):
         """The entries of a run with a state, their
         {index: parts} for open(), and the new state."""
-        prune = self.options["prune"]
+        prune = self.config.prune
         found = {e.path: e for e in walked}
         # A member folder left out for its size keeps its sent entries as they are: none of
         # its paths is put, and none deleted (dropping them would make a file its writer
@@ -575,14 +576,7 @@ class Source(plugin.Source):
         if self._over:
             held = {p: v for p, v in sent.items() if p.partition("/")[0] in self._over}
             sent = {p: v for p, v in sent.items() if p not in held}
-        # mailbox_me leaves out names at the top of a tree only, so a single file drops none
-        base = sent if single else self._drop_left_out(sent, found)
-        if prune and not single and all(e.path == top for e in walked):
-            n = sum(1 for path in base if path != top)
-            if n and not self.options["allow_empty"]:
-                # An unmounted disk usually looks like an empty directory.
-                raise VCharonError("empty_source", "%s is empty, but earlier runs sent %s from it"
-                                   % (abs_path, proto.counted(n, "path")), EMPTY_HINT)
+        base = self._drop_left_out(sent, found)
         puts = [i for i, e in enumerate(walked) if full or base.get(e.path) != _value(e)]
         deletes = []
         if prune:
@@ -674,36 +668,29 @@ class Source(plugin.Source):
     # --- doctor ---
 
     def doctor(self):
-        """vcharon doctor: the path exists, and is a directory it can list or a file it can
-        read. The top is followed, as plan() follows it. Only reads."""
+        """vcharon doctor: the path exists, and is a directory it can list. The top is
+        followed, as plan() follows it. Only reads."""
         # every line names the path resolved, absolute: a ~ or a relative path as written
         # would name another home, or no folder, once the client prints it
-        abs_path = os.path.abspath(self.ctx.resolve(self.options["path"], "from.path"))
+        abs_path = os.path.abspath(self.ctx.resolve(self.config.path, "from.path"))
+        os_path = pathrules.win_long_path(abs_path) if fsops.WINDOWS else abs_path
         try:
-            st = os.stat(abs_path)
+            st = os.stat(os_path)
         except OSError as e:
             if isinstance(e, FileNotFoundError) or e.errno == errno.ENOTDIR:
                 return [("FAIL", "from.path %s doesn't exist" % abs_path, MISSING_HINT)]
             err = fsops.error(e, abs_path)
             return [("FAIL", err.message, err.hint)]
-        perm_hint = "check its permissions"
         if stat.S_ISDIR(st.st_mode):
             try:
-                with os.scandir(abs_path) as it:
+                with os.scandir(os_path) as it:
                     next(it, None)
             except OSError as e:
-                return [("FAIL", "can't list %s: %s" % (abs_path, e.strerror or e), perm_hint)]
+                return [("FAIL", "can't list %s: %s" % (abs_path, e.strerror or e),
+                         "check its permissions")]
             return [("ok", "from.path %s: a directory" % abs_path, None)]
-        if stat.S_ISREG(st.st_mode):
-            # Opened for real, not os.access: on Windows that ignores ACLs, so it could say
-            # yes to a file the sync then can't read. Opening reads no bytes.
-            try:
-                _open_to_read(abs_path)
-            except OSError as e:
-                return [("FAIL", "can't read %s: %s" % (abs_path, e.strerror or e), perm_hint)]
-            return [("ok", "from.path %s: a file" % abs_path, None)]
-        return [("FAIL", "from.path %s is neither a file nor a directory" % abs_path,
-                 "point from.path at a file or a directory")]
+        return [("FAIL", "from.path %s isn't a directory" % abs_path,
+                 "point from.path at a directory")]
 
     # --- close ---
 

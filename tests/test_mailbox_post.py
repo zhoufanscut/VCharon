@@ -18,7 +18,18 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import cli, client_env, command, entries, fsops, membership, platform, plugin, state
+from vcharon import (
+    cli,
+    client_env,
+    command,
+    entries,
+    fsops,
+    membership,
+    plan,
+    platform,
+    source,
+    state,
+)
 from vcharon.mailbox import post as post_mod
 from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
@@ -431,8 +442,8 @@ class PostTest(PostCase):
             seen.append(os.path.basename(src))
             seen.append(self.content())
             seen.append(sorted(watch.scan(self.tree, "debian")))
-            src_plan = plugin.make("local", "path", "source", {"path": self.tree},
-                                   plugin.Ctx("local", home=self.tmp, log=lambda m: None))
+            src_plan = source.PathSource(plan.Ctx("local", home=self.tmp, log=lambda m: None),
+                                         source.SourceConfig(path=self.tree))
             try:
                 seen.append(sorted(e.path for e in src_plan.plan(None).entries))
             finally:

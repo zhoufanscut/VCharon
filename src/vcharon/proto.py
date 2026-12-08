@@ -9,10 +9,10 @@ import struct
 import traceback
 
 # Error code -> vcharon's exit code (DESIGN, "Error codes").
-EXIT = {"config": 3, "bad_options": 3, "missing_capability": 3, "state_mismatch": 3,
+EXIT = {"config": 3, "bad_options": 3, "state_mismatch": 3,
         "busy": 2, "connect": 4, "timeout": 1, "lost": 1, "protocol": 1, "not_found": 1,
         "unsafe_path": 1, "unsafe_dir": 1, "collision": 1, "kind_change": 1,
-        "too_many_deletes": 1, "empty_source": 1, "vanished": 1, "in_use": 1,
+        "too_many_deletes": 1, "vanished": 1, "in_use": 1,
         "permission": 1, "no_space": 1, "aborted": 1, "io": 1, "too_big": 1, "internal": 1,
         "channel": 1, "refused": 1, "update": 1, "state_unknown": 1}
 

@@ -10,7 +10,7 @@ import sys
 import time
 import traceback
 
-from . import PROTOCOL, VERSION, channels, fsops, plan, platform, plugin, proto, stage
+from . import PROTOCOL, VERSION, channels, fsops, plan, platform, proto, sink, source, stage
 from .proto import VCharonError
 
 # echo's upload limit (DESIGN, "Calls")
@@ -123,7 +123,7 @@ class Helper:
         self.stdin = stdin
         self._last_tick = None
         # A dead controller stops a long walk: tick raises lost like any other write.
-        self.ctx = plugin.Ctx("remote", log=self._plugin_log, tick=self.tick)
+        self.ctx = plan.Ctx("remote", log=self._side_log, tick=self.tick)
         # set by the calls below
         self.source = self.plan = self.sink = None
         # the calls that come at most once, once they have
@@ -134,14 +134,14 @@ class Helper:
         self.state_refs = proto.StateRefs()
         self.seen_sent = {}
 
-    def _plugin_log(self, msg):
+    def _side_log(self, msg):
         # Logging never fails a run.
         try:
             self.log(msg)
         except (VCharonError, OSError):
             pass
 
-    def close_plugins(self):
+    def close_sides(self):
         """Closes the sink, which aborts unless it committed, then the source. Never raises:
         a failure goes to stderr, which the controller logs."""
         for obj in (self.sink, self.source):
@@ -151,7 +151,7 @@ class Helper:
                 obj.close()
             except Exception:  # noqa: BLE001
                 with contextlib.suppress(Exception):
-                    sys.stderr.write("vcharon: closing a plugin failed:\n%s"
+                    sys.stderr.write("vcharon: closing a side failed:\n%s"
                                      % traceback.format_exc())
                     sys.stderr.flush()
 
@@ -218,15 +218,10 @@ def bye(h, call_id, args):
     return STOP
 
 
-# Checks for the args of the plugin calls.
+# Checks for the args of the sync calls.
 
 def _is_str(value):
     return isinstance(value, str)
-
-
-def _is_options(value):
-    return (isinstance(value, dict)
-            and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()))
 
 
 def _is_state(value):
@@ -265,16 +260,28 @@ def _out_of_order(fn, before):
     return VCharonError("protocol", "%s came before %s" % (fn, before))
 
 
-def _is_role(value):
-    return isinstance(value, str) and value in ("source", "sink")
-
-
-def plugin_doctor(h, call_id, args):
+def source_doctor(h, call_id, args):
     # Any number of times, and it sets neither h.source nor h.sink: vcharon doctor only reads.
-    _check_args("plugin.doctor", args, {"plugin": _is_str, "role": _is_role,
-                                        "options": _is_options})
-    checks = plugin.doctor("remote", args["plugin"], args["role"], args["options"], h.ctx)
-    h.ok(call_id, plugin.checks_to_json(checks))
+    _check_args("source.doctor", args, {"config": _is_any})
+    cfg = source.SourceConfig.from_json(args["config"])
+    obj = source.PathSource(h.ctx, cfg)
+    try:
+        checks = [tuple(c) for c in obj.doctor()]
+    finally:
+        obj.close()
+    h.ok(call_id, plan.checks_to_json(checks))
+
+
+def sink_doctor(h, call_id, args):
+    # Any number of times, and it sets neither h.source nor h.sink: vcharon doctor only reads.
+    _check_args("sink.doctor", args, {"config": _is_any})
+    cfg = sink.SinkConfig.from_json(args["config"])
+    obj = sink.DirSink(h.ctx, cfg)
+    try:
+        checks = [tuple(c) for c in obj.doctor()]
+    finally:
+        obj.close()
+    h.ok(call_id, plan.checks_to_json(checks))
 
 
 def _is_pace(value):
@@ -282,7 +289,7 @@ def _is_pace(value):
 
 
 def source_plan(h, call_id, args):
-    checks = {"plugin": _is_str, "options": _is_options, "full": _is_bool}
+    checks = {"config": _is_any, "full": _is_bool}
     if "state_ref" in args:
         # in place of the state: one this session's calls carried, by its reference
         checks["state_ref"] = plan.good_sha256
@@ -295,11 +302,12 @@ def source_plan(h, call_id, args):
         # the client's copy of the ages is due to be written
         checks["want_seen"] = _is_bool
     _check_args("source.plan", args, checks)
+    cfg = source.SourceConfig.from_json(args["config"])
     # before _once: after state_unknown the client sends the state itself, in a second call
     state, kept = _state_in(h, args)
     _once(h, "source.plan")
     # Set before planning, so its handles close at exit even if planning fails.
-    h.source = plugin.make("remote", args["plugin"], "source", args["options"], h.ctx)
+    h.source = source.PathSource(h.ctx, cfg)
     h.plan = h.source.plan(state, full=args["full"])
     reply = plan.to_json(h.plan)
     if kept is not None and h.plan.state is not None:
@@ -310,7 +318,7 @@ def source_plan(h, call_id, args):
             reply["state_ref"] = ref
         else:
             h.state_refs.add(ref, data)
-    reply.update(_seen(h, args))
+    reply.update(_seen(h, cfg, args))
     h.ok(call_id, reply)
 
 
@@ -340,18 +348,17 @@ def _state_in(h, args):
     return proto.decode_state(data), data
 
 
-def _seen(h, args):
+def _seen(h, cfg, args):
     """A channel's down plan, after it opened the channel folder: the watcher's stamp (only
     with watch), then {"seen": channels.list_seen's ages}. A down of a folder that isn't a
     channel's in the channel root gets nothing. Best effort: a failure is {"seen_error": its
     text}, which the client only logs; the plan goes ahead either way (DESIGN, "The watcher
     in a channel")."""
-    options = args["options"]
-    me = options.get("mailbox_me")
-    if args["plugin"] != "path" or not me or "path" not in options:
+    me = cfg.mailbox_me
+    if not me:
         return {}
     try:
-        folder = os.path.normpath(h.ctx.resolve(options["path"], "from.path"))
+        folder = os.path.normpath(h.ctx.resolve(cfg.path, "from.path"))
         # the root in the home, or the shared root
         root = channels.root_of(folder)
     except Exception as e:  # noqa: BLE001
@@ -406,12 +413,12 @@ def source_state_after(h, call_id, args):
 
 
 def sink_check(h, call_id, args):
-    _check_args("sink.check", args, {"plugin": _is_str, "options": _is_options,
-                                     "plan": _is_any})
-    _once(h, "sink.check")
+    _check_args("sink.check", args, {"config": _is_any, "plan": _is_any})
+    cfg = sink.SinkConfig.from_json(args["config"])
     p = plan.from_json(args["plan"])
+    _once(h, "sink.check")
     # Set before checking, so it closes at exit even if the check fails.
-    h.sink = plugin.make("remote", args["plugin"], "sink", args["options"], h.ctx)
+    h.sink = sink.DirSink(h.ctx, cfg)
     h.ok(call_id, stage.checked_to_json(h.sink.check(p)))
 
 
@@ -450,12 +457,12 @@ def sink_abort(h, call_id, args):
 
 
 def job_reset(h, call_id, args):
-    """Between two jobs on one connection (a sync of up and down): closes this job's plugins as the
+    """Between two jobs on one connection (a sync of up and down): closes this job's sides as the
     helper's exit does, so a sink that didn't commit drops its stage dir, then forgets them
     and the calls made, so the next job may plan and check again. Fine when nothing was
     planned."""
     _check_args("job.reset", args, {})
-    h.close_plugins()
+    h.close_sides()
     h.source = h.plan = h.sink = None
     h.called = set()
     h.ok(call_id, {})
@@ -539,7 +546,7 @@ def channel_lead(h, call_id, args):
 
 # fn -> handler(h, call_id, args). A handler sends its own ok, since echo must send it between
 # the upload and the download. Tests replace entries here.
-HANDLERS = {"echo": echo, "bye": bye, "plugin.doctor": plugin_doctor,
+HANDLERS = {"echo": echo, "bye": bye, "source.doctor": source_doctor, "sink.doctor": sink_doctor,
             "source.plan": source_plan, "source.send": source_send,
             "source.state_after": source_state_after, "sink.check": sink_check,
             "sink.receive": sink_receive, "sink.commit": sink_commit, "sink.abort": sink_abort,
@@ -606,5 +613,5 @@ def main(nonce):
         # Every way out: after bye, at end of file, after an error. A sink that didn't commit
         # removes its stage dir here.
         if h is not None:
-            h.close_plugins()
+            h.close_sides()
         conn.close()

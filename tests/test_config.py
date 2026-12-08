@@ -10,9 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vcharon import client_env, config
+from vcharon import client_env, config, sink, source
 from vcharon.proto import VCharonError
-from vcharon.run import Side
 
 WINDOWS = os.name == "nt"
 
@@ -250,20 +249,17 @@ class MailboxTest(MailboxCase):
         self.assertEqual(cfg.mailboxes, {"ch.windows": ["ch.windows.up", "ch.windows.down"]})
         up, down = cfg.jobs["ch.windows.up"], cfg.jobs["ch.windows.down"]
         own = os.path.join("~/vcharon_mailbox", "windows")
-        self.assertEqual((up.ssh, up.from_text, up.to_text), ("devbox", "local:path", "remote:dir"))
+        self.assertEqual((up.ssh, up.direction), ("devbox", "up"))
         # the channel's folder limits: the defaults, as the section sets none
-        sizes = {"max_bytes": "50000000", "max_files": "1000"}
-        self.assertEqual(up.source, Side("local", "path", dict({"path": own, "prune": "yes",
-                                                                "allow_empty": "yes"}, **sizes)))
+        self.assertEqual(up.source, source.SourceConfig(path=own, prune=True,
+                                                        max_bytes=50_000_000, max_files=1000))
         # up never creates; the claim made the member's folder
-        self.assertEqual(up.sink, Side("remote", "dir", {"path": "~/vcharon_mailbox/windows",
-                                                         "create": "no"}))
-        self.assertEqual((down.from_text, down.to_text), ("remote:path", "local:dir"))
-        self.assertEqual(down.source, Side("remote", "path", {
-            "path": "~/vcharon_mailbox", "mailbox_me": "windows", "prune": "yes",
-            "allow_empty": "yes", **sizes}))
-        self.assertEqual(down.sink, Side("local", "dir", {"path": "~/vcharon_mailbox",
-                                                          "create": "yes"}))
+        self.assertEqual(up.sink, sink.SinkConfig(path="~/vcharon_mailbox/windows", create=False))
+        self.assertEqual(down.direction, "down")
+        self.assertEqual(down.source, source.SourceConfig(
+            path="~/vcharon_mailbox", mailbox_me="windows", prune=True,
+            max_bytes=50_000_000, max_files=1000))
+        self.assertEqual(down.sink, sink.SinkConfig(path="~/vcharon_mailbox", create=True))
         for job in (up, down):
             self.assertEqual(job.settings.idle_timeout, 600)
             self.assertEqual(job.mailbox, config.Mailbox("ch.windows", "windows",
@@ -320,15 +316,6 @@ class MailboxTest(MailboxCase):
                 e = self.channel_refused(MAILBOX.replace("= laptop-ui", "= %s" % leader))
                 self.assertTrue(e.message.startswith("%s mailbox.leader: " % WHERE), e.message)
 
-    def test_mailbox_me_is_a_mailbox_sections_own(self):
-        # down's path option: no one is told of it
-        from vcharon import plugin
-        from vcharon.proto import VCharonError
-        with self.assertRaises(VCharonError) as cm:
-            plugin.check_side("remote", "path", "source", {"path": "x", "nope": "1"})
-        self.assertEqual(cm.exception.hint, "the path plugin's options are: path, keep_name, "
-                                            "prune, allow_empty")
-
     def test_no_from_or_to(self):
         for line in ("from = local:path", "to = remote:dir", "from.path = ~/x", "to.create = yes",
                      "from.exclude = x"):
@@ -366,11 +353,11 @@ class MailboxTest(MailboxCase):
                                                 "mailbox.local  = " + absolute)
                                 .replace("mailbox.remote = ~/vcharon_mailbox",
                                          "mailbox.remote = box"))
-        self.assertEqual(cfg.jobs["ch.windows.up"].source.options["path"],
+        self.assertEqual(cfg.jobs["ch.windows.up"].source.path,
                          os.path.join(absolute, "windows"))
         # relative to the server's home
-        self.assertEqual(cfg.jobs["ch.windows.up"].sink.options["path"], "box/windows")
-        self.assertEqual(cfg.jobs["ch.windows.down"].source.options["path"], "box")
+        self.assertEqual(cfg.jobs["ch.windows.up"].sink.path, "box/windows")
+        self.assertEqual(cfg.jobs["ch.windows.down"].source.path, "box")
 
     def test_section_names(self):
         # <channel>.<me>: the channel at most 24, so 24 + 1 + 32 fits MAILBOX_NAME_MAX
@@ -439,23 +426,19 @@ class MailboxTest(MailboxCase):
         self.assertEqual(state.fingerprint(down), hashlib.sha256(want.encode()).hexdigest())
 
     def test_down_options_pass_the_path_source(self):
-        from vcharon import plugin
-        options = plugin.check_side("remote", "path", "source",
-                                    self.load_channel(MAILBOX).jobs["ch.windows.down"]
-                                    .source.options)
-        self.assertEqual(options["mailbox_me"], "windows")
-        self.assertEqual(options["symlinks"], "error")
-        # the helper checks it again: the options came over the wire
-        from vcharon.proto import VCharonError
+        cfg = self.load_channel(MAILBOX).jobs["ch.windows.down"].source
+        cfg.validate()
+        self.assertEqual(cfg.mailbox_me, "windows")
+        # the helper checks it again: the config came over the wire
         for raw, message in (({"mailbox_me": "Windows"}, "from.mailbox_me: a writer's name "
                               "has only lowercase letters"),
                              ({"mailbox_me": "nul"}, "from.mailbox_me: nul is a reserved name "
                               "on Windows"),
-                             ({"mailbox_me": "mac", "keep_name": "yes"},
+                             ({"mailbox_me": "mac", "keep_name": True},
                               "from.mailbox_me can't go with keep_name")):
             with self.subTest(raw=raw):
                 with self.assertRaises(VCharonError) as cm:
-                    plugin.check_side("remote", "path", "source", dict(raw, path="box"))
+                    source.SourceConfig.from_json(dict(raw, path="box"))
                 self.assertEqual(cm.exception.code, "bad_options")
                 self.assertTrue(cm.exception.message.startswith(message), cm.exception.message)
 

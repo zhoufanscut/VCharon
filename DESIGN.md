@@ -18,7 +18,8 @@ every such name is a heading here.
 
 - [Scope](#scope), [Decisions](#decisions), [Terms](#terms)
 - [How a sync works](#how-a-sync-works), [Files](#files)
-- [Session](#session), [Wire protocol](#wire-protocol), [Plans](#plans), [Plugins](#plugins)
+- [Session](#session), [Wire protocol](#wire-protocol), [Plans](#plans),
+  [Sync source and sink](#sync-source-and-sink)
 - [Applying a plan](#applying-a-plan), [State and locks](#state-and-locks), [Config](#config)
 - [Channels](#channels): the shared root, names, the claimer, records, which membership, the
   lobby, entries, formats, limits, the watcher, reading, clocks
@@ -57,7 +58,7 @@ for remote members, a GUI.
 | One ssh connection per sync; up and down share it | Windows' OpenSSH can't share a connection between runs (no ControlMaster), so fewer connections is the only way to save handshakes there |
 | Nothing installed on the server | On every connection the client sends the loader and the sha256 of the helper's code, and the code itself only when the server has no copy that matches it; the loader checks a kept copy each time, so both ends always run the same version; the copies are a cache anyone can delete |
 | INI config, read with `configparser` | Windows paths need no quoting or escaping |
-| Sources and sinks are plugins; two are built in, `path` and `dir` | A channel's sync is two ordinary one-way jobs; the engine knows nothing about channels |
+| Channel-specialized `PathSource` and `DirSink` over a generic `Stager` | Channels are VCharon's only sync use case; typed configs avoid string round-trips while `Stager` keeps the root safety boundary |
 | Flat verbs, the channel first: `vcharon post C …` | Channels are the only thing VCharon has; an explicit channel name is easy for an agent to get right and to read back in a log |
 | The tool works out who you are: no `--me`, `--job`, `--dir` or `--config` | An agent can't pass the wrong name if it never passes one |
 | Member names come from the machine and the checkout, never from the agent's choice | A new session in the same checkout gets the same name back with no memory ([Member names](#member-names)) |
@@ -92,7 +93,7 @@ for remote members, a GUI.
 | job | a source on one end and a sink on the other. A channel section makes two, `<C>.<name>.up` and `<C>.<name>.down` |
 | sync | one `vcharon sync C`: the section's two jobs on one connection |
 | plan | what a source produces: puts and deletes, plus optional identity and state ([Plans](#plans)) |
-| source, sink | the plugin that builds a plan and serves file bytes; the plugin that checks a plan and applies it under its root |
+| source, sink | `PathSource`, which builds a plan and serves file bytes; `DirSink`, which checks a plan and applies it under its root through `Stager` |
 | state | what a job saved after its last good run ([State and locks](#state-and-locks)) |
 | claimer | a hash that says which machine made a member folder ([The claimer](#the-claimer)) |
 | format | the version of a channel's file layout, in `CHANNEL.md` ([Formats](#formats)) |
@@ -134,7 +135,7 @@ Push and pull differ only in which of the two is a proxy.
   timeout, a protocol error): a blocked up must not also stop the member from reading.
 - A sync costs a fixed number of round trips, however many files it moves: a pull is plan plus
   send, a push is check plus receive plus commit. A plan with no entries skips the transfer and
-  the commit. Plugins never make one call per file: over a slow link that would crawl.
+  the commit. Neither side ever makes one call per file: over a slow link that would crawl.
 
 ### Repeated syncs
 
@@ -198,16 +199,16 @@ src/vcharon/
   run.py           the engine: steps 5 to 8 for either direction                      client
   helper.py        the helper's main loop                                             server
   proto.py         frames, messages, file streams, error codes                        both
-  plan.py          plan types, JSON form, shape checks                                both
+  plan.py          plan types, JSON form, shape checks, Ctx, doctor check codecs      both
   pathrules.py     path rules for each receiving OS                                   both
   fsops.py         file kinds, OS errors, directory handles, tree walks               both
   proc.py          running child programs, timeouts, process-group shutdown           both
   stage.py         staging and commit                                                 both
-  plugin.py        plugin base classes, registry, options                             both
+  source.py        PathSource and SourceConfig (directory trees)                      both
+  sink.py          DirSink and SinkConfig (Stager-backed directory root)              both
   platform.py      OS name, home/state folders, tilde display, machine id             both
   client_env.py    client folders, self-invocation, PATH, client id, agent detection  client
   log.py           log files                                                          client
-  plugins/         path.py (source), dir.py (sink)                                    both
   mailbox/         snapshot.py, stop.py, stream.py, post.py, read.py, watch.py        client
   guide/           the agent guide, one .md file per topic                            client
   skill/           SKILL.md, which vcharon skill install writes                       client
@@ -217,9 +218,8 @@ docs/GUIDE.md      made from src/vcharon/guide/*.md; a test fails when they diff
 
 The bundle sent to the server holds the "both" and "server" modules and the package's
 `__init__.py`, the ones `bundle.SERVER` names, and nothing else: the client's code never travels.
-`tests/test_bundle.py` walks the helper's imports, function-level ones too, from `helper.py` and
-each plugin (`plugin.py` loads plugins by name, which no import shows), and fails when the helper
-can reach a module the list leaves out, or when the list names one it can't reach: a module the
+`tests/test_bundle.py` walks the helper's imports, function-level ones too, from `helper.py`, and
+fails when the helper can reach a module the list leaves out, or when the list names one it can't reach: a module the
 helper needs is never missing, and the list can't grow stale. A module on the list whose source
 file is missing (a binary built without it) stops the session on the client, before ssh starts
 (`internal`, naming the module; the fix line says to install vcharon again), and fails
@@ -427,7 +427,7 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
 ### hello
 
 ```json
-{"t": "hello", "protocol": 4, "version": "0.1.0", "python": "3.13.5", "os": "linux",
+{"t": "hello", "protocol": 5, "version": "0.1.0", "python": "3.13.5", "os": "linux",
  "distro": "Debian GNU/Linux 13 (trixie)", "distro_id": "debian", "distro_version": "13",
  "machine": "<32 hex>", "user": "me", "home": "/home/me", "shared_root": true,
  "utc_offset": 3600, "time": 1790000000.25}
@@ -456,11 +456,12 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
 | fn | args | result | stream |
 |---|---|---|---|
 | `echo` | – | `{}` | upload one file (at most 16 MiB), then the same bytes back |
-| `plugin.doctor` | `plugin`, `role`, `options` | `{"checks": [[level, message, hint], …]}` | – |
-| `source.plan` | `plugin`, `options`, `state` or `state_ref`, `full`, optional `watch`, optional `want_seen` | a plan, with `state_ref` in place of an unchanged `state`; a channel's down also `seen` or `seen_error` | – |
+| `source.doctor` | `config` | `{"checks": [[level, message, hint], …]}` | – |
+| `sink.doctor` | `config` | `{"checks": [[level, message, hint], …]}` | – |
+| `source.plan` | `config`, `state` or `state_ref`, `full`, optional `watch`, optional `want_seen` | a plan, with `state_ref` in place of an unchanged `state`; a channel's down also `seen` or `seen_error` | – |
 | `source.send` | `indexes` | `{}` | download of those file puts |
 | `source.state_after` | `written`, `deleted` | `{"state": …}`, or `{"state": null}` | – |
-| `sink.check` | `plugin`, `options`, `plan` | `{"root", "notes", "deletes", "have"}` | – |
+| `sink.check` | `config`, `plan` | `{"root", "notes", "deletes", "have"}` | – |
 | `sink.receive` | `indexes` | `{"staged": n}` | upload of those file puts |
 | `sink.commit` | – | `{"written", "deleted", "deletes_done", "notes"}`; an `err` also carries `"done"` | – |
 | `sink.abort` | – | `{}` | – |
@@ -476,12 +477,12 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
 
 - The helper holds at most one source and one sink per job. `job.reset` drops them (a sink
   that didn't commit drops its stage dir) so the next job can plan and check again.
-- `plugin.doctor` sets neither: doctor only reads.
+- `source.doctor` and `sink.doctor` set neither: doctor only reads.
 - File streams name puts by their index in the plan, so only planned entries move.
 - `have` lists the hashed file puts whose bytes the target already holds ([Full
   syncs](#full-syncs)); the controller refuses a `have` naming anything else.
-- `state` in `source.plan` is the job's saved state, or `{}`. The plan `sink.check` gets has no
-  state: the sink never reads it, and it can be large.
+- `state` in `source.plan` is the job's saved state, or `{}`. The plan `sink.check` gets has
+  `state: null` and `identity: null`: the sink never reads either, and `state` can be large.
 - States by reference: the helper keeps, for its session, the last 4 states `source.plan` got
   or gave back, each by its `state_ref`, the sha256 of the state as a call's JSON encodes it
   (key order counts). The client counts them the same way, and sends `state_ref` in place of
@@ -547,8 +548,7 @@ Every error the user sees has one of these codes; the last column is the exit co
 | code | meaning | exit |
 |---|---|---|
 | `config` | a usage or config error | 3 |
-| `bad_options` | a plugin option is missing or invalid | 3 |
-| `missing_capability` | the plugin needs something this client lacks | 3 |
+| `bad_options` | a source or sink config field is missing or invalid | 3 |
 | `state_mismatch` | a state belongs to another config, server or root, or can't be read; or the server has no machine id; or it isn't Linux | 3 |
 | `busy` | another run holds the lock | 2 |
 | `connect` | couldn't connect, or couldn't start the helper | 4 |
@@ -561,7 +561,6 @@ Every error the user sees has one of these codes; the last column is the exit co
 | `collision` | two paths become one on the receiver | 1 |
 | `kind_change` | a put would replace a folder with a file, or the reverse | 1 |
 | `too_many_deletes` | the deletes would remove more than `max_deletes` | 1 |
-| `empty_source` | `prune` refused: the source is empty, but earlier runs sent files | 1 |
 | `channel` | a refused channel check: a name taken, a channel missing or already there, no or several leaders, not the leader, a lock held, a record for another server or of an earlier channel of the name, a format or limit | 1 |
 | `refused` | a file VCharon won't overwrite (`skill install`) | 1 |
 | `vanished` | a planned file was gone, or no longer a regular file, when read | 1 |
@@ -590,11 +589,11 @@ Every error the user sees has one of these codes; the last column is the exit co
   leading `/`, no NUL, and is valid Unicode. No part starts with `.vcharon-stage-` in any case:
   those names belong to stage dirs.
 - Two entries never share a path, except a delete plus a put of it (a replacement). Nothing is
-  put below a path put as a file, nor deleted below a `tree` delete.
+  put below a path put as a file.
 - A plan that breaks these is refused with `unsafe_path` or `collision`; one with the wrong JSON
   shape (an `mtime` that isn't finite or is more than 10^11 s from 1970 included) is `protocol`.
 - A delete removes a file, or an empty folder; a folder that still has entries is kept with a
-  note, unless `"tree": true`, which removes it with everything in it. `prune` never sets `tree`.
+  note.
 - `exec` is the owner's execute bit from a POSIX source; a Windows source leaves it out ("leave
   the bits as they are").
 - `sha256`, in a `--full` sync only: each file put's hash ([Full syncs](#full-syncs)).
@@ -602,50 +601,45 @@ Every error the user sees has one of these codes; the last column is the exit co
   wants kept after a good run. `notes`: lines shown to the user.
 - The sink applies deletes, then folder puts, then file puts, whatever the order in the plan.
 
-## Plugins
+## Sync source and sink
 
-### Plugin interface
+### Source and sink interface
 
-A plugin is one module in `vcharon/plugins/`, listed statically in `plugins/__init__.py`: no
-file-system scan, since in the helper every module comes from memory.
+VCharon's sync engine is specialized for channels: `source.py` (`PathSource`, `SourceConfig`) and
+`sink.py` (`DirSink`, `SinkConfig`) are imported statically on both ends (`helper.py` on the
+server, `run.py` and `doctor.py` on the client).
 
 ```python
-NAME = "path"                # from = local:path
-KINDS = ("source",)          # "source", "sink", or both
-ENDS = ("local", "remote")   # where it may run
-NEEDS = ()                   # commands that must exist on its end
-CAPS = ()                    # client capabilities it needs
-OPTIONS = {"path": Option(str, required=True), ...}
-
-class Source(plugin.Source):
+class PathSource:
     def plan(self, state, full=False): ...    # a Plan
     def open(self, index): ...                # a binary reader for one file put
-    def state_after(self, written, deleted):  # optional: the state after a failed commit
+    def state_after(self, written, deleted):  # the state after a failed commit
+    def doctor(self): ...                     # read-only checks
     def close(self): ...
 
-class Sink(plugin.Sink):
+class DirSink:
     def check(self, plan): ...                # a stage.Checked: root, notes, deletes, have
     def stage(self, index, reader): ...       # stores bytes; the root isn't touched
     def commit(self): ...                     # a stage.Done
     def abort(self): ...
+    def doctor(self): ...                     # read-only checks
     def close(self): ...                      # aborts unless it committed
 ```
 
-Each may define `doctor(self)`, which only reads. Each object gets `self.ctx`: `end`, `os`,
-`caps`, `home`, `fs`, `log()`, `tick()` and `resolve(path, where)`.
+Each takes a `plan.Ctx` (`end`, `os`, `home`, `log()`, `tick()`, `resolve(path, where)`) and its
+typed config dataclass (`SourceConfig` or `SinkConfig`).
 
 - A doctor check that can't be made by reading says so in its row instead of guessing: on
-  Windows `os.access` ignores ACLs, so it is never the proof that a path can be read or written.
-  A file source is opened to show it can be read; on Windows the dir sink's write access isn't
-  checked.
-- A plugin does all its work on its own end and never calls the other end.
-- A sink writes only through `stage.Stager` ([Applying a plan](#applying-a-plan)), which
+  Windows `os.access` ignores ACLs, so it is never the proof that a path can be read or written;
+  there the dir sink's write access isn't checked, and `os.path.isdir` uses
+  `pathrules.win_long_path` so paths over 260 characters work.
+- Each side does all its work on its own end and never calls the other end.
+- `DirSink` writes only through `stage.Stager` ([Applying a plan](#applying-a-plan)), which
   enforces "only inside the root, only planned deletes".
-- A plugin runs other programs only through `proc.run`.
-- Option values are strings, converted by type on each end (bool `yes/no/true/false/1/0`, list
-  comma-separated, int digits only); unknown options are refused, so a typo fails loudly. The
-  controller checks both sides' options before it starts ssh.
-- `~` means the home of the end the plugin runs on; a relative remote path is relative to the
+- `SourceConfig` and `SinkConfig` validate both locally before connecting and again from wire
+  JSON (`from_json`): malformed JSON shapes or wrong types fail with `protocol`; invalid config
+  values fail with `bad_options`.
+- `~` means the home of the end the side runs on; a relative remote path is relative to the
   server's home (`ctx.home`), never the process's current folder. Local paths in config must be
   absolute or start with `~`: a command's current folder is unpredictable.
 - `ctx.resolve` follows the end's path rules (`ntpath` for a Windows end, else `posixpath`), so
@@ -654,21 +648,20 @@ Each may define `doctor(self)`, which only reads. Each object gets `self.ctx`: `
 
 ### The path source
 
-Source, either end. Options:
+Directory-tree source, either end (`SourceConfig`):
 
-| option | default | meaning |
+| field | default | meaning |
 |---|---|---|
-| `path` | required | a file or a folder |
-| `keep_name` | no | put a folder's entries under its own name |
-| `prune` | no | also delete what earlier runs sent and the source no longer has |
-| `allow_empty` | no | with `prune`, allow an empty source folder although earlier runs sent files |
-| `mailbox_me` | – | a channel section's down only: plan only other members' folders at the top ([Channel sections](#channel-sections)) |
-| `max_bytes`, `max_files` | – | a channel section's only: the folder limits ([Limits](#limits)) |
+| `path` | required | a directory |
+| `keep_name` | `False` | put the folder's entries under its own name |
+| `prune` | `False` | also delete what earlier runs sent and the source no longer has |
+| `mailbox_me` | `None` | a channel section's down only: plan only other members' folders at the top ([Channel sections](#channel-sections)) |
+| `max_bytes`, `max_files` | `None` | a channel section's only: the folder limits, set together or both `None` ([Limits](#limits)) |
 
-- `path` itself is resolved once (a symlink there is followed); nothing below it ever is. A
-  symlink below it fails the plan with `unsafe_path`; sockets, devices and FIFOs, and on Windows
-  junctions and other name-surrogate reparse points, count as symlinks. There is no option to
-  skip them or to exclude paths: no channel section could set one.
+- `path` itself is resolved once (a symlink to a directory there is followed); non-directories fail
+  with `unsafe_path`, and nothing below `path` is ever followed. A symlink below it fails the plan
+  with `unsafe_path`; sockets, devices and FIFOs, and on Windows junctions and other name-surrogate
+  reparse points, count as symlinks.
 - The order is depth-first, names sorted by code point, each folder right before what it holds.
 - It walks through directory handles, as the sink does: on POSIX each folder is entered with
   `O_NOFOLLOW` through its parent's fd, on Windows the parents are checked again before each
@@ -681,7 +674,8 @@ Source, either end. Options:
   Windows: `lstat` first, then `fstat`); anything but a regular file fails with `vanished`. So a
   symlink swapped in after the plan is never followed, and a FIFO can't hang the run.
 - It always skips `.vcharon-stage-*` entries.
-- Identity: `{"end", "machine" (remote only), "path", "kind"}`.
+- Identity: `{"end", "machine" (remote only), "path", "kind": "dir"}` (`"kind"` is kept for saved
+  state compatibility).
 
 State, and what a run sends:
 
@@ -698,32 +692,32 @@ State, and what a run sends:
 
 `prune`:
 
-- A sent path gone from the source becomes a delete without `tree`. Files others added at the
-  target are never deleted.
+- A sent path gone from the source becomes a plain delete (an empty folder is removed; a folder
+  with files others added is kept with a note). Files others added at the target are never
+  deleted.
 - A path under a name that `mailbox_me` leaves out at the top is never deleted and drops out of
   `sent`.
 - A kind change (folder to file or back) is a delete plus a put; if the target folder still
   holds files VCharon didn't send, the plan fails with `kind_change`.
-- An empty source with a non-empty `sent` fails with `empty_source` unless `allow_empty`: an
-  unmounted disk looks empty.
+- An empty source folder is allowed (the channel-level guard is `_own_folder` + `MEMBER.md`).
 - After a commit that failed partway, `state_after` saves the old `sent`, less the deletes done
   and the puts not written, plus the puts written. So `sent` never lists a path the commit
   removed.
 
 ### The dir sink
 
-Sink, either end.
+Directory-root sink, either end (`SinkConfig`):
 
-| option | default | meaning |
+| field | default | meaning |
 |---|---|---|
 | `path` | required | the root |
-| `create` | no | create the root (and its parents) if missing; else a missing root is `not_found` |
-| `max_deletes` | 500 | refuse a plan whose deletes would remove more files and folders than this (0: no limit) |
+| `create` | `False` | create the root (and its parents) if missing; else a missing root is `not_found` |
+| `max_deletes` | `500` | refuse a plan whose deletes would remove more files and folders than this (0: no limit) |
 
 - `doctor` runs the root checks on an empty plan, then checks with `os.access` that the root (or
-  the folder that would hold it) is writable. On Windows it says `a directory (write access isn't
-  checked on Windows)`: `os.access` ignores ACLs there, and a test write would break "only
-  reads".
+  the folder that would hold it) is writable. On Windows it checks `os.path.isdir` via
+  `pathrules.win_long_path` and says `a directory (write access isn't checked on Windows)`:
+  `os.access` ignores ACLs there, and a test write would break "only reads".
 
 ## Applying a plan
 
@@ -976,8 +970,8 @@ Why one file each: agents joining at once never edit one shared file.
 
   | | `S.up` | `S.down` |
   |---|---|---|
-  | from | `local:path`, `path = <local>/<me>`, `prune`, `allow_empty`, the limits | `remote:path`, `path = <remote>`, `mailbox_me = <me>`, `prune`, `allow_empty`, the limits |
-  | to | `remote:dir`, `path = <remote>/<me>`, `create = no` | `local:dir`, `path = <local>`, `create = yes` |
+  | from | local `SourceConfig`: `path = <local>/<me>`, `prune`, the limits | remote `SourceConfig`: `path = <remote>`, `mailbox_me = <me>`, `prune`, the limits |
+  | to | remote `SinkConfig`: `path = <remote>/<me>`, `create = False` | local `SinkConfig`: `path = <local>`, `create = True` |
 
 - Up never creates: the claim made `<remote>/<me>`. With `create`, a member's up would make a
   closed channel again as soon as it had something to send. So once the channel is closed, up
@@ -2324,7 +2318,7 @@ OK  2 jobs  (0.7 s)
 | 0 | success, including "nothing to do" |
 | 1 | refused or failed |
 | 2 | busy: a lock is held |
-| 3 | usage or config: a bad flag, name or config, a plugin option, a state mismatch |
+| 3 | usage or config: a bad flag, name or config, invalid sync options, a state mismatch |
 | 4 | couldn't connect, or couldn't start the helper |
 | 130 | Ctrl-C |
 | 143 | SIGTERM, in `watch` and `sync --repeat` (POSIX) |
@@ -2447,9 +2441,8 @@ after a swap, an old process importing a module for the first time reads the new
 old offsets and fails (with PyInstaller, a `zlib` error).
 
 - So the long-running commands import every module they can need at start, in every install
-  mode: importing `cli.py` loads every client module of the package, the plugins too (`helper.py`
-  runs only on the server); the few imports inside functions, there to break an import cycle,
-  only look up a module already loaded. Standard-library modules loaded at first use are loaded at
+  mode: importing `cli.py` loads every client module of the package (`helper.py` runs only on the
+  server); standard-library modules loaded at first use are loaded at
   start too: the codecs `pathrules` and `config` use, on Windows `winreg` and the ANSI code page's
   codec, and the sysconfig data that spelling `vcharon` as fix lines do reads. `update.py` is the
   one client module imported later, by `--update` alone, which imports nothing after its swap.
@@ -2600,8 +2593,8 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   `vcharon.__file__`'s folder, which is that folder in a binary. The guide and `SKILL.md` are
   read with `importlib.resources`, which finds them there too.
 - **Every module named**: the spec's `hiddenimports` lists every module of the package (but
-  the `__main__` ones), since `plugin.py` loads plugins by name and `update.py` is imported only
-  by `--update`; the analysis follows neither. The codecs looked up by name at start
+  the `__main__` ones), since `update.py` is imported only by `--update` and static analysis does
+  not follow it. The codecs looked up by name at start
   (`utf-16-le`, `utf-8-sig`) come with all of `encodings`, in `base_library.zip`.
 - **The bundled Python, said so**: in a binary, `doctor`'s `python` line reads `<version>,
   bundled in <binary>, on <os>`, not `<version> (<executable>)`: the executable is the binary
@@ -2911,7 +2904,7 @@ which and how to adapt. A channel format change is always a minor version at lea
   only once the program ends) can't give. It still gets a pipe as stdin, an argument list, a
   new session on POSIX and a bounded end ([Running watchers](#running-watchers)).
 - In the helper, read stdin only through `sys.stdin.buffer` and write frames only to the private
-  protocol fd. Never use `__file__` in a module that runs on the server; list plugins statically.
+  protocol fd. Never use `__file__` in a module that runs on the server.
 - Resolve relative remote paths against `ctx.home`, never the process's current folder.
 - Never write inside a sink's root except through `stage.Stager`; on POSIX touch the target tree
   only through directory file descriptors. The exceptions are the channels': `channels.py`'s

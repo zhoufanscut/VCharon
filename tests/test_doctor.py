@@ -118,9 +118,9 @@ class DoctorCase(FakeSshCase):
                           FAKE_SSH_ADD_ARGV_LOG=os.path.join(self.tmp, "adds.log"))
         self.terminal = self.patch(keys, "terminal", return_value=False)
         self.input = self.patch(builtins, "input", side_effect=AssertionError("no prompt"))
-        # This machine's own OS: with Ctx.resolve following the end's rules (DESIGN, "Plugin
-        # interface"), a client that pretended to be Linux while its jobs use C:\... paths can't be
-        # resolved.
+        # This machine's own OS: with Ctx.resolve following the end's rules (DESIGN, "Source
+        # and sink interface"), a client that pretended to be Linux while its jobs use C:\...
+        # paths can't be resolved.
         self.os_name(platform.os_name())
 
     def patch(self, obj, name, **kw):
@@ -226,7 +226,7 @@ class DoctorTest(DoctorCase):
                                                                        "pull"])
         self.assertTrue(all(level == "ok" for level, s, t in self.checks(lines)), lines)
         # the version and how this box runs vcharon (the fix lines' spelling) come first
-        self.assertEqual(lines.pop(1), "  ok    vcharon    %s, protocol 4, reads channel "
+        self.assertEqual(lines.pop(1), "  ok    vcharon    %s, protocol 5, reads channel "
                          "formats up to 2; runs as %s"
                          % (vcharon.VERSION, client_env.self_command()))
         # how it was installed: what vcharon --update touches
@@ -688,7 +688,7 @@ class DoctorTest(DoctorCase):
         log = os.path.join(self.home, "client.log")
 
         def call(session, fn, *args, **kw):
-            if fn == "plugin.doctor":
+            if fn in ("source.doctor", "sink.doctor"):
                 raise VCharonError("lost", "the connection closed; see %s" % log)
             return real(session, fn, *args, **kw)
 
@@ -697,14 +697,14 @@ class DoctorTest(DoctorCase):
             lines = self.doctor(code=1)
         self.assertIn(("FAIL", "the connection closed; see ~/client.log"), self.of(lines, "pull"))
 
-    def test_malformed_plugin_doctor_marks_session_unhealthy(self):
+    def test_malformed_doctor_marks_session_unhealthy(self):
         real = ssh.Session.call
         seen = []
         calls = []
 
         def call(session, fn, *args, **kw):
             calls.append(fn)
-            if fn == "plugin.doctor":
+            if fn in ("source.doctor", "sink.doctor"):
                 seen.append(session)
                 return "not-a-dict"
             return real(session, fn, *args, **kw)
@@ -713,9 +713,10 @@ class DoctorTest(DoctorCase):
         lines = self.doctor(code=1)
         self.assertEqual(len(seen), 1)
         self.assertFalse(seen[0].usable)
-        self.assertEqual(calls.count("plugin.doctor"), 1)
+        self.assertEqual(calls.count("sink.doctor"), 1)
+        self.assertEqual(calls.count("source.doctor"), 0)
         self.assertNotIn("bye", calls)
-        self.assertIn(('FAIL', 'a malformed plugin.doctor result: "not-a-dict"'),
+        self.assertIn(('FAIL', 'a malformed sink.doctor result: "not-a-dict"'),
                       self.of(lines, "push"))
 
     def test_remote_sink_root(self):
@@ -776,12 +777,12 @@ class DoctorTest(DoctorCase):
                         lines)
 
     def test_bad_option(self):
-        text = CONFIG.format(src=self.src, dst=self.dst).replace("to.path   = inbox",
-                                                                  "to.path   = inbox\nto.nope = 1")
+        text = CONFIG.format(src=self.src, dst=self.dst).replace(
+            "to.path   = inbox", "to.path   = inbox\nto.max_deletes = -1")
         self.write_config(text)
         lines = self.doctor(code=1)
         push = self.of(lines, "push")
-        self.assertIn(("FAIL", "to.nope: unknown option"), push)
+        self.assertIn(("FAIL", "to.max_deletes: must be a whole number, 0 or more"), push)
         # that side's doctor is skipped; the other side's runs
         self.assertFalse(any(t.startswith("to.path") for level, t in push), push)
         self.assertTrue(any(t.startswith("from.path") for level, t in push), push)
@@ -805,8 +806,8 @@ class DoctorTest(DoctorCase):
             "to.path   = inbox", "to.path   = inbox2"))
         os.mkdir(os.path.join(self.home, "inbox2"))
         lines = self.doctor(code=1)
-        self.assertIn(("FAIL", "the state of push was saved for another config: its ssh, from, "
-                       "to, from.path or to.path changed"), self.of(lines, "push"))
+        self.assertIn(("FAIL", "the state of push was saved for another config: its ssh, "
+                       "direction, from.path or to.path changed"), self.of(lines, "push"))
 
     # scope
 

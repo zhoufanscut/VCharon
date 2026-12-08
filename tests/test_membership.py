@@ -500,9 +500,8 @@ class SkippedTest(ChannelCase):
     def setUp(self):
         ChannelCase.setUp(self)
         util.use_test_jobs(self)
-        self.src = os.path.join(self.tmp, "src.txt")
-        with open(self.src, "w") as f:
-            f.write("hi")
+        self.src = os.path.join(self.tmp, "src")
+        write_tree(self.src, {"a.txt": b"hi"})
         with open(os.path.join(self.vcharon_home, "vcharon.ini"), "w") as f:
             f.write(self.PUSH.format(src=self.src))
         write_tree(self.vcharon_home, {"channels.d/game.mac-x.ini": b"[game.mac-x]\nssh = \n"})

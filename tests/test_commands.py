@@ -1045,7 +1045,7 @@ HINT_VALUES = {
     ('cli.py', '_sync', 0): ('game', FLAGS),
     ('config.py', 'BOX_COMMENT', 0): ('linux',),
     ('config.py', 'SETUP_HINT', 0): (),
-    ('config.py', '_read_jobs', 0): None,  # error message naming the writer
+    ('config.py', 'load', 0): None,  # error message naming the writer
     ('doctor.py', 'NO_JOBS_NOTE', 0): (),
     ('doctor.py', '_agent', 0): ('dev',),
     ('doctor.py', '_login', 0): ('dev',),

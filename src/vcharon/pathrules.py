@@ -211,11 +211,9 @@ def _check_collisions(plan, all_parts, osn):
     on = _OS_NAMES.get(osn, osn)
     puts = set()
     deletes = {}        # folded parts -> the delete's path
-    # Tries keyed by folded parts, so each check costs one step per part. A put node is
-    # [children, spelling of this part, is_dir, the put that needs it as a directory]; a tree
-    # node is [children, the tree delete's path or None].
+    # A trie keyed by folded parts, so each check costs one step per part. A put node is
+    # [children, spelling of this part, is_dir, the put that needs it as a directory].
     put_trie = {}
-    tree_trie = {}
     for e, parts in zip(plan.entries, all_parts):
         folded = tuple(fold(p, osn) for p in parts)
         if e.op == "delete":
@@ -226,11 +224,6 @@ def _check_collisions(plan, all_parts, osn):
                 add("%s and %s are the same path on %s" % (show(other), show(e.path), on))
             else:
                 deletes[folded] = e.path
-                if e.tree:
-                    level = tree_trie
-                    for f in folded[:-1]:
-                        level = level.setdefault(f, [{}, None])[0]
-                    level.setdefault(folded[-1], [{}, None])[1] = e.path
             continue
         if e.path in puts:
             add("%s is put twice" % show(e.path))
@@ -253,26 +246,14 @@ def _check_collisions(plan, all_parts, osn):
                     % (show("/".join(parts[:k + 1])), show(needs)))
                 break
             level = node[0]
-    # the tree delete already removes it, and both would be counted
-    for folded, path in deletes.items():
-        level = tree_trie
-        for f in folded[:-1]:
-            node = level.get(f)
-            if node is None:
-                break
-            if node[1] is not None:
-                add("%s is below %s, which the plan deletes as a tree"
-                    % (show(path), show(node[1])))
-                break
-            level = node[0]
     if problems:
         raise refusal("collision", problems, COLLISION_HINT)
 
 
 def is_absolute(path, osn):
-    """Absolute (DESIGN, "Plugin interface") by osn's rules. On Windows that takes a drive or a
-    share: /srv/x, \\x and C:x depend on the current directory, which vcharon never uses, although
-    Python before 3.13 calls the first two absolute."""
+    """Absolute (DESIGN, "Source and sink interface") by osn's rules. On Windows that takes a
+    drive or a share: /srv/x, \\x and C:x depend on the current directory, which vcharon never
+    uses, although Python before 3.13 calls the first two absolute."""
     if osn == "windows":
         return ntpath.isabs(path) and bool(ntpath.splitdrive(path)[0])
     return posixpath.isabs(path)
