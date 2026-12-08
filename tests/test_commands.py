@@ -20,6 +20,7 @@ from vcharon import (
     channels,
     charter,
     cli,
+    client_env,
     config,
     entries,
     fsops,
@@ -29,8 +30,7 @@ from vcharon import (
     sync,
 )
 from vcharon.channel_cmd import list_cmd
-from vcharon.mailbox import read
-from vcharon.mailbox import watch as watch_mod
+from vcharon.mailbox import read, stop
 from vcharon.proto import VCharonError
 
 from tests.util import CAN_SYMLINK, PACKAGE_DIR, ChannelCase, commands, parse, read_tree, write_tree
@@ -75,7 +75,7 @@ class IdentityTest(ChannelCase):
         self.lead()
         self.assertEqual(self.refusal("sync", "game"), (
             "ERROR channel: you aren't in game as --project web (no join record on this box)",
-            platform.runnable("join it first, with --server ALIAS (or --local on the machine "
+            client_env.runnable("join it first, with --server ALIAS (or --local on the machine "
                               "that holds the channel): vcharon join game --server ALIAS "
                               "--project web")))
         self.ok("join", "game", "--server", "fake-dest", "--project", "api", "--role", "x")
@@ -203,9 +203,9 @@ class WhoamiTest(ChannelCase):
         # a remote member's: this box's copy, the leader's folder as the last sync brought it
         newest = [m.pop("newest") for m in members]
         self.assertEqual(members, [
-            {"name": "laptop-ui", "agent": "other", "box": "laptop", "os": platform.os_word(),
+            {"name": "laptop-ui", "agent": "other", "box": "laptop", "os": client_env.os_word(),
              "leader": True, "watched": None, "watch_every": None, "left": False},
-            {"name": "mac-web-b", "agent": "other", "box": "mac", "os": platform.os_word(),
+            {"name": "mac-web-b", "agent": "other", "box": "mac", "os": client_env.os_word(),
              "leader": False, "watched": None, "watch_every": None,
              "left": False}])
         for n in newest:
@@ -221,9 +221,9 @@ class WhoamiTest(ChannelCase):
             "  vcharon  %s" % VERSION,
             "  members  2 (this box's copy, as of its last sync)",
             "    laptop-ui (leader)  agent other, box laptop, os %s  newest file %s  %s"
-            % (platform.os_word(), newest[0], UNWATCHED),
+            % (client_env.os_word(), newest[0], UNWATCHED),
             "    mac-web-b (you)  agent other, box mac, os %s  newest file %s  %s"
-            % (platform.os_word(), newest[1], UNWATCHED)])
+            % (client_env.os_word(), newest[1], UNWATCHED)])
         # the leader, a local member
         self.lead("docs", where=("--local",), box="linux", project="d")
         self.use_box("linux")
@@ -258,7 +258,7 @@ class WhoamiTest(ChannelCase):
         self.use_box("nobox")
         with open(os.path.join(self.homes["nobox"], "vcharon.ini"), "w") as f:
             f.write("[vcharon]\n")
-        with mock.patch.object(platform, "os_word", return_value="win"):
+        with mock.patch.object(client_env, "os_word", return_value="win"):
             doc = json.loads(self.run_cli("whoami", "--json")[1])
             lines = self.run_cli("whoami")[1].splitlines()
         self.assertEqual(doc, {"box": "win", "box_source": "os", "project": "web",
@@ -297,7 +297,7 @@ class WhoamiMembersTest(ChannelCase):
         self.assertEqual(self.members(), [
             {"name": "linux-api", "agent": None, "box": None, "os": None, "leader": False,
              "newest": when, "watched": None, "watch_every": None, "left": False},
-            {"name": "linux-d", "agent": "other", "box": "linux", "os": platform.os_word(),
+            {"name": "linux-d", "agent": "other", "box": "linux", "os": client_env.os_word(),
              "leader": True, "newest": when, "watched": None, "watch_every": None,
              "left": False}])
         lines = self.run_cli("whoami", "docs", "--project", "d")[1].splitlines()
@@ -306,7 +306,7 @@ class WhoamiMembersTest(ChannelCase):
             "    linux-api  agent ?, box ?, os ?  newest file %s  watched ? (vcharon unknown)"
             % when,
             "    linux-d (leader, you)  agent other, box linux, os %s  newest file %s  %s"
-            % (platform.os_word(), when, UNWATCHED)])
+            % (client_env.os_word(), when, UNWATCHED)])
 
     def test_an_empty_folder_and_an_unreadable_tree(self):
         write_tree(self.tree, {"linux-api/": None})
@@ -492,7 +492,7 @@ class SetupTest(ChannelCase):
             return f.read().decode("utf-8")
 
     def test_bare_setup_makes_the_file_once(self):
-        with mock.patch.object(platform, "os_word", return_value="win"):
+        with mock.patch.object(client_env, "os_word", return_value="win"):
             out = self.ok("setup")
             self.assertEqual(out.splitlines()[:3], [
                 "vcharon: setup", "  config   %s (written)" % self.ini,
@@ -535,7 +535,7 @@ class SetupTest(ChannelCase):
             with self.subTest(box=box):
                 line, fix = self.refusal("setup", "--box", box, code=3)
                 self.assertTrue(line.startswith("ERROR config: --box "), line)
-                self.assertEqual(fix, platform.runnable("pick another name: vcharon setup "
+                self.assertEqual(fix, client_env.runnable("pick another name: vcharon setup "
                                                         "--box NAME"))
                 self.assertEqual(self.text(), "# my notes\n[vcharon]\n; old box\nbox = desk\n"
                                  "compress = yes\n")
@@ -667,7 +667,7 @@ class ListJsonTest(ChannelCase):
                           ch["strays"]),
                          ("game", "laptop-ui", ["laptop-ui"], None,
                           ["laptop-ui", "mac-web", "old"], ["Stray"]))
-        osw = platform.os_word()
+        osw = client_env.os_word()
         # idle by the server's clock: each folder was written a moment ago
         idle = [one.pop("idle_seconds") for one in ch["member_info"]]
         self.assertTrue(all(isinstance(n, int) and 0 <= n < 60 for n in idle), idle)
@@ -753,7 +753,7 @@ class SyncTest(ChannelCase):
         self.assertEqual(self.refusal("sync", "docs", "--project", "d"), (
             "ERROR channel: you are a local member of docs: your folder is in the channel "
             "itself, so there is nothing to sync",
-            platform.runnable("vcharon read docs --project d")))
+            client_env.runnable("vcharon read docs --project d")))
         self.assertEqual(set(read_tree(self.homes["linux"])),
                          set(before) | {"logs/", "logs/vcharon.log"})
 
@@ -797,13 +797,13 @@ class SyncTest(ChannelCase):
         code, _out, err = self.run_cli("sync", "game")
         self.assertEqual(code, 1)
         fixes = {l[len("  fix: "):] for l in err.splitlines() if l.startswith("  fix: ")}
-        rejoin = platform.runnable("vcharon join game --server fake-dest --project web takes "
+        rejoin = client_env.runnable("vcharon join game --server fake-dest --project web takes "
                                    "its files back from the server (a rejoin)")
         self.assertEqual(fixes, {rejoin})
         # and --reset up is refused meanwhile, with the same fix
         self.assertEqual(self.refusal("sync", "game", "--reset", "up")[1], rejoin)
         command = rejoin.split(" takes ")[0]
-        argv = command[len(platform.self_command()):].split()
+        argv = command[len(client_env.self_command()):].split()
         self.assertIn("  took back game/mac-web", self.ok(*argv))
         # every file back as it was; the rejoin adds its REJOIN entry to RESULTS.md
         after = read_tree(own)
@@ -831,7 +831,7 @@ class FixRoundTripTest(ChannelCase):
 
     def setUp(self):
         ChannelCase.setUp(self)
-        patcher = mock.patch.object(platform, "self_command", lambda *a, **kw: "vcharon")
+        patcher = mock.patch.object(client_env, "self_command", lambda *a, **kw: "vcharon")
         patcher.start()
         self.addCleanup(patcher.stop)
         self.seen = []
@@ -865,7 +865,7 @@ class FixRoundTripTest(ChannelCase):
         self.ok("join", "game", "--server", "fake-dest", "--role", "b")
         # another machine holds the folder: with this box's record, and from a box without
         other = ("f" * 32, "machine id")
-        with mock.patch.object(platform, "client_id", return_value=other):
+        with mock.patch.object(client_env, "client_id", return_value=other):
             self.lines("join", "game", "--server", "fake-dest", "--role", "b", code=1)
             self.use_box("mac2")
             with open(os.path.join(self.homes["mac2"], "vcharon.ini"), "w") as f:
@@ -930,7 +930,7 @@ class FixRoundTripTest(ChannelCase):
 
     def test_the_help_examples_parse(self):
         parser = cli._parser()
-        for verb in platform.COMMANDS:
+        for verb in client_env.COMMANDS:
             if verb.startswith("--"):
                 continue
             with self.subTest(verb=verb):
@@ -969,7 +969,7 @@ def hint_literals(source):
             if names:
                 scope += (",".join(names),)
         if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in skipped and platform._VCHARON_WORD.search(node.value)):
+                and id(node) not in skipped and client_env._VCHARON_WORD.search(node.value)):
             owner = ".".join(scope) or "<module>"
             key = (owner, counts[owner])
             counts[owner] += 1
@@ -1068,19 +1068,19 @@ HINT_VALUES = {
     ('mailbox/read.py', 'READ_MISSING_HINT', 0): ('game', FLAGS),
     ('mailbox/read.py', 'READ_MISSING_SYNC_HINT', 0): ('game', FLAGS, 'game', FLAGS),
     ('mailbox/snapshot.py', 'ONCE_BAD_FIX', 0): ('game', FLAGS, 'game', FLAGS),
+    ('mailbox/stop.py', 'STOP_FIX', 0): None,  # section pointer; StopFixTest checks both parts
+    ('mailbox/stream.py', 'ONCE_START_FIX', 0): ('game', FLAGS),
+    ('mailbox/stream.py', 'ONCE_TIMEOUT_FIX', 0): ('game', FLAGS),
+    ('mailbox/stream.py', 'START_FIX', 0): (),
+    ('mailbox/stream.py', 'SYNC_TIMEOUT_FIX', 0): (),
+    ('mailbox/stream.py', 'Stream.next_round', 0): None,  # error message
+    ('mailbox/stream.py', 'parse_failure', 0): None,  # error message
+    ('mailbox/stream.py', 'run_sync', 0): None,  # error message
     ('mailbox/watch.py', 'CLOSED_NEXT', 0): ('game', FLAGS, 'game', FLAGS),
     ('mailbox/watch.py', 'HANDOFF_NEXT', 0): ('laptop-ui', 'game', 'game', FLAGS, 'game', FLAGS),
     ('mailbox/watch.py', 'LOCKED_FIX', 0): ('game', FLAGS),
     ('mailbox/watch.py', 'ONCE_BUSY_FIX', 0): ('game', FLAGS),
-    ('mailbox/watch.py', 'ONCE_START_FIX', 0): ('game', FLAGS),
-    ('mailbox/watch.py', 'ONCE_TIMEOUT_FIX', 0): ('game', FLAGS),
-    ('mailbox/watch.py', 'START_FIX', 0): (),
-    ('mailbox/watch.py', 'STOP_FIX', 0): None,  # section pointer; StopFixTest checks both parts
-    ('mailbox/watch.py', 'SYNC_TIMEOUT_FIX', 0): (),
-    ('mailbox/watch.py', 'Stream.next_round', 0): None,  # error message
     ('mailbox/watch.py', 'error_key', 0): None,  # error prefix
-    ('mailbox/watch.py', 'parse_failure', 0): None,  # error message
-    ('mailbox/watch.py', 'run_sync', 0): None,  # error message
     ('mailbox/watch.py', 'server_leader', 0): None,  # message about a missing member
     ('membership.py', 'GONE_STEPS', 0): ('game', FLAGS),
     ('membership.py', 'LIST_FIXES', 0): ('--server dev',),
@@ -1154,7 +1154,7 @@ class HintInventoryTest(unittest.TestCase):
 class StopFixTest(unittest.TestCase):
     def test_its_pointer_and_its_command(self):
         # the section pointer's comma sticks to the topic, so HINTS can't parse the whole text
-        pointer, command = commands(watch_mod.STOP_FIX % ("game", FLAGS))
+        pointer, command = commands(stop.STOP_FIX % ("game", FLAGS))
         self.assertEqual(pointer, ["guide", "watch,", "Stopping it"])
         self.assertEqual(command, ["watch", "game", "--stop"] + FLAGS.split())
         parse(self, command)

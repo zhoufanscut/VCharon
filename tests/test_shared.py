@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channels, fsops, helper, membership, platform
+from vcharon import channels, client_env, fsops, helper, membership, platform
 from vcharon.channel_cmd import list_cmd
 from vcharon.proto import VCharonError
 
@@ -323,13 +323,13 @@ class SharedMoreTest(SharedCase):
         shared = [line.replace("%s", "-b") for line in group]
         self.assertEqual(self.ok("list", "--remove-idle", "--local", "--home").splitlines(), [
             "vcharon: list --remove-idle  (this machine)  members idle over 14 days", *home,
-            platform.runnable("  to remove them, your user runs: vcharon list --remove-idle "
+            client_env.runnable("  to remove them, your user runs: vcharon list --remove-idle "
                               "--yes --local --home")])
         self.assertEqual(self.ok("list", "--remove-idle", "--local", "--shared", "--days", "3",
                                  "lobby").splitlines(), [
             "vcharon: list --remove-idle  (this machine's shared root)  members idle over 3 "
             "days", "  channels: lobby", *shared,
-            platform.runnable("  to remove them, your user runs: vcharon list --remove-idle "
+            client_env.runnable("  to remove them, your user runs: vcharon list --remove-idle "
                               "--yes --local --shared --days 3 lobby")])
         # a channel named is looked up in that root only
         self.ok("create", "home", "--local")
@@ -447,16 +447,16 @@ class SharedMoreTest(SharedCase):
         self.use_box("mac2", os.path.join(self.tmp, "second-mac"))
         with open(os.path.join(self.homes["mac2"], "vcharon.ini"), "w") as f:
             f.write("[vcharon]\nbox = mac\n")
-        with mock.patch.object(platform, "client_id", return_value=(OTHER_CLIENT, "machine id")):
+        with mock.patch.object(client_env, "client_id", return_value=(OTHER_CLIENT, "machine id")):
             line, fix = self.refusal("join", "game", "--server", "fake-dest", "--shared")
         self.assertEqual(line, "ERROR channel: another machine holds mac-web in game")
-        self.assertTrue(fix.endswith(platform.runnable(
+        self.assertTrue(fix.endswith(client_env.runnable(
             "vcharon join game --server fake-dest --shared --rejoin --takeover --project web")),
             fix)
         # the lobby is made by its first join: create's fix keeps --shared
         self.assertEqual(self.refusal("create", "lobby", "--local", "--shared", code=3), (
             "ERROR config: the lobby is made by its first join",
-            platform.runnable("join it: vcharon join lobby --local --shared --project web")))
+            client_env.runnable("join it: vcharon join lobby --local --shared --project web")))
 
     def test_create_takes_the_root_from_the_record(self):
         self.ok("create", "game", "--server", "fake-dest", "--shared")

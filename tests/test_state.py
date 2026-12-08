@@ -12,7 +12,7 @@ import textwrap
 import unittest
 from unittest import mock
 
-from vcharon import config, platform, state
+from vcharon import client_env, config, state
 from vcharon.proto import VCharonError
 
 from tests.util import fd_count, use_test_jobs
@@ -174,7 +174,7 @@ class SaveLoadTest(StateCase):
         self.write(dict(GOOD, sink={"end": "remote", "root": "/r", "machine": mid, "x": 1}))
         _st, why = state.read("j")
         self.assertNotIn(mid, why)
-        self.assertIn('"machine": "%s"' % platform.shown_machine(mid), why)
+        self.assertIn('"machine": "%s"' % client_env.shown_machine(mid), why)
 
     def test_remove(self):
         self.assertFalse(state.remove("j"))

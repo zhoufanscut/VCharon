@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vcharon import config, platform
+from vcharon import client_env, config
 from vcharon.proto import VCharonError
 from vcharon.run import Side
 
@@ -67,7 +67,7 @@ class ConfigTest(ConfigCase):
         s = cfg.settings
         self.assertEqual((s.ssh_path, s.remote_python, s.connect_timeout, s.handshake_timeout,
                           s.idle_timeout, s.run_timeout, s.compress),
-                         (platform.default_ssh_path(), "python3", 10, 30, 300, 0, False))
+                         (client_env.default_ssh_path(), "python3", 10, 30, 300, 0, False))
 
     def test_vcharon_home_is_the_default_path(self):
         cfg = self.load("[vcharon]\nidle_timeout = 70\n")

@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vcharon import charter_state, cli, membership, platform
+from vcharon import charter_state, cli, client_env, membership, platform
 from vcharon.mailbox import read as view
 
 from tests import util
@@ -302,7 +302,7 @@ class OutputTest(ViewCase):
         for argv, flags in (((), "--project p"), (("--last", "2"), "--last 2 --project p")):
             with self.subTest(argv=argv):
                 lines = self.view(*argv)
-                self.assertEqual(lines[-1], platform.runnable(hint % flags))
+                self.assertEqual(lines[-1], client_env.runnable(hint % flags))
                 self.assertEqual(len(lines), len(self.ids(lines)) + 2)
         # never with --full (test_full has every line) or --json
         self.assertNotIn("the bodies", "\n".join(self.view("--full")))
@@ -352,7 +352,7 @@ class OutputTest(ViewCase):
                 self.assertEqual((code, lines), (1, []))
                 self.assertEqual(err.splitlines(), [
                     "ERROR not_found: the channel folder %s is gone" % missing,
-                    "  fix: " + platform.runnable(membership.CHANNEL_GONE_HINT
+                    "  fix: " + client_env.runnable(membership.CHANNEL_GONE_HINT
                                                   % ("mb", "--project p"))])
 
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
@@ -529,7 +529,7 @@ class ByIdTest(ViewCase):
                                       "    body one"])
         self.assertEqual(err.splitlines(), [
             "ERROR not_found: no entry zz#4, cc#1 in mb",
-            "  fix: " + platform.runnable("check the ID in the whole list: vcharon read mb "
+            "  fix: " + client_env.runnable("check the ID in the whole list: vcharon read mb "
                                           "--project p")])
         code, lines, err = self.main("cc#1", "--json")
         self.assertEqual(code, 1)
@@ -606,7 +606,7 @@ class ToMeTest(ViewCase):
         lines = self.view("--to-me")
         self.assertEqual(self.ids(lines), ["aa#2", "aa#4", "bb#2"])
         self.assertEqual(lines[0], "mb: 7 entries from 3 members (%s)" % self.tree)
-        self.assertEqual(lines[-1], platform.runnable("  note: to see the bodies: vcharon read "
+        self.assertEqual(lines[-1], client_env.runnable("  note: to see the bodies: vcharon read "
                                                       "mb --full --to-me --project p"))
         self.assertEqual(self.ids(self.view("--to-me", "--last", "2")), ["aa#4", "bb#2"])
         lines = self.view("--to-me", "--full", "--last", "2")
@@ -650,7 +650,7 @@ class JobTest(ViewCase):
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines(), [
             "ERROR not_found: no entry debian#3 in mb, as of this box's last sync",
-            "  fix: " + platform.runnable("if it was just posted, sync, then read it again: "
+            "  fix: " + client_env.runnable("if it was just posted, sync, then read it again: "
                                           "vcharon sync mb --project p ; else check the ID in "
                                           "the whole list: vcharon read mb --project p")])
 

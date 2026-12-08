@@ -45,7 +45,7 @@ them on your own machine.
   printed in full. It is not the run as CI below: before a push, run that one.
 - **The run as CI** is the one to trust before a push: `CI=1` arms `tests/__init__.py`'s hang
   dump, and the venv's `vcharon` first on PATH makes fix lines spell `vcharon`, as on CI
-  (`platform.self_command`). A `.venv` made before that entry point existed needs the install
+  (`client_env.self_command`). A `.venv` made before that entry point existed needs the install
   again.
 - **Another copy of the code** (a mutant, an old release from `git archive`): run the venv's
   `python -m unittest` in the copy with `PYTHONPATH=<copy>/src`, which wins over the editable
@@ -140,10 +140,10 @@ The full list, each with its reason, is DESIGN.md's "Rules for the code". The on
 missed:
 
 - Standard library only; Python 3.13 or later; 4-space indents.
-- Never a shell command string; run programs through `fsops.run`. Never prompt (only `vcharon
+- Never a shell command string; run programs through `proc.run`. Never prompt (only `vcharon
   key` may).
 - Every error the user sees has a code and ends with a `fix:` line. A command in a fix line is
-  written `vcharon <verb> …` and printed through `platform.runnable()`, so it is spelled the way
+  written `vcharon <verb> …` and printed through `client_env.runnable()`, so it is spelled the way
   this install runs.
 - No host name, path, user name or raw machine id in any file written to a channel.
 - Comments say why the code does what it does; never which task, plan step or review it came from.
@@ -164,7 +164,7 @@ Guards that fail the suite, and what to do:
 | the old tool's name | `tests/test_old_name.py` | VCharon came from another tool, whose name appears only in the CHANGELOG line that says so; `ALLOWED` counts hits per file exactly |
 | a reference to a doc section | `tests/test_guide.py` (`DocReferenceTest`) | references go by heading name, as `(DESIGN, "Which membership")`; rename both together; never a section number |
 | `--project` and `--role` on every verb | `tests/test_cli.py` (`IdentityFlagsTest`) | a verb refuses them in some place: give it `ident()`, or `ignored()` if it acts on no membership; a verb whose list of positionals goes on after a flag goes in `cli.LISTS_AROUND_FLAGS` |
-| no home or raw machine id shown | `tests/test_leaks.py` | show the path through `platform.tilde` or `tilde_text` (`server_tilde_text` for the server's home, `prose_hint` for a fix line's prose path), a machine id through `platform.shown_machine` (`shown_doc` in a document); a line DESIGN ("Rules for the code") keeps whole goes in the test's `CLIENT_KEPT` or `SERVER_KEPT` and in DESIGN together |
+| no home or raw machine id shown | `tests/test_leaks.py` | show the path through `platform.tilde` or `tilde_text` (`server_tilde_text` for the server's home, `prose_hint` for a fix line's prose path), a machine id through `client_env.shown_machine` (`shown_doc` in a document); a line DESIGN ("Rules for the code") keeps whole goes in the test's `CLIENT_KEPT` or `SERVER_KEPT` and in DESIGN together |
 | the guide's size | `tests/test_guide.py` (`GuideSizeTest`) | a guide command prints `GUIDE_MAX_BYTES` or more: shorten or split the topic; raise the cap only after a live check that the larger output reaches Claude Code and Codex whole |
 
 ## Example names

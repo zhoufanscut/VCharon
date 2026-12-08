@@ -17,6 +17,7 @@ from vcharon import (
     charter,
     charter_state,
     cli,
+    client_env,
     entries,
     membership,
     platform,
@@ -194,7 +195,7 @@ class FormatTest(ChannelCase):
         self.assertEqual(self.refusal("read", "game"), (
             "ERROR channel: the limits in your join record of game: max files is 3, not 10 to "
             "100000",
-            platform.runnable("vcharon join game --server fake-dest --project web (a rejoin) "
+            client_env.runnable("vcharon join game --server fake-dest --project web (a rejoin) "
                               "writes it")))
 
     def test_list_shows_the_format(self):

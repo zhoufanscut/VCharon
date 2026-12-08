@@ -91,6 +91,7 @@ from .. import (
     channels,
     charter,
     charter_state,
+    client_env,
     entries,
     fsops,
     membership,
@@ -915,7 +916,7 @@ def main(args, run):
         else:
             last = ["--last", str(args.last)] if args.last else []
             to_me_flag = ["--to-me"] if args.to_me else []
-            bodies = platform.runnable(READ_FULL_HINT % (args.channel,
+            bodies = client_env.runnable(READ_FULL_HINT % (args.channel,
                                                          " ".join(to_me_flag + last + flags)))
             # the versions note once per join, and again when it changes: on every read it
             # would repeat what the reader was told. --json has it each time

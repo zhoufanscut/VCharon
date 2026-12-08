@@ -60,40 +60,56 @@ class Marks:
         # number, read the first time since, is told when its heading differs from the one
         # seen, as a new member's; once all are read, the folder is as any other
         self.renewed = {f: [r["high"], set(r["done"])] for f, r in (renewed or {}).items()}
+        # incremented on every change that affects doc() (dups is runtime-only)
+        self.version = 0
 
     def raise_low(self, folder, n):
         """Every number of folder up to n taken as seen."""
-        s = self.seen.setdefault(folder, [0, set()])
-        if n <= s[0]:
+        s = self.seen.get(folder)
+        if s is None:
+            if n <= 0:
+                return
+            s = self.seen[folder] = [0, set()]
+        elif n <= s[0]:
             return
         s[0] = n
         s[1] = {k for k in s[1] if k > n}
         while s[0] + 1 in s[1]:
             s[0] += 1
             s[1].discard(s[0])
+        self.version += 1
 
     def has(self, folder, n):
         s = self.seen.get(folder)
         return s is not None and (n <= s[0] or n in s[1])
 
     def add(self, folder, n):
-        s = self.seen.setdefault(folder, [0, set()])
-        if n <= s[0]:
+        s = self.seen.get(folder)
+        if s is None:
+            if n <= 0:
+                return
+            s = self.seen[folder] = [0, set()]
+        elif n <= s[0] or n in s[1]:
             return
         s[1].add(n)
         while s[0] + 1 in s[1]:
             s[0] += 1
             s[1].discard(s[0])
+        self.version += 1
 
     def forget(self, folder):
         """Drops everything seen of folder's own entries: its numbers, its IDs' heads, its
         duplicate notes and its renewal. For a member folder gone from a scan that worked
         (removed as idle, or by hand): one that comes back starts again at #1."""
+        changed = folder in self.seen or folder in self.renewed
         self.seen.pop(folder, None)
         self.renewed.pop(folder, None)
         for i in [i for i in self.heads if (entries.parse_id(i) or (None,))[0] == folder]:
             del self.heads[i]
+            changed = True
         self.dups = {d for d in self.dups if d[1].partition("/")[0] != folder}
+        if changed:
+            self.version += 1
 
     def renew(self, folder):
         """folder's MEMBER.md holds a #1 with another heading than the one seen: a member of
@@ -105,6 +121,7 @@ class Marks:
         high = max([s[0]] + list(s[1])) if s else 0
         if high:
             self.renewed[folder] = [high, set()]
+            self.version += 1
 
     def is_renewed(self, folder, n):
         r = self.renewed.get(folder)
@@ -114,9 +131,32 @@ class Marks:
         """n of the renewed folder was read again, told as new or kept as seen: an edit of it
         later is an edit again."""
         r = self.renewed[folder]
-        r[1].add(n)
+        if n not in r[1]:
+            r[1].add(n)
+            self.version += 1
         if len(r[1]) >= r[0]:
             del self.renewed[folder]
+
+    def set_head(self, entry_id, path, head):
+        val = [path, head]
+        if self.heads.get(entry_id) != val:
+            self.heads[entry_id] = val
+            self.version += 1
+
+    def clear_head_path(self, entry_id):
+        h = self.heads[entry_id]
+        if h[0] is not None:
+            h[0] = None
+            self.version += 1
+
+    def drop_head(self, entry_id):
+        del self.heads[entry_id]
+        self.version += 1
+
+    def add_loose(self, key):
+        if key not in self.loose:
+            self.loose.add(key)
+            self.version += 1
 
     def doc(self):
         return {"seen": {f: {"low": s[0], "more": sorted(s[1])}
@@ -279,11 +319,13 @@ def save_snapshot(path, root, me, files, saved, warns=(), error=None, counted=()
 
 def need_snapshot(state, root, me, channel, flags):
     """A --once check's refusal, before the lock (so a watcher holding it doesn't hide it) and
-    again under it, before a start could save a baseline over it, when the snapshot state was
-    never saved, or is there but can't be used for root and me (load_snapshot's note)."""
-    files, _saved, note = load_snapshot(state, root, me)[:3]
+    again under it when the file changed, before a start could save a baseline over it, when
+    the snapshot state was never saved, or is there but can't be used for root and me
+    (load_snapshot's note). Returns load_snapshot's tuple when usable."""
+    loaded = load_snapshot(state, root, me)
+    files, _saved, note = loaded[:3]
     if files is not None:
-        return
+        return loaded
     if note is None:
         raise VCharonError("config", ONCE_NO_SNAPSHOT % me,
                            ONCE_BAD_FIX % (channel, flags, channel, flags))

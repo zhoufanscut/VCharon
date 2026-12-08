@@ -14,6 +14,7 @@ from . import (
     channel_cmd,
     channels,
     charter,
+    client_env,
     config,
     doctor,
     entries,
@@ -36,6 +37,7 @@ from .command import Run, guarded, load_config, say, utf8_output
 from .log import Log
 from .mailbox import post as post_mod
 from .mailbox import read as read_mod
+from .mailbox import stop as stop_mod
 from .mailbox import watch as watch_mod
 from .plugins import dir as dir_plugin  # noqa: F401  (loaded at start: see below)
 from .proto import VCharonError
@@ -195,7 +197,7 @@ def _parser():
                       "server's shared root (/var/tmp/vcharon, Linux only)")
     ignored(one)
     def agent(one):
-        one.add_argument("--agent", choices=platform.AGENTS, help="the agent you are, for "
+        one.add_argument("--agent", choices=client_env.AGENTS, help="the agent you are, for "
                          "MEMBER.md and vcharon list (default: found from the environment, "
                          "else other)")
 
@@ -314,7 +316,7 @@ def _parser():
                      % watch_mod.STREAM_ERROR_ROUND)
     one.add_argument("--stop", action="store_true", help="ask this membership's watcher on "
                      "this machine to end (EXIT stopped, 17), and wait up to %d s for it"
-                     % watch_mod.STOP_TIMEOUT)
+                     % stop_mod.STOP_TIMEOUT)
     ident(one)
     one = verb("sync", "a remote member: push your folder, pull the others'",
                "vcharon sync myapp --full")
@@ -365,7 +367,7 @@ def main(argv=None):
     # the first name it can't hold, after a create or join has already done its work.
     utf8_output()
     run = Run()
-    if platform.is_frozen() and platform.os_name() == "windows":
+    if client_env.is_frozen() and platform.os_name() == "windows":
         # the copies earlier updates renamed the running binary to (DESIGN, "Self-update")
         install.sweep_old()
         # a kill of the bootloader alone must end this process too (DESIGN, "Running
@@ -549,9 +551,9 @@ def _watch(args, run):
 
 def _stop_watcher(args):
     """vcharon watch C --stop: asks the membership's watcher on this machine to end, through a
-    request file beside its lock (watch.ask_stop), and waits for its lock to come free. 0 when
+    request file beside its lock (stop.ask_stop), and waits for its lock to come free. 0 when
     none runs or it stopped; refused (exit 1) when the lock is still held after
-    watch.STOP_TIMEOUT, with the request removed. Not a watcher: no EXIT line of its own."""
+    stop.STOP_TIMEOUT, with the request removed. Not a watcher: no EXIT line of its own."""
     # each is a watcher's own: a stop starts no watcher
     for flag, on in (("--until-change", args.until_change),
                      ("--max-minutes", args.max_minutes is not None),
@@ -568,9 +570,9 @@ def _stop_watcher(args):
     def asked(pid):
         # before the wait, so a stop that takes seconds isn't silent
         print("asked the watcher of %s in %s to stop; waiting up to %d s"
-              % (name, channel, watch_mod.STOP_TIMEOUT), flush=True)
+              % (name, channel, stop_mod.STOP_TIMEOUT), flush=True)
 
-    got = watch_mod.ask_stop(snapshot, asked=asked)
+    got = stop_mod.ask_stop(snapshot, asked=asked)
     if got is None:
         print("no watcher of %s in %s runs on this machine" % (name, channel))
         return 0
@@ -580,12 +582,12 @@ def _stop_watcher(args):
     if stopped:
         # its lock is free either way; only a watcher that took the request was stopped by it
         print("the watcher of %s in %s stopped%s" % (name, channel, held_by) if taken
-              else watch_mod.STOP_NOT_TAKEN + held_by)
+              else stop_mod.STOP_NOT_TAKEN + held_by)
         return 0
     raise channels.refused(
         "the watcher of %s in %s didn't stop within %d s (%s.lock is still held)%s"
-        % (name, channel, watch_mod.STOP_TIMEOUT, snapshot, held_by),
-        watch_mod.STOP_FIX % (channel, " ".join(flags)))
+        % (name, channel, stop_mod.STOP_TIMEOUT, snapshot, held_by),
+        stop_mod.STOP_FIX % (channel, " ".join(flags)))
 
 
 def _watch_member(args, run, say, out):
@@ -631,7 +633,7 @@ def _watch_member(args, run, say, out):
         fix = ("send the watcher's output to a file outside the channel; if your redirect "
                "created %s, delete it")
         hint = fix % ("`%s`" % shown)
-        if platform.runnable(hint) != hint:
+        if client_env.runnable(hint) != hint:
             # a file name holding " vcharon <verb>" would be respelled as a command
             hint = fix % "that file"
         raise _usage("the watcher's output goes to %s, a file in the channel: every member "
@@ -678,7 +680,8 @@ def _watch_member(args, run, say, out):
         return watch_mod.watch_dir(membership.local_root(record),
                                    record["name"], args.every or watch_mod.DIR_EVERY, out=out,
                                    folder_limits=(channel_limits["max_mb"] * charter.MB,
-                                                  channel_limits["max_files"]), **limits)
+                                                  channel_limits["max_files"]),
+                                   record=record, flags=" ".join(flags), **limits)
     every = args.every or (watch_mod.STREAM_EVERY if stream else watch_mod.RUN_EVERY)
     return watch_mod.watch_job(membership.section_of(record), [args.channel] + flags, every,
                                out=out, stream=stream, **limits)
@@ -740,7 +743,7 @@ def _setup(args, run):
     say("  config   %s%s" % (platform.tilde(cfg.path), " (written)" if wrote else ""))
     say("  box      %s" % platform.tilde_text(cfg.box_text()))
     if args.box is None and cfg.box is None:
-        say(platform.runnable("  note: to name this machine otherwise (laptop, a name each "
+        say(client_env.runnable("  note: to name this machine otherwise (laptop, a name each "
                               "of your machines has its own of): vcharon setup --box NAME"))
     if args.box is not None and membership.records():
         say("  note: your channels keep the names you joined with")
@@ -790,7 +793,7 @@ def _ping(args, run):
     started = time.monotonic()
     cfg = load_config()
     ssh.check_dest(args.dest)
-    log = run.log = Log(os.path.join(platform.log_dir(), "vcharon.log"), console=args.verbose)
+    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
     log.info("vcharon %s ping %s; Python %s (%s) on %s; config %s%s"
              % (VERSION, args.dest, platform.python_version(), sys.executable,
                 platform.os_name(), cfg.path, "" if cfg.exists else " (missing: defaults)"))
@@ -801,13 +804,13 @@ def _ping(args, run):
             % (hello.get("version"), hello.get("protocol"), hello.get("python")))
         say("  server   %s, user %s, home %s"
             % (hello.get("distro") or hello.get("os"), hello.get("user"), hello.get("home")))
-        warning = platform.distro_warning(hello)
+        warning = client_env.distro_warning(hello)
         if warning is not None:
             # a warning, never a failure: other servers may work
             say("  warn     %s" % warning)
         if hello.get("machine"):
             # hashed, as doctor shows this machine's on the server
-            say("  machine  id %s (hashed)" % platform.shown_machine(hello["machine"]))
+            say("  machine  id %s (hashed)" % client_env.shown_machine(hello["machine"]))
         else:
             say("  machine  none (jobs that keep state won't run)")
         say("  connect  %.2f s  (ssh start to hello, bundle %s)"
@@ -847,7 +850,7 @@ def _key(args, run):
             raise VCharonError("config", "%s isn't a file" % ssh.shown(key_file),
                                hint="check the path")
     cfg = load_config()
-    log = run.log = Log(os.path.join(platform.log_dir(), "vcharon.log"), console=args.verbose)
+    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
     log.info("vcharon %s key %s%s; Python %s (%s) on %s; config %s%s"
              % (VERSION, args.dest or "", " --key %s" % ssh.shown(key_file) if key_file else "",
                 platform.python_version(), sys.executable, platform.os_name(), cfg.path,

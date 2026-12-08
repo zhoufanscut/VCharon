@@ -12,6 +12,7 @@ import sys
 from . import (
     channels,
     charter,
+    client_env,
     config,
     entries,
     fsops,
@@ -52,7 +53,7 @@ REMOVE_FAILED = ("note: couldn't delete %s (older than %d days): %s; your folder
 # make the closed channel again by hand. vcharon sync and doctor (sync.channel_gone_hint), read,
 # post, lead and a local member's watch print it, with the channel and name_flags. Its start is a
 # constant of its own: the watcher tells a gone channel by it (EXIT closed), and the
-# commands after it are printed as the box runs vcharon (platform.runnable), not as written.
+# commands after it are printed as the box runs vcharon (client_env.runnable), not as written.
 # The steps name the guide's rule before the leave: in a work channel with no CLOSED, the folder
 # may have gone by hand or as idle, and the agent asks its user before it leaves (vcharon guide
 # end, "The channel is gone"); a lobby has no CLOSED, and its members just leave.
@@ -122,7 +123,7 @@ def project_note(verb, channel, project, role, cwd=None, undo=True):
     head = "  note: project %s is %s" % (project, where)
     if not undo:
         return head
-    return head + "; " + platform.runnable(PROJECT_UNDO[verb] % (channel, flags(project, role)))
+    return head + "; " + client_env.runnable(PROJECT_UNDO[verb] % (channel, flags(project, role)))
 
 
 def check_not_home(cwd=None):
@@ -185,11 +186,14 @@ def project_part(project=None, cwd=None):
     return p
 
 
-def name_flags(channel, name, record=None):
+_UNSET = object()
+
+
+def name_flags(channel, name, record=_UNSET):
     """The flags that find name's membership in a vcharon command: --project P [--role R], from
     the record. No record gets a placeholder that says so, never flags that would build
     another name."""
-    if record is None:
+    if record is _UNSET:
         try:
             record = read_record(channel, name)
         except VCharonError:
@@ -414,7 +418,7 @@ def section_path(cfg, section):
 def local_text(section):
     """A remote member's local tree, as its section's mailbox.local spells it: one tree per
     (channel, member), never shared."""
-    return os.path.join(platform.joined_dir(), section)
+    return os.path.join(client_env.joined_dir(), section)
 
 
 def local_root(record):
@@ -867,8 +871,8 @@ def record_server(cfg, record, log, stack):
         raise channels.refused("%s isn't the server %s is on (its machine id is %s, the "
                                "record's %s, both hashed)"
                                % (server.where, record["channel"],
-                                  platform.shown_machine(server.machine),
-                                  platform.shown_machine(record["machine"])),
+                                  client_env.shown_machine(server.machine),
+                                  client_env.shown_machine(record["machine"])),
                                "check the alias")
     return server
 
@@ -889,7 +893,7 @@ def need_machine(server):
         hint = ssh.NO_MACHINE_HINT
         if server.ssh is None:
             # this machine: a Mac or Windows box has a hint of its own
-            hint = platform.no_machine_hint() or hint
+            hint = client_env.no_machine_hint() or hint
         raise VCharonError("state_mismatch", "%s has no machine id, so vcharon can't tie a "
                            "channel's record to it" % server.where, hint)
 

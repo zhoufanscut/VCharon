@@ -22,6 +22,7 @@ from vcharon import (
     charter,
     charter_state,
     cli,
+    client_env,
     config,
     entries,
     membership,
@@ -70,7 +71,7 @@ def watcher_locked(snapshot, flags):
     """A watcher's exit-12 lines, without their time, the test's own process holding the lock;
     the fix line's command as this box runs vcharon."""
     return [WATCHER_LOCKED % (snapshot, os.getpid()),
-            platform.runnable(WATCHER_LOCKED_FIX % flags)]
+            client_env.runnable(WATCHER_LOCKED_FIX % flags)]
 
 
 def no_checkout_above(case, folder):
@@ -95,10 +96,10 @@ class CreateJoinTest(ChannelCase):
         # the next steps, with the flags that find the membership from any folder, then the OK
         # line, still the last; an agent other than Claude Code is told to check its tool
         self.assertEqual(out.splitlines()[-4:], [
-            platform.runnable("  next: start your watcher now (vcharon guide member): "
+            client_env.runnable("  next: start your watcher now (vcharon guide member): "
                               "vcharon watch game --until-change --project ui"),
-            platform.runnable(join_cmd.FIRST_CHECK),
-            platform.runnable("  then post the plan (vcharon guide lead): vcharon post game "
+            client_env.runnable(join_cmd.FIRST_CHECK),
+            client_env.runnable("  then post the plan (vcharon guide lead): vcharon post game "
                               "--steps --to @all --title '…' --project ui, with the body on "
                               "stdin"),
             "OK  created game; your folder is %s" % own])
@@ -124,12 +125,12 @@ class CreateJoinTest(ChannelCase):
         self.assertEqual(sorted(read_tree(self.root)), [
             "game/", "game/laptop-ui/", "game/laptop-ui/CHANNEL.md", "game/laptop-ui/MEMBER.md"])
         member = entries.parse_file(os.path.join(own, "MEMBER.md"))
-        claimer = platform.claimer("game")
+        claimer = client_env.claimer("game")
         self.assertRegex(claimer, r"\A[0-9a-f]{16}\Z")
         self.assertEqual([(e.id, e.title, e.to, e.header) for e in member], [
             ("laptop-ui#1", "member", ("@laptop-ui",),
              [("channel", "game"), ("name", "laptop-ui"), ("leader", "laptop-ui"),
-              ("box", "laptop"), ("os", platform.os_word()), ("agent", "other"),
+              ("box", "laptop"), ("os", client_env.os_word()), ("agent", "other"),
               ("project", "ui"), ("claimer", claimer), ("vcharon", vcharon.VERSION)])])
         ch = entries.parse_file(os.path.join(own, "CHANNEL.md"))
         self.assertEqual([(e.id, e.title, e.to) for e in ch],
@@ -214,9 +215,9 @@ class CreateJoinTest(ChannelCase):
         # the watcher is next (a member posts no plan), then the check of the agent's tool,
         # then the note that the steps need its user's word; the OK line stays the last
         self.assertEqual(out.splitlines()[-4:], [
-            platform.runnable("  next: start your watcher now (vcharon guide member): "
+            client_env.runnable("  next: start your watcher now (vcharon guide member): "
                               "vcharon watch game --until-change --project x --role b"),
-            platform.runnable(join_cmd.FIRST_CHECK),
+            client_env.runnable(join_cmd.FIRST_CHECK),
             "  note: if your user only asked you to join, ask them whether to work on the steps "
             "the leader assigns you",
             "OK  in game as linux-x-b; your folder is %s" % own])
@@ -224,7 +225,7 @@ class CreateJoinTest(ChannelCase):
         out = self.ok("join", "game", "--local", "--project", "x", "--role", "b")
         self.assertIn("took back game/linux-x-b", out)
         self.assertNotIn(join_cmd.ASK_USER, out.splitlines())
-        self.assertNotIn(platform.runnable(join_cmd.FIRST_CHECK), out.splitlines())
+        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), out.splitlines())
         self.assertEqual(sorted(os.listdir(own)), ["MEMBER.md", "RESULTS.md"])
         self.assertIn("entries for linux-x-b already in game:", out)
         self.assertEqual(self.record("game.linux-x-b"), {
@@ -247,11 +248,11 @@ class CreateJoinTest(ChannelCase):
         # no [vcharon] box, then no config file at all: the OS's word, never a refusal
         with open(os.path.join(self.vcharon_home, "vcharon.ini"), "w") as f:
             f.write("[vcharon]\n")
-        with mock.patch.object(platform, "os_word", return_value="mac"):
+        with mock.patch.object(client_env, "os_word", return_value="mac"):
             out = self.ok("create", "game", "--server", "fake-dest")
         self.assertIn("vcharon: create game  as mac-web on fake-dest", out)
         os.remove(os.path.join(self.vcharon_home, "vcharon.ini"))
-        with mock.patch.object(platform, "os_word", return_value="win"):
+        with mock.patch.object(client_env, "os_word", return_value="win"):
             out = self.ok("join", "game", "--server", "fake-dest", "--project", "api")
         self.assertIn("vcharon: join game  as win-api on fake-dest", out)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "game"))),
@@ -273,7 +274,7 @@ class CreateJoinTest(ChannelCase):
     def test_no_channel_or_no_leader_refused_before_the_claim(self):
         self.assertEqual(self.refusal("join", "game", "--server", "fake-dest"),
                          ("ERROR channel: there is no channel game on fake-dest: check its name",
-                          platform.runnable("vcharon list --server fake-dest")))
+                          client_env.runnable("vcharon list --server fake-dest")))
         write_tree(self.root, {"game/a/MEMBER.md": b"m"})
         self.assertEqual(self.refusal("join", "game", "--server", "fake-dest"),
                          ("ERROR channel: game has no leader (no member's folder holds "
@@ -353,7 +354,7 @@ class CreateJoinTest(ChannelCase):
                 with mock.patch.object(platform, "machine_id", return_value=None), \
                         mock.patch.object(platform, "os_name",
                                           return_value="darwin"), \
-                        mock.patch.object(platform, "no_machine_hint",
+                        mock.patch.object(client_env, "no_machine_hint",
                                           return_value=hint):
                     code, _out, err = self.channel(verb, "game", "--local", "--project", "x")
                 self.assertEqual((code, err.splitlines()[:2]),
@@ -361,7 +362,7 @@ class CreateJoinTest(ChannelCase):
                                       "vcharon can't tie a channel's record to it",
                                       "  fix: " + hint]))
         self.assertEqual(self.server_tree(), before)
-        self.assertFalse(os.path.exists(platform.client_id_path()))
+        self.assertFalse(os.path.exists(client_env.client_id_path()))
 
     def test_the_leader_gets_the_join_with_the_folder(self):
         # no second sync by the member (no watcher, no post): the leader's next sync brings
@@ -431,7 +432,7 @@ class CreateJoinTest(ChannelCase):
         self.assertEqual(self.refusal("join", "game", "--local"), (
             "ERROR channel: a live session holds mac-web in game (this machine's record: the "
             "leader's membership, created here with --project web, no --role)",
-            platform.runnable(fix % "--project web")))
+            client_env.runnable(fix % "--project web")))
         # with --role R the agent is a member of its own, and the note names the leader's
         # membership without calling it the reader's
         out = self.ok("join", "game", "--local", "--role", "cc")
@@ -445,7 +446,7 @@ class CreateJoinTest(ChannelCase):
         self.assertEqual(self.refusal("join", "game", "--local", "--role", "cc"), (
             "ERROR channel: a live session holds mac-web-cc in game (this machine's record: a "
             "member, joined here with --project web --role cc)",
-            platform.runnable(fix % "--project web --role cc")))
+            client_env.runnable(fix % "--project web --role cc")))
 
     def test_the_refusal_names_the_holders_pid(self):
         # a holder that wrote its PID, as a watcher does: the line ends with it, as leave's
@@ -676,7 +677,7 @@ class CreateJoinTest(ChannelCase):
         with mock.patch.object(sync, "sync_section", lambda *a, **kw: 4):
             code, out, _err = self.channel("join", "game", "--server", "fake-dest")
         self.assertEqual(code, 4)
-        self.assertIn(platform.runnable("vcharon: the sync failed; you are in game: run vcharon "
+        self.assertIn(client_env.runnable("vcharon: the sync failed; you are in game: run vcharon "
                                         "sync game --full --project web again"), out)
         # no next step and no OK line: the sync comes first
         self.assertNotIn("next: start your watcher", out)
@@ -688,7 +689,7 @@ class CreateJoinTest(ChannelCase):
         out = self.ok("join", "game", "--server", "fake-dest")
         self.assertIn("took back game/mac-web", out)
         self.assertEqual(entries.header_of(entries.read_text(
-            os.path.join(member, "MEMBER.md")), "mac-web")["claimer"], platform.claimer("game"))
+            os.path.join(member, "MEMBER.md")), "mac-web")["claimer"], client_env.claimer("game"))
         self.assertEqual(self.run_cli("sync", "game", "--full")[0], 0)
 
 
@@ -768,7 +769,7 @@ class CreateJoinTest(ChannelCase):
         code, _out, err = self.run_cli("sync", "game")
         self.assertEqual(code, 1)
         self.assertIn("too_many_deletes", err)
-        self.assertIn(platform.runnable("vcharon sync game --allow-deletes --project web"), err)
+        self.assertIn(client_env.runnable("vcharon sync game --allow-deletes --project web"), err)
         # one-shot --allow-deletes applies the deletes and leaves channels.d and fingerprint intact
         self.ok("sync", "game", "--allow-deletes")
         with open(sec, "rb") as f:
@@ -1277,13 +1278,13 @@ class FirstLookTest(ChannelCase):
         self.use_box("laptop")
         with failed:
             out = self.ok("create", "game", "--local", "--project", "ui")
-        self.assertIn(platform.runnable(join_cmd.SNAPSHOT_NOT_SAVED % (
+        self.assertIn(client_env.runnable(join_cmd.SNAPSHOT_NOT_SAVED % (
             "No space left on device", "game", "--project ui")), out.splitlines())
         self.assertFalse(os.path.exists(self.snapshot("laptop", "laptop-ui")))
         self.use_box("linux")
         with failed:
             out = self.ok("join", "game", "--local", "--project", "x")
-        self.assertIn(platform.runnable(join_cmd.SNAPSHOT_NOT_SAVED % (
+        self.assertIn(client_env.runnable(join_cmd.SNAPSHOT_NOT_SAVED % (
             "No space left on device", "game", "--project x")), out.splitlines())
         # listed whole, as before
         self.assertIn("  laptop-ui/CHANNEL.md", out.splitlines())
@@ -1301,7 +1302,7 @@ class FirstLookTest(ChannelCase):
         with broken:
             code, out, _err = self.channel("join", "game", "--local", "--project", "x")
         self.assertEqual(code, 0)
-        self.assertIn(platform.runnable(join_cmd.SNAPSHOT_NOT_SAVED % (
+        self.assertIn(client_env.runnable(join_cmd.SNAPSHOT_NOT_SAVED % (
             "the limits broke", "game", "--project x")), out.splitlines())
         self.assertIn("OK  in game as linux-x", out)
         self.assertFalse(os.path.exists(self.snapshot("linux", "linux-x")))
@@ -1394,7 +1395,7 @@ class StaleSkillTest(ChannelCase):
         targets = paths[0] if len(paths) == 1 else "%s and %s" % (", ".join(paths[:-1]), paths[-1])
         head = ("note: your vcharon skill at %s is from another version: " if len(agents) == 1
                 else "note: your vcharon skills at %s are from another version: ")
-        return "  " + head % targets + platform.runnable(
+        return "  " + head % targets + client_env.runnable(
             "vcharon skill install %s" % " ".join("--" + a for a in agents))
 
     def join(self, project="x"):
@@ -1404,7 +1405,7 @@ class StaleSkillTest(ChannelCase):
         self.assertEqual((code, err), (0, ""), out)
         lines = out.splitlines()
         self.assertEqual(lines.pop(-2), join_cmd.ASK_USER, lines)
-        self.assertEqual(lines.pop(-2), platform.runnable(join_cmd.FIRST_CHECK), lines)
+        self.assertEqual(lines.pop(-2), client_env.runnable(join_cmd.FIRST_CHECK), lines)
         return lines
 
     def test_create_notes_a_stale_copy(self):
@@ -1415,7 +1416,7 @@ class StaleSkillTest(ChannelCase):
         self.assertEqual((code, err), (0, ""), out)
         lines = out.splitlines()
         self.assertEqual(lines[-5], self.note("claude"))
-        self.assertTrue(lines[-4].startswith(platform.runnable("  next: ")), lines)
+        self.assertTrue(lines[-4].startswith(client_env.runnable("  next: ")), lines)
         self.assertEqual([l for l in lines if "skill" in l], [self.note("claude")])
 
     def test_join_notes_the_stale_copies(self):
@@ -1423,7 +1424,7 @@ class StaleSkillTest(ChannelCase):
         util.write_skill("codex", util.OLD_SKILL)
         lines = self.join("x")
         self.assertEqual(lines[-3], self.note("codex"))
-        self.assertTrue(lines[-2].startswith(platform.runnable("  next: ")), lines)
+        self.assertTrue(lines[-2].startswith(client_env.runnable("  next: ")), lines)
         util.write_skill("claude", util.OLD_SKILL)
         lines = self.join("y")
         self.assertEqual(lines[-3], self.note("claude", "codex"))
@@ -1440,7 +1441,7 @@ class StaleSkillTest(ChannelCase):
         def quiet():
             lines = self.join(next(projects))
             self.assertEqual([l for l in lines if "skill" in l], [])
-            self.assertTrue(lines[-2].startswith(platform.runnable("  next: ")), lines)
+            self.assertTrue(lines[-2].startswith(client_env.runnable("  next: ")), lines)
 
         # none installed
         quiet()
@@ -1509,22 +1510,22 @@ class FirstCheckTest(ChannelCase):
     def test_a_first_join_of_another_agent(self):
         self.lead(where=("--local",))
         lines = self.lines("join", "game", "--local", "--agent", "opencode")
-        at = lines.index(platform.runnable(join_cmd.FIRST_CHECK))
-        self.assertTrue(lines[at - 1].startswith(platform.runnable("  next: start your "
+        at = lines.index(client_env.runnable(join_cmd.FIRST_CHECK))
+        self.assertTrue(lines[at - 1].startswith(client_env.runnable("  next: start your "
                                                                    "watcher")), lines)
         self.assertEqual(lines[at + 1], join_cmd.ASK_USER)
         # a rejoin, a new session of the same agent, did the check already
-        self.assertNotIn(platform.runnable(join_cmd.FIRST_CHECK),
+        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK),
                          self.lines("join", "game", "--local", "--agent", "opencode"))
 
     def test_claude_code_skips_it(self):
         self.use_box("laptop")
         lines = self.lines("create", "game", "--local", "--project", "ui", "--agent", "claude")
-        self.assertNotIn(platform.runnable(join_cmd.FIRST_CHECK), lines)
-        self.assertTrue(lines[-3].startswith(platform.runnable("  next: ")), lines)
+        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
+        self.assertTrue(lines[-3].startswith(client_env.runnable("  next: ")), lines)
         self.use_box("mac")
         lines = self.lines("join", "game", "--local", "--agent", "claude")
-        self.assertNotIn(platform.runnable(join_cmd.FIRST_CHECK), lines)
+        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
         self.assertEqual(lines[-2], join_cmd.ASK_USER)
 
     def test_a_create_of_another_agent(self):
@@ -1532,26 +1533,26 @@ class FirstCheckTest(ChannelCase):
             lines = self.lines("create", "game", "--local", "--project", "ui")
         # between the watcher's line and the plan's: "that command" is the watcher's; Codex's
         # turn note after it
-        self.assertEqual(lines[-4], platform.runnable(join_cmd.FIRST_CHECK))
-        self.assertTrue(lines[-5].startswith(platform.runnable("  next: ")), lines)
-        self.assertEqual(lines[-3], platform.runnable(join_cmd.KEEP_TURN))
-        self.assertTrue(lines[-2].startswith(platform.runnable("  then post the plan")), lines)
+        self.assertEqual(lines[-4], client_env.runnable(join_cmd.FIRST_CHECK))
+        self.assertTrue(lines[-5].startswith(client_env.runnable("  next: ")), lines)
+        self.assertEqual(lines[-3], client_env.runnable(join_cmd.KEEP_TURN))
+        self.assertTrue(lines[-2].startswith(client_env.runnable("  then post the plan")), lines)
 
     def test_codex_keeps_its_turn_at_every_join(self):
         self.lead(where=("--local",))
-        note = platform.runnable(join_cmd.KEEP_TURN)
+        note = client_env.runnable(join_cmd.KEEP_TURN)
         lines = self.lines("join", "game", "--local", "--agent", "codex")
         at = lines.index(note)
-        self.assertEqual(lines[at - 1], platform.runnable(join_cmd.FIRST_CHECK))
+        self.assertEqual(lines[at - 1], client_env.runnable(join_cmd.FIRST_CHECK))
         # a rejoin is a new session, whose turn can end idle again
         lines = self.lines("join", "game", "--local", "--agent", "codex")
         self.assertIn(note, lines)
         self.assertTrue(lines[lines.index(note) - 1].startswith(
-            platform.runnable("  next: start your watcher")), lines)
+            client_env.runnable("  next: start your watcher")), lines)
 
     def test_only_codex_gets_the_turn_note(self):
         self.lead(where=("--local",))
-        self.assertNotIn(platform.runnable(join_cmd.KEEP_TURN),
+        self.assertNotIn(client_env.runnable(join_cmd.KEEP_TURN),
                          self.lines("join", "game", "--local", "--agent", "opencode"))
 
 
@@ -1750,14 +1751,14 @@ class ReviewTest(ChannelCase):
         os.remove(os.path.join(own, "MEMBER.md"))
         _code, out, err = self.run_cli("sync", "game", "--role", "b")
         fix = next(l for l in err.splitlines() if l.startswith("  fix: "))
-        self.assertEqual(fix, "  fix: " + platform.runnable(
+        self.assertEqual(fix, "  fix: " + client_env.runnable(
             "vcharon join game --server fake-dest --project web --role b takes its files "
             "back from the server (a rejoin); MEMBER.md is vcharon's: to drop other files, delete "
             "them one by one and keep it"))
         # followed as printed: it takes back mac-web-b, and claims nothing new
         command = fix.split("fix: ", 1)[1]
-        self.assertTrue(command.startswith(platform.self_command() + " join "), command)
-        argv = command[len(platform.self_command()):].split(" takes ")[0].split()
+        self.assertTrue(command.startswith(client_env.self_command() + " join "), command)
+        argv = command[len(client_env.self_command()):].split(" takes ")[0].split()
         out = self.ok(*argv)
         self.assertIn("  took back game/mac-web-b", out)
         self.assertFalse(os.path.exists(os.path.join(self.root, "game", "mac-web")))
@@ -1766,7 +1767,7 @@ class ReviewTest(ChannelCase):
         # the gone-channel hint too
         shutil.rmtree(os.path.join(self.root, "game"))
         _code, out, err = self.run_cli("sync", "game", "--role", "b")
-        self.assertIn(" fix: %s\n" % platform.runnable(
+        self.assertIn(" fix: %s\n" % client_env.runnable(
             membership.CHANNEL_GONE_HINT % ("game", "--project web --role b")), err)
 
     # --- leave: the server checked first, one entry ---
@@ -1780,8 +1781,8 @@ class ReviewTest(ChannelCase):
             self.assertEqual(self.refusal("leave", "game"),
                              ("ERROR channel: fake-dest isn't the server game is on (its machine "
                               "id is %s, the record's %s, both hashed)"
-                              % (platform.shown_machine(OTHER_MACHINE),
-                                 platform.shown_machine(TEST_MACHINE_ID)),
+                              % (client_env.shown_machine(OTHER_MACHINE),
+                                 client_env.shown_machine(TEST_MACHINE_ID)),
                               "check the alias"))
         self.assertTrue(os.path.isdir(self.local))
         self.assertTrue(os.path.exists(membership.record_path("game", "mac-web")))

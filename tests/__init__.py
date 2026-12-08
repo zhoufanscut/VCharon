@@ -47,7 +47,7 @@ for _name in ("VCHARON_HOME", "VCHARON_CHANNELS_ROOT"):
 # resolved: the shared root refuses a link above it, and TMPDIR may be reached through one
 os.environ["VCHARON_SHARED_ROOT"] = os.path.realpath(os.path.join(_sandbox, "shared"))
 
-from vcharon import channels, fsops, platform, skill
+from vcharon import channels, client_env, fsops, platform, skill
 
 
 def _under(path, top):
@@ -74,7 +74,9 @@ def _guarded(fn):
     return check
 
 
-for _module, _names in ((platform, ("config_path", "state_dir", "log_dir", "joined_dir")),
+for _module, _names in ((platform, ("state_dir",)),
+                        (client_env, ("config_path", "log_dir", "joined_dir")),
+                        (fsops, ("shared_top",)),
                         (channels, ("root_path", "shared_root")), (skill, ("path", "root"))):
     for _name in _names:
         setattr(_module, _name, _guarded(getattr(_module, _name)))

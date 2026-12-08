@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channels, charter, entries, membership, platform, state, sync
+from vcharon import channels, charter, client_env, entries, membership, state, sync
 from vcharon.channel_cmd import lead_cmd
 from vcharon.mailbox import watch
 
@@ -170,7 +170,7 @@ class OfferTest(LeadCase):
         self.assertIn("  posted PLAN mac-web#", out)
         self.assertIn("  posted LEADER mac-web#", out)
         self.assertEqual(out.splitlines()[-2:], [
-            platform.runnable("  next: tell your user you lead game now (term 2); then start "
+            client_env.runnable("  next: tell your user you lead game now (term 2); then start "
                               "your watcher again (vcharon guide lead): vcharon watch game "
                               "--until-change --project web"),
             "OK  you lead game (term 2)"])
@@ -342,7 +342,7 @@ class TakeTest(LeadCase):
     def test_no_offer(self):
         self.assertEqual(self.refusal("lead", "game"), (
             "ERROR channel: laptop-ui hasn't offered you the lead of game",
-            platform.runnable("ask laptop-ui to offer it to you: the leader runs vcharon lead "
+            client_env.runnable("ask laptop-ui to offer it to you: the leader runs vcharon lead "
                               "game --to @mac-web ; if the leader is gone, ask your user")))
         # an offer to another member, then one to this: the latest counts
         self.offer("@win-web")
@@ -375,7 +375,7 @@ class TakeTest(LeadCase):
         got, _out, err = self.run_cli("lead", "game")
         self.assertEqual(got, 1)
         self.assertIn("ERROR channel: your watcher of mac-web in game is running", err)
-        self.assertIn("stop the watcher with %s" % platform.runnable("vcharon watch game --stop "
+        self.assertIn("stop the watcher with %s" % client_env.runnable("vcharon watch game --stop "
                                                                     "--project web"), err)
         release(child)
         self.assertEqual(self.listed()["leader"], "laptop-ui")
@@ -388,7 +388,7 @@ class TakeTest(LeadCase):
         with mock.patch.object(membership, "write_record", side_effect=OSError(5, "boom")):
             got, out, _err = self.run_cli("lead", "game")
         self.assertNotEqual(got, 0)
-        self.assertEqual(out.splitlines()[-1], platform.runnable(
+        self.assertEqual(out.splitlines()[-1], client_env.runnable(
             "  note: you lead game at the server now (term 2), but the takeover stopped before "
             "its end: once the error below is dealt with, run: vcharon lead game --project web "
             "again"))
@@ -677,7 +677,7 @@ class WatchTermsTest(ChannelCase):
                       "are a member now; only win closes", lines)
         # the new leader's CLOSED tells the former one to leave
         i = lines.index("to all: win#12 — CLOSED  (win/RESULTS.md)")
-        self.assertEqual(lines[i + 1], platform.runnable(
+        self.assertEqual(lines[i + 1], client_env.runnable(
             watch.CLOSED_NEXT % ("game", flags, "game", flags)))
 
     def test_the_offer(self):
@@ -688,7 +688,7 @@ class WatchTermsTest(ChannelCase):
             "mac/RESULTS.md": b"# RESULTS\n" + entry("mac", 3, "HANDOFF", to="@me",
                                                     header=[("lead", "me")])}))
         flags = "<the --project and --role that make me>"
-        offer = platform.runnable("  next: lead offers you the lead of game: stop your watcher "
+        offer = client_env.runnable("  next: lead offers you the lead of game: stop your watcher "
                                   "if it runs (vcharon watch game --stop %s), then run: vcharon "
                                   "lead game %s ; then tell your user" % (flags, flags))
         # only the leader's, and only one naming this member

@@ -7,7 +7,7 @@ import os
 import unittest
 from unittest import mock
 
-from vcharon import channels, entries, membership, platform
+from vcharon import channels, client_env, entries, membership
 from vcharon.proto import VCharonError
 
 from tests.util import (
@@ -173,7 +173,7 @@ class ListFixTest(ChannelCase):
 
     def setUp(self):
         ChannelCase.setUp(self)
-        patcher = mock.patch.object(platform, "self_command", lambda *a, **kw: SPELLED)
+        patcher = mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED)
         patcher.start()
         self.addCleanup(patcher.stop)
 

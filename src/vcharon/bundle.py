@@ -89,6 +89,7 @@ SERVER = (
     "vcharon.plugins",
     "vcharon.plugins.dir",
     "vcharon.plugins.path",
+    "vcharon.proc",
     "vcharon.proto",
     "vcharon.stage",
 )

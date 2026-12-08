@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 import vcharon
-from vcharon import bundle, helper, platform, proto, ssh
+from vcharon import bundle, client_env, helper, platform, proto, ssh
 from vcharon.proto import VCharonError
 
 from tests.util import TEST_MACHINE_ID, FakeSshCase, helper_override, package_source
@@ -553,7 +553,7 @@ class SessionTest(FakeSshCase):
         self.assertIn("9.9.9", err.message)
         self.assertIn("bundling", err.hint)
         # the hello it quotes has the server's machine id hashed
-        self.assertIn('"machine": "%s"' % platform.shown_machine(TEST_MACHINE_ID), err.message)
+        self.assertIn('"machine": "%s"' % client_env.shown_machine(TEST_MACHINE_ID), err.message)
         self.assertNotIn(TEST_MACHINE_ID[:12], err.message)
 
     def test_a_reply_out_of_step_hides_the_machine_id(self):
@@ -562,7 +562,7 @@ class SessionTest(FakeSshCase):
         err = self.failure(s.call, "claimish")
         self.assertEqual(err.code, "protocol")
         self.assertIn("expected the reply to claimish", err.message)
-        self.assertIn('"machine": "%s"' % platform.shown_machine(TEST_MACHINE_ID), err.message)
+        self.assertIn('"machine": "%s"' % client_env.shown_machine(TEST_MACHINE_ID), err.message)
         self.assertNotIn(TEST_MACHINE_ID[:12], err.message)
 
     # 16

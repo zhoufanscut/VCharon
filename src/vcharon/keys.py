@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from . import fsops, platform, ssh
+from . import platform, proc, ssh, ssh_probe
 from .proto import VCharonError
 
 KEY_EXAMPLE = "for example: vcharon key devbox"
@@ -40,11 +40,11 @@ def agent_state(settings):
     out), and ("error", <why>) when ssh-add can't be started."""
     argv = ssh.ssh_add_prefix(settings) + ["-l"]
     try:
-        ran = fsops.run(argv, timeout=10)
+        ran = proc.run(argv, timeout=10)
     except OSError as e:
         return "error", "couldn't start %s: %s" % (argv[0], e.strerror or e)
     if ran.rc == 0:
-        lines = [line for line in fsops.child_text(ran.out).splitlines()
+        lines = [line for line in proc.child_text(ran.out).splitlines()
                  if line.strip()]
         return "keys", len(lines)
     if ran.rc == 1:
@@ -175,7 +175,7 @@ def _tool(settings, key_file, agent, say, log):
     say("  run        %s" % show_argv(argv))
     log.info("running ssh-add on the terminal; vcharon never sees the passphrase")
     try:
-        rc = fsops.run_terminal(argv)
+        rc = proc.run_terminal(argv)
     except OSError as e:
         raise VCharonError("config", "couldn't start %s: %s" % (argv[0], e.strerror or e),
                            hint=ssh.START_HINT)
@@ -214,13 +214,13 @@ def unlock(settings, dest, key_file, log, say):
         say("  key        %s: given with --key" % ssh.shown(key_file))
         tool = key_file
     else:
-        probe = ssh.verbose_probe(settings, dest, log)
+        probe = ssh_probe.verbose_probe(settings, dest, log)
         ok = probe.rc == 0
-        if not ok and not ssh.denied(probe):
+        if not ok and not ssh_probe.denied(probe):
             # host key, network, no Python, a timeout: nothing a key can fix
             raise probe.error
-        key = ssh.probe_key(probe)
-        kind = ssh.key_kind(key) if key is not None else None
+        key = ssh_probe.probe_key(probe)
+        kind = ssh_probe.key_kind(key) if key is not None else None
         if key is None:
             if not ok:
                 raise no_key_error(dest, state)

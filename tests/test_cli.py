@@ -23,6 +23,7 @@ from vcharon import (
     VERSION,
     bundle,
     cli,
+    client_env,
     command,
     doctor,
     fsops,
@@ -140,7 +141,7 @@ class CliTest(FakeSshCase):
                          + r"\Z")
         # hashed, as doctor shows the server's own: never the raw id, nor in the -v log
         self.assertEqual(lines[3], "  machine  id %s (hashed)"
-                         % platform.shown_machine(TEST_MACHINE_ID))
+                         % client_env.shown_machine(TEST_MACHINE_ID))
         self.assertNotIn(TEST_MACHINE_ID, out)
         self.assertRegex(lines[4], r"\A  connect  \d+\.\d\d s  \(ssh start to hello, bundle "
                          r"sent\)\Z")
@@ -153,7 +154,7 @@ class CliTest(FakeSshCase):
             text = f.read()
         self.assertIn("vcharon %s ping fake-dest" % VERSION, text)
         self.assertIn("ping OK", text)
-        self.assertIn('"machine": "%s"' % platform.shown_machine(TEST_MACHINE_ID), text)
+        self.assertIn('"machine": "%s"' % client_env.shown_machine(TEST_MACHINE_ID), text)
         self.assertNotIn(TEST_MACHINE_ID, text)
         # the server kept the bundle: the next connection doesn't send it
         code, out, err = self.run_cli("ping", "fake-dest")
@@ -186,7 +187,7 @@ class CliTest(FakeSshCase):
                          "(Permission denied)")
         self.assertIn("  | Permission denied (publickey).", lines)
         # the command as this box runs vcharon
-        self.assertIn(platform.runnable("  fix: add your key to the server, or run: vcharon key "
+        self.assertIn(client_env.runnable("  fix: add your key to the server, or run: vcharon key "
                                         "fake-dest"), lines)
         self.assertIn("  log: %s" % os.path.join(self.vcharon_home, "logs", "vcharon.log"), lines)
 
@@ -267,7 +268,7 @@ class CliTest(FakeSshCase):
                 self.assertEqual((code, out), (3, ""))
                 self.assertEqual(err.splitlines()[:2], [
                     "ERROR config: unrecognized arguments: %s" % word,
-                    "  fix: %s" % platform.runnable(fix)])
+                    "  fix: %s" % client_env.runnable(fix)])
 
     def test_no_abbreviations(self):
         # a prefix of a flag is no flag: it would become part of the contract
@@ -331,7 +332,7 @@ class CliTest(FakeSshCase):
                 lines = err.splitlines()
                 self.assertTrue(lines[0].startswith("ERROR config: unrecognized arguments:"),
                                 lines)
-                self.assertEqual(lines[1], "  fix: " + platform.runnable(want_fix))
+                self.assertEqual(lines[1], "  fix: " + client_env.runnable(want_fix))
 
 
 def verb_parsers(parser, path=()):
@@ -445,7 +446,7 @@ class ShowErrorTest(unittest.TestCase):
         self.assertEqual(run.out, [
             "ERROR permission: %s: Permission denied" % short,
             "  | ssh said %s" % short,
-            "  fix: %s" % platform.runnable("check %s" % lock),
+            "  fix: %s" % client_env.runnable("check %s" % lock),
             "  log: ~%s" % log_path[len(tmp):]])
         with open(log_path, encoding="utf-8") as f:
             logged = f.read()
@@ -468,7 +469,7 @@ class ShowErrorTest(unittest.TestCase):
                                         platform.prose_hint(fsops.SANDBOX_HINT, state_dir)))
             run.show_error(fsops.unsafe_dir("the state dir", "is writable by others", state_dir))
         self.assertEqual(run.out[1], "  fix: %s"
-                         % platform.runnable(fsops.SANDBOX_HINT % short))
+                         % client_env.runnable(fsops.SANDBOX_HINT % short))
         self.assertEqual(run.out[4], "  fix: %s" % (fsops.MODE_HINT % state_dir))
         with open(log_path, encoding="utf-8") as f:
             logged = f.read()
@@ -724,8 +725,8 @@ class JobTest(FakeSshCase):
                                  'source: {"end": "remote", "kind": "dir", "machine": "%s", '
                                  '"path": "%s"}, now {"end": "remote", "kind": "dir", '
                                  '"machine": "%s", "path": "%s"}'
-                         % (platform.shown_machine(TEST_MACHINE_ID), json_inner(path),
-                            platform.shown_machine("f" * 32), json_inner(path)))
+                         % (client_env.shown_machine(TEST_MACHINE_ID), json_inner(path),
+                            client_env.shown_machine("f" * 32), json_inner(path)))
         self.assertIn(RESET_HINT, err)
         self.assertEqual(read_tree(back), before)
         self.assertEqual(out, ["vcharon: pull  fake-dest:outbox -> %s" % back])
@@ -741,8 +742,8 @@ class JobTest(FakeSshCase):
         self.assertEqual(err[0], 'ERROR state_mismatch: the state of push was saved for another '
                                  'target: {"end": "remote", "machine": "%s", "root": "%s"}, now '
                                  '{"end": "remote", "machine": "%s", "root": "%s"}'
-                         % (platform.shown_machine(TEST_MACHINE_ID), json_inner(root),
-                            platform.shown_machine("f" * 32), json_inner(root)))
+                         % (client_env.shown_machine(TEST_MACHINE_ID), json_inner(root),
+                            client_env.shown_machine("f" * 32), json_inner(root)))
         self.assertNotIn("new.txt", read_tree(self.inbox))
 
     @unittest.skipUnless(os.name == "posix", "needs symlinks")
@@ -982,7 +983,7 @@ class JobTest(FakeSshCase):
         self.assertEqual(lines[2:], [
             '  source    {"end": "local", "kind": "dir", "path": "%s"}' % json_inner(self.src),
             '  target    {"end": "remote", "machine": "%s", "root": "%s"}'
-            % (platform.shown_machine(TEST_MACHINE_ID), json_inner(root)),
+            % (client_env.shown_machine(TEST_MACHINE_ID), json_inner(root)),
             "  sent      3 files, 2 dirs",
             "removed %s" % state.path("push")])
         self.assertFalse(os.path.exists(state.path("push")))
@@ -1320,7 +1321,7 @@ class MultiJobTest(FakeSshCase):
                          ["ERROR %s: state_mismatch: the server fake-dest has no machine id, so "
                           "vcharon can't tie the state of %s to it" % (name, name)
                           for name in "ab"])
-        self.assertIn("  fix: " + platform.runnable(ssh.NO_MACHINE_HINT), err.splitlines())
+        self.assertIn("  fix: " + client_env.runnable(ssh.NO_MACHINE_HINT), err.splitlines())
         self.assertFalse(os.path.exists(state.path("a")))
         self.assertFalse(os.path.exists(state.path("b")))
         self.assertEqual((self.inbox("a"), self.inbox("b")), ({}, {}))
@@ -1579,7 +1580,7 @@ class RepeatTest(FakeSshCase):
         def kill_parent():
             gone.append(True)
 
-        with mock.patch.object(platform, "is_frozen", return_value=True), \
+        with mock.patch.object(client_env, "is_frozen", return_value=True), \
                 mock.patch.object(install, "Parent", Parent):
             code, lines, err, _ = self.repeat("a", "b", between=[kill_parent])
         self.assertEqual((code, err), (install.EXIT_ORPHANED, ""))
@@ -1606,7 +1607,7 @@ class RepeatTest(FakeSshCase):
     def test_an_unexpected_error_in_a_binary_after_a_swap(self):
         swap = self.code_file()
         with self.crash_in_round_two(swap), \
-                mock.patch.object(platform, "is_frozen", return_value=True):
+                mock.patch.object(client_env, "is_frozen", return_value=True):
             code, lines, err, _ = self.repeat("a", "b", between=[lambda: None] * 3)
         self.assertEqual((code, err), (install.EXIT_UPDATED, ""))
         # not a round's ERROR line: the watcher would take it for one
@@ -1618,7 +1619,7 @@ class RepeatTest(FakeSshCase):
     def test_an_unexpected_error_without_a_swap_is_a_rounds_error(self):
         self.code_file()
         with self.crash_in_round_two(None), \
-                mock.patch.object(platform, "is_frozen", return_value=True):
+                mock.patch.object(client_env, "is_frozen", return_value=True):
             code, lines, err, _ = self.repeat("a", "b", between=[lambda: None] * 2)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(lines[0], "ROUND 0")
@@ -2171,7 +2172,7 @@ class MailboxTest(FakeSshCase):
         self.assertEqual([l for l in err.splitlines() if l.startswith(("ERROR", "  fix"))][:2], [
             "ERROR mb.windows.up: not_found: the own folder %s has no MEMBER.md, which "
             "mb.windows.up has sent: it was emptied or replaced" % self.own,
-            "  fix: " + platform.runnable(
+            "  fix: " + client_env.runnable(
                 "vcharon join mb --server fake-dest --project p takes its files back from the "
                 "server (a rejoin); MEMBER.md is vcharon's: to drop other files, delete them one "
                 "by one and keep it")])
@@ -2183,7 +2184,7 @@ class MailboxTest(FakeSshCase):
         self.assertEqual(err.splitlines()[:2], [
             "ERROR channel: your own folder %s has no MEMBER.md: forgetting what up has sent "
             "would leave it so" % self.own,
-            "  fix: " + platform.runnable(REJOIN)])
+            "  fix: " + client_env.runnable(REJOIN)])
         self.assertTrue(os.path.exists(state.path("mb.windows.up")))
         # the reset itself: after it, an empty own folder is fine (allow_empty) and up, with
         # no state, deletes nothing
@@ -2210,7 +2211,7 @@ class MailboxTest(FakeSshCase):
         self.assertEqual(err.splitlines()[:2], [
             "ERROR not_found: the root %s doesn't exist"
             % self.server_shows(os.path.join(self.server, "windows")),
-            "  fix: " + platform.runnable(sync.CHANNEL_GONE_HINT % ("mb", "--project p"))])
+            "  fix: " + client_env.runnable(sync.CHANNEL_GONE_HINT % ("mb", "--project p"))])
         # the job's log keeps the plain text: read later, maybe on another box
         with open(os.path.join(self.vcharon_home, "logs", "mb.windows.up.log"),
                   encoding="utf-8") as f:
@@ -2329,7 +2330,7 @@ class MailboxTest(FakeSshCase):
         shown = "ERROR mb.windows.%s: %s" % (job, error[len("ERROR "):])
         self.assertIn(shown, lines)
         # the console spells a command as this install runs vcharon; the log keeps it plain
-        self.assertEqual(lines[lines.index(shown) + 1], platform.runnable(fix))
+        self.assertEqual(lines[lines.index(shown) + 1], client_env.runnable(fix))
         # the watcher's line: vcharon's first stderr line
         self.assertEqual(lines[0], shown)
         self.assertEqual(sum(1 for line in lines if "fix:" in line), 1, err)
@@ -2545,10 +2546,10 @@ class MailboxTest(FakeSshCase):
             self.assertEqual(errors, [
                 "ERROR mb.windows.up: not_found: the root %s doesn't exist"
                 % self.server_shows(os.path.join(self.server, "windows")),
-                "  fix: " + platform.runnable(sync.CHANNEL_GONE_HINT % ("mb", "--project p")),
+                "  fix: " + client_env.runnable(sync.CHANNEL_GONE_HINT % ("mb", "--project p")),
                 "ERROR mb.windows.down: not_found: %s doesn't exist"
                 % self.server_shows(self.server),
-                "  fix: " + platform.runnable(sync.CHANNEL_GONE_HINT % ("mb", "--project p"))])
+                "  fix: " + client_env.runnable(sync.CHANNEL_GONE_HINT % ("mb", "--project p"))])
             self.assertNotIn(stage.ROOT_HINT, err)
             self.assertFalse(os.path.exists(self.server))
 
@@ -2588,7 +2589,7 @@ class MailboxTest(FakeSshCase):
                 line for job in ("up", "down") for line in (
                     "ERROR mb.windows.%s: not_found: the mailbox's own folder %s is gone, but "
                     "mb.windows.up has sent files from it" % (job, self.own),
-                    "  fix: " + platform.runnable(REJOIN))])
+                    "  fix: " + client_env.runnable(REJOIN))])
             self.assertFalse(os.path.exists(self.local))
             self.assertEqual(read_tree(os.path.join(self.server, "windows")),
                              {"MEMBER.md": MEMBER, "RESULTS.md": b"results"})
@@ -2667,7 +2668,7 @@ class MailboxTest(FakeSshCase):
         self.assertEqual(code, 1, out)
         fails = [l.strip() for l in out.splitlines() if l.startswith("  FAIL")]
         self.assertEqual(len(fails), 2, out)
-        self.assertEqual(out.count("fix: " + platform.runnable(
+        self.assertEqual(out.count("fix: " + client_env.runnable(
             sync.CHANNEL_GONE_HINT % ("mb", "--project p"))), 2, out)
         self.assertNotIn(stage.ROOT_HINT, out)
         # once up has sent files, a missing own folder is a FAIL

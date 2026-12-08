@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 from importlib import resources
 
-from .. import fsops, platform
+from .. import client_env, fsops, platform
 from ..proto import VCharonError
 
 NAME = "vcharon"
@@ -120,7 +120,7 @@ def stale_note():
     # the home as ~ in the paths, not in the fix's command
     head = ((STALE if len(stale) == 1 else STALE_MANY)
             % _join_paths([platform.tilde(t) for _, t in stale]))
-    return head + platform.runnable(FIX % " ".join("--" + a for a, _ in stale))
+    return head + client_env.runnable(FIX % " ".join("--" + a for a, _ in stale))
 
 
 def install(agents, say, *, create=True):

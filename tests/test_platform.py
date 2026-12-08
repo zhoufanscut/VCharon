@@ -18,7 +18,7 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import platform, proto
+from vcharon import client_env, fsops, platform, proc, proto
 from vcharon.proto import VCharonError
 
 import tests
@@ -44,12 +44,12 @@ class PathsTest(PatchedCase):
     def test_vcharon_home(self):
         for osn in ("linux", "darwin"):
             self.patch(on(osn, VCHARON_HOME="/tmp/fh", HOME="/home/me"))
-            self.assertEqual(platform.config_path(), "/tmp/fh/vcharon.ini")
+            self.assertEqual(client_env.config_path(), "/tmp/fh/vcharon.ini")
             self.assertEqual(platform.state_dir(), "/tmp/fh/state")
-            self.assertEqual(platform.log_dir(), "/tmp/fh/logs")
+            self.assertEqual(client_env.log_dir(), "/tmp/fh/logs")
         self.patch(on("windows", VCHARON_HOME="D:\\fh"))
-        self.assertEqual(platform.config_path(), "D:\\fh\\vcharon.ini")
-        self.assertEqual(platform.log_dir(), "D:\\fh\\logs")
+        self.assertEqual(client_env.config_path(), "D:\\fh\\vcharon.ini")
+        self.assertEqual(client_env.log_dir(), "D:\\fh\\logs")
 
     def test_relative_vcharon_home_is_refused(self):
         # a relative folder would follow the current directory, so each command is refused;
@@ -59,8 +59,8 @@ class PathsTest(PatchedCase):
                 patcher = mock.patch.dict(os.environ, {"VCHARON_HOME": value})
                 patcher.start()
                 self.addCleanup(patcher.stop)
-                for where in (platform.config_path, platform.state_dir, platform.log_dir,
-                              platform.joined_dir):
+                for where in (client_env.config_path, platform.state_dir, client_env.log_dir,
+                              client_env.joined_dir):
                     with self.assertRaises(VCharonError) as cm:
                         where()
                     self.assertEqual(cm.exception.code, "config")
@@ -79,7 +79,7 @@ class PathsTest(PatchedCase):
         self.addCleanup(patcher.stop)
         want = os.path.join(home, "vc", "state")
         self.assertEqual(os.path.normpath(platform.state_dir()), want)
-        self.assertEqual(os.path.normpath(platform.config_path()),
+        self.assertEqual(os.path.normpath(client_env.config_path()),
                          os.path.join(home, "vc", "vcharon.ini"))
 
     def test_standard_dirs(self):
@@ -105,8 +105,8 @@ class PathsTest(PatchedCase):
             with self.subTest(os=osn, env=env), contextlib.ExitStack() as stack:
                 for patcher in on(osn, **env):
                     stack.enter_context(patcher)
-                self.assertEqual((platform.config_path(), platform.state_dir(),
-                                  platform.log_dir()), want)
+                self.assertEqual((client_env.config_path(), platform.state_dir(),
+                                  client_env.log_dir()), want)
 
 
 class TildeTest(PatchedCase):
@@ -231,7 +231,7 @@ class SshPathTest(PatchedCase):
     def test_posix(self):
         for osn in ("linux", "darwin"):
             self.patch(on(osn))
-            self.assertEqual(platform.default_ssh_path(), "/usr/bin/ssh")
+            self.assertEqual(client_env.default_ssh_path(), "/usr/bin/ssh")
 
     def test_windows(self):
         # (SystemRoot, a 32-bit Python on 64-bit Windows) -> the path
@@ -242,21 +242,21 @@ class SshPathTest(PatchedCase):
             env = {"SystemRoot": root} if root else {}
             with self.subTest(root=root, wow64=wow64), contextlib.ExitStack() as stack:
                 for patcher in on("windows", **env) + [
-                        mock.patch.object(platform, "is_wow64", return_value=wow64)]:
+                        mock.patch.object(client_env, "is_wow64", return_value=wow64)]:
                     stack.enter_context(patcher)
-                self.assertEqual(platform.default_ssh_path(), want)
+                self.assertEqual(client_env.default_ssh_path(), want)
 
     def test_is_wow64(self):
         real = struct.calcsize
         with mock.patch.dict(os.environ, {"PROCESSOR_ARCHITEW6432": "AMD64"}, clear=True):
             with mock.patch.object(struct, "calcsize",
                                    lambda fmt: 4 if fmt == "P" else real(fmt)):
-                self.assertTrue(platform.is_wow64())
-            self.assertEqual(platform.is_wow64(), real("P") == 4)
+                self.assertTrue(client_env.is_wow64())
+            self.assertEqual(client_env.is_wow64(), real("P") == 4)
         with (mock.patch.dict(os.environ, {}, clear=True),
               mock.patch.object(struct, "calcsize",
                                 lambda fmt: 4 if fmt == "P" else real(fmt))):
-            self.assertFalse(platform.is_wow64())
+            self.assertFalse(client_env.is_wow64())
 
 
 class CapsTest(PatchedCase):
@@ -341,11 +341,10 @@ class FilesTest(unittest.TestCase):
         out = ('    "IOPlatformUUID" = "%s"\n' % uuid).encode()
         with mock.patch.object(platform, "os_name", return_value="darwin"), \
                 mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch.object(platform.fsops, "run",
-                                   return_value=platform.fsops.Ran(0, out, b"")):
+            with mock.patch.object(proc, "run", return_value=proc.Ran(0, out, b"")):
                 self.assertEqual(platform.machine_id(missing), hashed)
             # no ioreg at all
-            with mock.patch.object(platform.fsops, "run", side_effect=FileNotFoundError(2, "x")):
+            with mock.patch.object(proc, "run", side_effect=FileNotFoundError(2, "x")):
                 self.assertIsNone(platform.machine_id(missing))
         module = types.ModuleType("winreg")
         module.HKEY_LOCAL_MACHINE, module.KEY_READ, module.KEY_WOW64_64KEY = 7, 1, 256
@@ -376,14 +375,13 @@ class FilesTest(unittest.TestCase):
         out = (b'+-o J314sAP  <class IOPlatformExpertDevice, id 0x100000202>\n  {\n'
                b'    "IOPlatformSerialNumber" = "XYZ"\n'
                b'    "IOPlatformUUID" = "4C4C4544-0042-3510-8051-B4C04F4D4D32"\n  }\n')
-        with mock.patch.object(platform.fsops, "run",
-                               return_value=platform.fsops.Ran(0, out, b"")) as run:
+        with mock.patch.object(proc, "run", return_value=proc.Ran(0, out, b"")) as run:
             self.assertEqual(platform._ioreg_uuid(), "4C4C4544-0042-3510-8051-B4C04F4D4D32")
         self.assertEqual(run.call_args[0], (["/usr/sbin/ioreg", "-rd1", "-c",
                                              "IOPlatformExpertDevice"], 5))
-        for ran in (platform.fsops.Ran(1, out, b""), platform.fsops.Ran(None, out, b""),
-                    platform.fsops.Ran(0, b"no uuid here", b"")):
-            with mock.patch.object(platform.fsops, "run", return_value=ran):
+        for ran in (proc.Ran(1, out, b""), proc.Ran(None, out, b""),
+                    proc.Ran(0, b"no uuid here", b"")):
+            with mock.patch.object(proc, "run", return_value=ran):
                 self.assertIsNone(platform._ioreg_uuid())
 
     def test_machine_guid(self):
@@ -417,55 +415,43 @@ class FilesTest(unittest.TestCase):
 
     def test_shown_machine(self):
         mid = "3ac29748d7984ad7ba3568bd550567f5"
-        shown = platform.shown_machine(mid)
+        shown = client_env.shown_machine(mid)
         # one id, one text, every time: doctor's line on the server matches ping's on a client
-        self.assertEqual(shown, platform.shown_machine(mid))
+        self.assertEqual(shown, client_env.shown_machine(mid))
         self.assertRegex(shown, r"\A[0-9a-f]{12}\Z")
         self.assertNotIn(mid[:8], shown)
-        self.assertNotEqual(shown, platform.shown_machine("f" * 32))
-        self.assertIsNone(platform.shown_machine(None))
-        self.assertIsNone(platform.shown_machine(""))
+        self.assertNotEqual(shown, client_env.shown_machine("f" * 32))
+        self.assertIsNone(client_env.shown_machine(None))
+        self.assertIsNone(client_env.shown_machine(""))
         # not the client id's hash, nor a claimer made from it: a shown id can't be matched
         # against a MEMBER.md
         cid = hashlib.sha256(("vcharon:" + mid).encode()).hexdigest()[:32]
         self.assertFalse(cid.startswith(shown))
-        with mock.patch.object(platform, "client_id", return_value=(cid, platform.FROM_MACHINE)):
+        with mock.patch.object(client_env, "client_id",
+                               return_value=(cid, client_env.FROM_MACHINE)):
             for channel in ("game", "vcharon", "vcharon shown machine"):
-                self.assertFalse(platform.claimer(channel).startswith(shown), channel)
+                self.assertFalse(client_env.claimer(channel).startswith(shown), channel)
         # a document's "machine" only, in a copy
         doc = {"end": "remote", "machine": mid, "root": "/srv"}
-        self.assertEqual(platform.shown_doc(doc), {"end": "remote", "machine": shown,
-                                                   "root": "/srv"})
+        self.assertEqual(client_env.shown_doc(doc), {"end": "remote", "machine": shown,
+                                                     "root": "/srv"})
         self.assertEqual(doc["machine"], mid)
-        self.assertEqual(platform.shown_doc({"machine": None}), {"machine": None})
-        self.assertEqual(platform.shown_doc(["x"]), ["x"])
+        self.assertEqual(client_env.shown_doc({"machine": None}), {"machine": None})
+        self.assertEqual(client_env.shown_doc(["x"]), ["x"])
         # a reply's result, one level down
-        self.assertEqual(platform.shown_doc({"t": "ok", "result": [{"machine": mid}]}),
+        self.assertEqual(client_env.shown_doc({"t": "ok", "result": [{"machine": mid}]}),
                          {"t": "ok", "result": [{"machine": shown}]})
 
     def test_no_machine_hint(self):
         for osn, want in (("linux", None), ("darwin", "IOPlatformUUID"),
                           ("windows", "MachineGuid")):
             with mock.patch.object(platform, "os_name", return_value=osn):
-                hint = platform.no_machine_hint()
+                hint = client_env.no_machine_hint()
             if want is None:
                 self.assertIsNone(hint)
             else:
                 self.assertIn(want, hint)
                 self.assertTrue(hint.endswith("ask your user"), hint)
-
-    def test_distro(self):
-        a = self.file("a", 'NAME="Debian GNU/Linux"\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n'
-                           "ID=debian\n")
-        b = self.file("b", "PRETTY_NAME='Other OS'\n")
-        c = self.file("c", "PRETTY_NAME=Plain\n")
-        none = self.file("none", "NAME=x\n")
-        missing = os.path.join(self.tmp, "missing")
-        self.assertEqual(platform.distro((missing, a, b)), "Debian GNU/Linux 13 (trixie)")
-        self.assertEqual(platform.distro((b,)), "Other OS")
-        self.assertEqual(platform.distro((c,)), "Plain")
-        self.assertIsNone(platform.distro((none, a)))
-        self.assertIsNone(platform.distro((missing,)))
 
     def test_os_release(self):
         a = self.file("a", 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nVERSION_ID="13"\n'
@@ -497,7 +483,7 @@ class FilesTest(unittest.TestCase):
                 ({"distro_id": 13, "distro_version": 13},
                  text + "its os-release names no distro (no ID=)")):
             with self.subTest(hello=hello):
-                self.assertEqual(platform.distro_warning(hello), want)
+                self.assertEqual(client_env.distro_warning(hello), want)
 
     def test_os_release_to_the_warning(self):
         # a server's os-release file, through the hello's fields (helper.hello), to doctor's
@@ -532,7 +518,7 @@ class FilesTest(unittest.TestCase):
                 hello = {"distro": release.get("PRETTY_NAME"), "distro_id": release.get("ID"),
                          "distro_version": release.get("VERSION_ID")}
                 self.assertEqual((hello["distro_id"], hello["distro_version"]), fields)
-                self.assertEqual(platform.distro_warning(hello), warning)
+                self.assertEqual(client_env.distro_warning(hello), warning)
 
     def test_small_facts(self):
         self.assertIn(platform.os_name(), ("linux", "darwin", "windows"))
@@ -557,40 +543,42 @@ class VCharonCommandTest(unittest.TestCase):
     """How a fix line runs vcharon on this box: the pure core for every OS, on any OS."""
 
     def test_posix_quotes_a_space_and_shell_marks(self):
-        self.assertEqual(platform.command_for("/opt/my py/bin/python3", "/home/me/my vcharon",
-                                              "linux", no_which),
-                         "'/opt/my py/bin/python3' '/home/me/my vcharon'")
-        self.assertEqual(platform.command_for("/usr/bin/python3", "/home/me/a$b/vcharon",
-                                              "darwin", no_which),
+        self.assertEqual(client_env.command_for("/opt/my py/bin/python3", "linux", no_which),
+                         "'/opt/my py/bin/python3'")
+        self.assertEqual(client_env.command_for("/opt/a$b/python3", "darwin", no_which),
+                         "'/opt/a$b/python3'")
+        self.assertEqual(client_env.command_for("/usr/bin/python3", "linux", no_which),
+                         "/usr/bin/python3")
+        self.assertEqual(client_env.quote_command(["/usr/bin/python3", "/home/me/a$b/vcharon"],
+                                                  "darwin"),
                          "/usr/bin/python3 '/home/me/a$b/vcharon'")
-        self.assertEqual(platform.command_for("/usr/bin/python3", "/home/me/vcharon", "linux",
-                                              no_which), "/usr/bin/python3 /home/me/vcharon")
 
     def test_windows_forward_slashes_and_double_quotes(self):
         exe = "C:\\Program Files\\Python39\\python.exe"
-        self.assertEqual(platform.command_for(exe, "C:\\Users\\me\\vcharon", "windows",
-                                              no_which),
-                         '"C:/Program Files/Python39/python.exe" C:/Users/me/vcharon')
-        self.assertEqual(platform.command_for("C:\\Python39\\python.exe",
-                                              "D:\\my work\\vcharon", "windows", no_which),
-                         'C:/Python39/python.exe "D:/my work/vcharon"')
+        self.assertEqual(client_env.command_for(exe, "windows", no_which),
+                         '"C:/Program Files/Python39/python.exe"')
+        self.assertEqual(client_env.command_for("C:\\Python39\\python.exe", "windows", no_which),
+                         "C:/Python39/python.exe")
+        self.assertEqual(client_env.quote_command(
+            ["C:\\Python39\\python.exe", "D:\\my work\\vcharon"], "windows"),
+            'C:/Python39/python.exe "D:/my work/vcharon"')
         # PATH's python.exe is that same file: its name
-        self.assertEqual(platform.command_for(exe, "C:\\Users\\me\\vcharon", "windows",
-                                              lambda name: exe if name == "python.exe" else None),
-                         "python.exe C:/Users/me/vcharon")
+        self.assertEqual(client_env.command_for(exe, "windows",
+                                                lambda name: exe if name == "python.exe" else None),
+                         "python.exe")
 
     def test_which_match_or_not(self):
         def which(found):
             return lambda name: found if name == "python3" else None
 
-        self.assertEqual(platform.command_for("/usr/bin/python3", "/f", "linux",
-                                              which("/usr/bin/python3")), "python3 /f")
+        self.assertEqual(client_env.command_for("/usr/bin/python3", "linux",
+                                                which("/usr/bin/python3")), "python3")
         # PATH's python3 is another one: the whole path
-        self.assertEqual(platform.command_for("/usr/bin/python3", "/f", "linux",
-                                              which("/usr/local/bin/python3")),
-                         "/usr/bin/python3 /f")
-        self.assertEqual(platform.command_for("/usr/bin/python3", "/f", "linux", no_which),
-                         "/usr/bin/python3 /f")
+        self.assertEqual(client_env.command_for("/usr/bin/python3", "linux",
+                                                which("/usr/local/bin/python3")),
+                         "/usr/bin/python3")
+        self.assertEqual(client_env.command_for("/usr/bin/python3", "linux", no_which),
+                         "/usr/bin/python3")
 
     def test_which_through_a_link(self):
         tmp = tempfile.mkdtemp(prefix="vcharon-test-")
@@ -606,12 +594,11 @@ class VCharonCommandTest(unittest.TestCase):
         # since real and link are this host's paths (a Linux form can't split C:\...).
         osn = "windows" if os.name == "nt" else "linux"
         which = lambda name: link if name == "python3.13" else None
-        self.assertEqual(platform.command_for(real, "/f", osn, which, venv=False),
-                         "python3.13 /f")
+        self.assertEqual(client_env.command_for(real, osn, which, venv=False), "python3.13")
         # a venv's python is a link to the base one, and only the link finds the venv's
         # packages: by the path itself
-        self.assertEqual(platform.command_for(real, "/f", osn, which, venv=True),
-                         platform.command_for(real, "/f", osn, no_which))
+        self.assertEqual(client_env.command_for(real, osn, which, venv=True),
+                         client_env.command_for(real, osn, no_which))
 
     def test_runnable(self):
         cmd = "py -P -m vcharon"
@@ -624,10 +611,10 @@ class VCharonCommandTest(unittest.TestCase):
                 ("vcharon sync a --reset up, and vcharon sync a --full",
                  "py -P -m vcharon sync a --reset up, and py -P -m vcharon sync a --full")):
             with self.subTest(text=text):
-                self.assertEqual(platform.runnable(text, cmd), want)
-        for verb in platform.COMMANDS:
+                self.assertEqual(client_env.runnable(text, cmd), want)
+        for verb in client_env.COMMANDS:
             with self.subTest(verb=verb):
-                self.assertEqual(platform.runnable("vcharon %s" % verb, cmd), "%s %s"
+                self.assertEqual(client_env.runnable("vcharon %s" % verb, cmd), "%s %s"
                                  % (cmd, verb))
         for text in ("vcharon's rules", "vcharon/README.md", "see /x/vcharon sync",
                      "vcharon sync's fix", "MEMBER.md is vcharon's", "vcharon join's to write",
@@ -635,7 +622,7 @@ class VCharonCommandTest(unittest.TestCase):
                      "xvcharon sync a", "vcharon  sync", "vcharon run a", "vcharon state reset a",
                      "vcharon channel list", ""):
             with self.subTest(text=text):
-                self.assertEqual(platform.runnable(text, cmd), text)
+                self.assertEqual(client_env.runnable(text, cmd), text)
 
     def test_runnable_twice_is_once(self):
         # the command ends in `-m vcharon`: its own `vcharon <command>` is never taken again;
@@ -645,9 +632,9 @@ class VCharonCommandTest(unittest.TestCase):
                     "/opt/bin/vcharon", "'/my bin/vcharon'", '"C:/my bin/vcharon.exe"',
                     "vcharon", None):
             with self.subTest(cmd=cmd):
-                once = platform.runnable(text, cmd)
-                self.assertEqual(platform.runnable(once, cmd), once)
-        self.assertEqual(platform.runnable(text, "python3 -P -m vcharon"),
+                once = client_env.runnable(text, cmd)
+                self.assertEqual(client_env.runnable(once, cmd), once)
+        self.assertEqual(client_env.runnable(text, "python3 -P -m vcharon"),
                          "run python3 -P -m vcharon leave mb --project x, then python3 -P -m "
                          "vcharon sync mb --full")
 
@@ -672,25 +659,25 @@ class SelfTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_self_argv(self):
-        self.assertFalse(platform.is_frozen())
-        self.assertEqual(platform.self_argv(), [sys.executable, "-P", "-m", "vcharon"])
+        self.assertFalse(client_env.is_frozen())
+        self.assertEqual(client_env.self_argv(), [sys.executable, "-P", "-m", "vcharon"])
         binary = os.path.join(self.tmp, "vcharon")
         self.frozen(binary)
-        self.assertTrue(platform.is_frozen())
-        self.assertEqual(platform.self_argv(), [binary])
+        self.assertTrue(client_env.is_frozen())
+        self.assertEqual(client_env.self_argv(), [binary])
 
     def test_frozen_needs_meipass_too(self):
         # sys.frozen alone (another freezer) isn't PyInstaller's binary
         self.frozen(os.path.join(self.tmp, "vcharon"), meipass=False)
-        self.assertFalse(platform.is_frozen())
-        self.assertEqual(platform.self_argv(), [sys.executable, "-P", "-m", "vcharon"])
+        self.assertFalse(client_env.is_frozen())
+        self.assertEqual(client_env.self_argv(), [sys.executable, "-P", "-m", "vcharon"])
 
     def test_child_env(self):
         base = {"A": "1", "PYINSTALLER_RESET_ENVIRONMENT": "x"}
-        self.assertEqual(platform.child_env(base), base)
-        self.assertIsNot(platform.child_env(base), base)
+        self.assertEqual(client_env.child_env(base), base)
+        self.assertIsNot(client_env.child_env(base), base)
         self.frozen(os.path.join(self.tmp, "vcharon"))
-        self.assertEqual(platform.child_env({"A": "1"}),
+        self.assertEqual(client_env.child_env({"A": "1"}),
                          {"A": "1", "PYINSTALLER_RESET_ENVIRONMENT": "1"})
 
     def test_a_binary(self):
@@ -699,17 +686,17 @@ class SelfTest(unittest.TestCase):
         open(binary, "w").close()
         self.frozen(binary)
         # PATH's vcharon is this binary: its name
-        self.assertEqual(platform.self_command(lambda name: binary, HOST), "vcharon")
+        self.assertEqual(client_env.self_command(lambda name: binary, HOST), "vcharon")
         # none on PATH, or another one: the whole path, quoted for this host's shell
-        quoted = platform._quoted([binary], HOST)
+        quoted = client_env._quoted([binary], HOST)
         self.assertNotEqual(quoted, binary)
-        self.assertEqual(platform.self_command(no_which, HOST), quoted)
+        self.assertEqual(client_env.self_command(no_which, HOST), quoted)
         other = os.path.join(self.tmp, "vcharon")
         open(other, "w").close()
-        self.assertEqual(platform.self_command(lambda name: other, HOST), quoted)
+        self.assertEqual(client_env.self_command(lambda name: other, HOST), quoted)
         # doctor's PATH check asks the same question of each vcharon on PATH
-        self.assertTrue(platform.runs_this(binary))
-        self.assertFalse(platform.runs_this(other))
+        self.assertTrue(client_env.runs_this(binary))
+        self.assertFalse(client_env.runs_this(other))
 
     def test_the_current_folder_doesnt_count_on_windows(self):
         # cmd.exe (and shutil.which) look in the current folder first; Git Bash and PowerShell,
@@ -727,26 +714,26 @@ class SelfTest(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         which = lambda name: binary
         with mock.patch.dict(os.environ, {"PATHEXT": ".EXE"}):
-            self.assertEqual(platform.typed_vcharon(which, "windows", on_path), old)
-            self.assertIsNone(platform.typed_vcharon(which, "windows", ""))
+            self.assertEqual(client_env.typed_vcharon(which, "windows", on_path), old)
+            self.assertIsNone(client_env.typed_vcharon(which, "windows", ""))
             # the current folder on PATH itself: it counts
-            self.assertEqual(platform.typed_vcharon(
+            self.assertEqual(client_env.typed_vcharon(
                 which, "windows", os.pathsep.join([here, on_path])), binary)
             # elsewhere, which's answer as it is
-            self.assertEqual(platform.typed_vcharon(which, "linux", on_path), binary)
-            self.assertEqual(platform.typed_vcharon(lambda name: old, "windows", on_path), old)
-            self.assertIsNone(platform.typed_vcharon(lambda name: None, "windows", on_path))
+            self.assertEqual(client_env.typed_vcharon(which, "linux", on_path), binary)
+            self.assertEqual(client_env.typed_vcharon(lambda name: old, "windows", on_path), old)
+            self.assertIsNone(client_env.typed_vcharon(lambda name: None, "windows", on_path))
             # so a binary run from there is spelled by its path, not as vcharon
             self.frozen(binary)
             with mock.patch.dict(os.environ, {"PATH": on_path}):
-                self.assertEqual(platform.self_command(which, "windows"),
-                                 platform._quoted([binary], "windows"))
-                self.assertFalse(platform.runs_this(old))
+                self.assertEqual(client_env.self_command(which, "windows"),
+                                 client_env._quoted([binary], "windows"))
+                self.assertFalse(client_env.runs_this(old))
 
     def test_a_posix_binary_path(self):
         # the declared OS's form, on a path of that OS
         self.frozen("/opt/my tools/vcharon")
-        self.assertEqual(platform.self_command(no_which, "linux"), "'/opt/my tools/vcharon'")
+        self.assertEqual(client_env.self_command(no_which, "linux"), "'/opt/my tools/vcharon'")
 
     def test_a_binary_through_a_link(self):
         binary = os.path.join(self.tmp, "vcharon-0.1.0")
@@ -757,15 +744,15 @@ class SelfTest(unittest.TestCase):
         except (OSError, NotImplementedError):
             self.skipTest("no symlinks here")
         self.frozen(binary)
-        self.assertEqual(platform.self_command(lambda name: link, HOST), "vcharon")
+        self.assertEqual(client_env.self_command(lambda name: link, HOST), "vcharon")
 
     def test_a_windows_binary(self):
         exe = "C:\\Users\\me\\My Tools\\vcharon.exe"
         self.frozen(exe)
-        self.assertEqual(platform.self_command(no_which, "windows"),
+        self.assertEqual(client_env.self_command(no_which, "windows"),
                          '"C:/Users/me/My Tools/vcharon.exe"')
         self.frozen("C:\\tools\\vcharon.exe")
-        self.assertEqual(platform.self_command(no_which, "windows"), "C:/tools/vcharon.exe")
+        self.assertEqual(client_env.self_command(no_which, "windows"), "C:/tools/vcharon.exe")
 
     def entry_point(self, folder, python, text=None):
         """A vcharon entry-point script in folder, its #! line naming python; its path."""
@@ -792,15 +779,15 @@ class SelfTest(unittest.TestCase):
         with mock.patch.object(sys, "executable", python):
             for found in (entry, link):
                 with self.subTest(found=found):
-                    self.assertTrue(platform.runs_this_package(found))
-                    self.assertEqual(platform.self_command(lambda name, found=found: found, HOST),
+                    self.assertTrue(client_env.runs_this_package(found))
+                    self.assertEqual(client_env.self_command(lambda name, found=found: found, HOST),
                                      "vcharon")
             # another install's vcharon on PATH: this one, by its python
             other = self.entry_point(os.path.join(self.tmp, "other"), python)
-            self.assertFalse(platform.runs_this_package(other))
-            want = platform.command_for(python, None, HOST, no_which) + " -P -m vcharon"
-            self.assertEqual(platform.self_command(lambda name: other, HOST), want)
-            self.assertEqual(platform.self_command(no_which, HOST), want)
+            self.assertFalse(client_env.runs_this_package(other))
+            want = client_env.command_for(python, HOST, no_which) + " -P -m vcharon"
+            self.assertEqual(client_env.self_command(lambda name: other, HOST), want)
+            self.assertEqual(client_env.self_command(no_which, HOST), want)
 
     @unittest.skipIf(os.name == "nt", "an .exe launcher has no #! line")
     def test_the_scripts_python(self):
@@ -814,24 +801,24 @@ class SelfTest(unittest.TestCase):
                          "#!\n"):
                 with self.subTest(text=text):
                     entry = self.entry_point(folder, python, text)
-                    self.assertFalse(platform.runs_this_package(entry, [folder]))
+                    self.assertFalse(client_env.runs_this_package(entry, [folder]))
             # pip's /bin/sh form for a long interpreter path, a quoted one, one with an option
             sh = "#!/bin/sh\n'''exec' \"%s\" \"$0\" \"$@\"\n' '''\n" % python
             for text in (sh, '#!"%s"\n' % python, "#!%s -E\n" % python):
                 with self.subTest(text=text):
                     entry = self.entry_point(folder, python, text)
-                    self.assertTrue(platform.runs_this_package(entry, [folder]))
+                    self.assertTrue(client_env.runs_this_package(entry, [folder]))
 
     def test_scripts_folders(self):
         # pip install --user: the user scheme's scripts folder
         user = os.path.join(self.tmp, "user-bin")
         entry = self.entry_point(user, sys.executable)
-        self.assertFalse(platform.runs_this_package(entry, []))
-        self.assertTrue(platform.runs_this_package(entry, [os.path.join(self.tmp, "x"), user]))
-        self.assertIn(os.path.dirname(sys.executable), platform._scripts_dirs())
+        self.assertFalse(client_env.runs_this_package(entry, []))
+        self.assertTrue(client_env.runs_this_package(entry, [os.path.join(self.tmp, "x"), user]))
+        self.assertIn(os.path.dirname(sys.executable), client_env._scripts_dirs())
         # a found name that isn't a file (gone, or a folder) is no entry point
-        self.assertFalse(platform.runs_this_package(os.path.join(user, "gone"), [user]))
-        self.assertFalse(platform.runs_this_package(user, [self.tmp]))
+        self.assertFalse(client_env.runs_this_package(os.path.join(user, "gone"), [user]))
+        self.assertFalse(client_env.runs_this_package(user, [self.tmp]))
 
     def test_the_user_scheme_only_outside_a_venv(self):
         def get_path(name, scheme=None):
@@ -845,14 +832,14 @@ class SelfTest(unittest.TestCase):
                         mock.patch.object(sys, "prefix", prefix), \
                         mock.patch.object(sys, "base_prefix", base), \
                         mock.patch.object(site, "ENABLE_USER_SITE", enabled):
-                    self.assertEqual("/user-bin" in platform._scripts_dirs(), user)
-                    self.assertIn("/scripts", platform._scripts_dirs())
+                    self.assertEqual("/user-bin" in client_env._scripts_dirs(), user)
+                    self.assertIn("/scripts", client_env._scripts_dirs())
 
     def test_this_vcharon(self):
         # whatever this run's install is, the spelling parses back into this CLI
-        command = platform.self_command()
+        command = client_env.self_command()
         self.assertTrue(command == "vcharon" or command.endswith(" -P -m vcharon"), command)
-        self.assertEqual(platform.runnable("vcharon sync a"), command + " sync a")
+        self.assertEqual(client_env.runnable("vcharon sync a"), command + " sync a")
 
 
 class SandboxTest(unittest.TestCase):
@@ -862,7 +849,12 @@ class SandboxTest(unittest.TestCase):
         real = {"VCHARON_HOME": os.path.join(tests.REAL_HOME, "vc")}
         with (mock.patch.dict(os.environ, real),
               self.assertRaisesRegex(AssertionError, "reached the real home")):
-            platform.config_path()
+            client_env.config_path()
+
+    def test_the_guard_refuses_the_real_shared_root(self):
+        with (mock.patch.dict(os.environ, {"VCHARON_SHARED_ROOT": ""}),
+              self.assertRaisesRegex(AssertionError, "reached the real shared root")):
+            fsops.shared_top()
 
     def test_the_shell_cant_turn_it_off_or_aim_it(self):
         # a developer's exported hand-run folders, and a real-ssh destination, in the

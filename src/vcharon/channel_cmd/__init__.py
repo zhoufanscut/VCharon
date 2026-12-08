@@ -6,7 +6,7 @@ import functools
 import os
 import sys
 
-from .. import config, membership, platform
+from .. import client_env, config, membership
 from .. import kind as kinds
 from ..log import Log
 from ..proto import VCharonError
@@ -16,7 +16,7 @@ from . import join_cmd, lead_cmd, leave_cmd, list_cmd
 def main(args, run):
     """vcharon list, create, join, leave, close and lead: exit 0, or that of the error."""
     cfg = config.load()
-    log = run.log = Log(os.path.join(platform.log_dir(), "vcharon.log"), console=args.verbose)
+    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
     log.info("vcharon %s%s; config %s" % (args.command, " " + args.channel
                                           if getattr(args, "channel", None) else "", cfg.path))
     for skip in cfg.skipped:
@@ -78,7 +78,7 @@ def main(args, run):
                     "session's or yours with other flags; that membership stands, and this "
                     "join is a separate one"
                     % (args.channel, other["name"], membership.record_flags(other)))
-        detected = platform.detect_agent()
+        detected = client_env.detect_agent()
         # agent_given: --agent, or found in the environment; a rejoin updates agent: only then.
         # The claimer is set after need_machine: a Mac or Windows box without its id gets
         # that check's own refusal first

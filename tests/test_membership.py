@@ -16,6 +16,7 @@ from unittest import mock
 import vcharon
 from vcharon import (
     channels,
+    client_env,
     config,
     entries,
     membership,
@@ -138,12 +139,12 @@ class NamesTest(unittest.TestCase):
         # vcharon
         self.assertEqual(membership.project_note("join", "game", "src", None, deep),
                          "  note: project src is the checkout %s (.svn); " % root
-                         + platform.runnable("if that is the wrong project: vcharon leave game "
+                         + client_env.runnable("if that is the wrong project: vcharon leave game "
                                              "--project src (then join again with --project "
                                              "P)"))
         self.assertEqual(membership.project_note("create", "game", "here", "b", plain),
                          "  note: project here is this folder's name (no .git, .svn or .hg "
-                         "here or above); " + platform.runnable(
+                         "here or above); " + client_env.runnable(
                              "if that is the wrong project: vcharon close game --project here "
                              "--role b (then create it again with --project P)"))
 
@@ -165,7 +166,7 @@ class NamesTest(unittest.TestCase):
         # a folder named like a command stays as it is; only the undo is respelled
         root = os.path.join(self.tmp, "x vcharon leave y")
         os.makedirs(os.path.join(root, ".git"))
-        with mock.patch.object(platform, "self_command", return_value="/opt/vc"):
+        with mock.patch.object(client_env, "self_command", return_value="/opt/vc"):
             note = membership.project_note("join", "game", "y", None, root)
         self.assertEqual(note, "  note: project y is the checkout %s (.git); if that is the "
                          "wrong project: /opt/vc leave game --project y (then join again with "
@@ -203,7 +204,7 @@ class NamesTest(unittest.TestCase):
         for osn, word in (("linux", "linux"), ("darwin", "mac"), ("windows", "win")):
             with (self.subTest(osn=osn),
                   mock.patch.object(platform, "os_name", return_value=osn)):
-                self.assertEqual(platform.os_word(), word)
+                self.assertEqual(client_env.os_word(), word)
                 cfg = self.cfg(None)
                 self.assertEqual((cfg.box_name, cfg.box_source), (word, "os"))
                 self.assertEqual(cfg.box_text(), "%s (default, from the OS)" % word)
@@ -227,7 +228,7 @@ class ProjectNoteTest(ChannelCase):
         return out.splitlines(), os.getcwd()
 
     def undo(self, verb, flags_):
-        return platform.runnable("if that is the wrong project: vcharon %s game %s (then %s "
+        return client_env.runnable("if that is the wrong project: vcharon %s game %s (then %s "
                                  "again with --project P)" % (
                                      "close" if verb == "create" else "leave", flags_,
                                      "create it" if verb == "create" else "join"))
@@ -289,7 +290,7 @@ class ProjectNoteTest(ChannelCase):
         # is offered. The lobby gives it back by itself, a work channel with --rejoin
         lines, here = self.run_in(self.project, "join", "lobby", "--local")
         where = "  note: project web is the checkout %s (.git)" % here
-        self.assertEqual(lines[1], where + "; " + platform.runnable(
+        self.assertEqual(lines[1], where + "; " + client_env.runnable(
             "if that is the wrong project: vcharon leave lobby --project web (then join again "
             "with --project P)"))
         self.run_in(self.project, "leave", "lobby")
@@ -341,7 +342,7 @@ class StaleMembershipTest(ChannelCase):
         self.use_box("mac")
 
     def leave_fix(self, verb):
-        return platform.runnable(
+        return client_env.runnable(
             "run vcharon leave game --project web (it posts nothing, and removes this machine's "
             "files of that membership), then %s again" % verb)
 
@@ -392,7 +393,7 @@ class StaleMembershipTest(ChannelCase):
         self.lead()
         shutil.rmtree(os.path.join(self.root, "game"))
         self.use_box("laptop")
-        fix = platform.runnable(
+        fix = client_env.runnable(
             "run vcharon leave game --project ui (it posts nothing, and removes this machine's "
             "files of that membership), then create again")
         self.assertEqual(self.refusal("create", "game", "--server", "fake-dest", "--project",
@@ -415,7 +416,7 @@ class StaleMembershipTest(ChannelCase):
         self.assertEqual(line, "ERROR channel: your join record of game as laptop-ui is of an "
                          "earlier channel: game on fake-dest has no folder laptop-ui (the "
                          "channel was made again, or the folder removed)")
-        self.assertIn(platform.runnable("vcharon leave game --project ui"), fix)
+        self.assertIn(client_env.runnable("vcharon leave game --project ui"), fix)
         out = self.ok("leave", "game", "--project", "ui")
         self.assertIn("  note    game on the server has no folder laptop-ui (the channel was "
                       "made again, or the folder removed)", out.splitlines())
@@ -457,7 +458,7 @@ class StaleMembershipTest(ChannelCase):
         line, fix = self.refusal("leave", "game")
         self.assertEqual(line, "ERROR not_found: your own folder %s has no MEMBER.md on this "
                          "machine" % own)
-        self.assertEqual(fix, platform.runnable(membership.rejoin_hint("game", "fake-dest",
+        self.assertEqual(fix, client_env.runnable(membership.rejoin_hint("game", "fake-dest",
                                                                         "mac-web")))
         self.assertTrue(os.path.isfile(membership.record_path("game", "mac-web")))
         self.assertFalse(os.path.exists(own))
@@ -556,7 +557,7 @@ class ClaimerTest(ChannelCase):
         home = self.use_box(key)
         with open(os.path.join(home, "vcharon.ini"), "w") as f:
             f.write("[vcharon]\nbox = %s\n" % box)
-        patcher = mock.patch.object(platform, "client_id", return_value=(cid, "machine id"))
+        patcher = mock.patch.object(client_env, "client_id", return_value=(cid, "machine id"))
         patcher.start()
         # a patch the test stopped already is a no-op here
         self.addCleanup(patcher.stop)
@@ -567,12 +568,12 @@ class ClaimerTest(ChannelCase):
             os.path.join(self.root, "game", name, "MEMBER.md")), name)
 
     def test_the_claimer_id(self):
-        mine = platform.claimer("game")
+        mine = client_env.claimer("game")
         cid = hashlib.sha256(("vcharon:" + TEST_MACHINE_ID).encode()).hexdigest()[:32]
-        self.assertEqual(platform.client_id(), (cid, "from the machine id"))
+        self.assertEqual(client_env.client_id(), (cid, "from the machine id"))
         self.assertEqual(mine, hashlib.sha256(("game:" + cid).encode()).hexdigest()[:16])
         # another channel, another id; no raw id in it
-        self.assertNotEqual(platform.claimer("docs"), mine)
+        self.assertNotEqual(client_env.claimer("docs"), mine)
         self.lead()
         self.ok("join", "game", "--server", "fake-dest")
         self.assertEqual(self.server_member()["claimer"], mine)
@@ -588,7 +589,7 @@ class ClaimerTest(ChannelCase):
             with self.subTest(extra=extra):
                 line, fix = self.refusal("join", "game", "--server", "fake-dest", *extra)
                 self.assertEqual(line, "ERROR channel: another machine holds mac-web in game")
-                self.assertEqual(fix, platform.runnable(
+                self.assertEqual(fix, client_env.runnable(
                     "on this machine, run: vcharon setup --box NAME (ask your user for one), then "
                     "join again; only if your user confirms that this machine made that folder "
                     "(its state was wiped), run: vcharon join game --server fake-dest --rejoin "
@@ -614,7 +615,7 @@ class ClaimerTest(ChannelCase):
         # the folder was taken over from elsewhere: this box's record doesn't take it back
         self.lead()
         self.ok("join", "game", "--server", "fake-dest")
-        with mock.patch.object(platform, "client_id", return_value=(OTHER_CLIENT, "x")):
+        with mock.patch.object(client_env, "client_id", return_value=(OTHER_CLIENT, "x")):
             line, fix = self.refusal("join", "game", "--server", "fake-dest")
         self.assertEqual(line, "ERROR channel: another machine holds mac-web in game, though "
                                "this box has a join record of it")
@@ -645,10 +646,10 @@ class ClaimerTest(ChannelCase):
         srv = os.path.join(self.root, "game", "mac-web", "MEMBER.md")
         with open(srv, "rb") as f:
             old = f.read()
-        mine = platform.claimer("game")
+        mine = client_env.claimer("game")
         # this machine, its state wiped: a new client id
         other = self.another_machine()
-        theirs = platform.claimer("game")
+        theirs = client_env.claimer("game")
         # --takeover only with --rejoin
         self.assertEqual(self.refusal("join", "game", "--server", "fake-dest", "--takeover",
                                       code=3)[0], "ERROR config: --takeover goes with --rejoin")
@@ -673,7 +674,7 @@ class ClaimerTest(ChannelCase):
         self.ok("join", "game", "--local")
         self.another_machine()
         self.ok("join", "game", "--local", "--rejoin", "--takeover")
-        self.assertEqual(self.server_member()["claimer"], platform.claimer("game"))
+        self.assertEqual(self.server_member()["claimer"], client_env.claimer("game"))
 
     def test_set_header(self):
         own = os.path.join(self.tmp, "own")
@@ -729,10 +730,10 @@ class ClaimerTest(ChannelCase):
         self.lead()
         with mock.patch.object(platform, "machine_id", return_value=None):
             with mock.patch.object(platform, "os_name", return_value="linux"):
-                self.assertEqual(platform.client_id(make=False), (None, "random"))
-                self.assertIsNone(platform.claimer("game", make=False))
-                made = platform.client_id()
-            path = platform.client_id_path()
+                self.assertEqual(client_env.client_id(make=False), (None, "random"))
+                self.assertIsNone(client_env.claimer("game", make=False))
+                made = client_env.client_id()
+            path = client_env.client_id_path()
             with open(path, "rb") as f:
                 before = f.read()
             cid, origin = before.decode("ascii").split("\n")[:2]
@@ -742,13 +743,13 @@ class ClaimerTest(ChannelCase):
             self.ok("join", "game", "--server", "fake-dest")
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), before)
-            self.assertEqual(platform.client_id(), (cid, "random"))
+            self.assertEqual(client_env.client_id(), (cid, "random"))
             self.assertEqual(self.server_member()["claimer"], hashlib.sha256(
                 ("game:" + cid).encode()).hexdigest()[:16])
         # a machine id that turns up later, or fails once, changes nothing: the file counts
-        self.assertEqual(platform.client_id(), (cid, "random"))
+        self.assertEqual(client_env.client_id(), (cid, "random"))
         with mock.patch.object(platform, "machine_id", side_effect=[None, "1" * 32]):
-            self.assertEqual(platform.client_id(), (cid, "random"))
+            self.assertEqual(client_env.client_id(), (cid, "random"))
         # a broken file is refused, never replaced: a new id would look like another machine
         with open(path, "w") as f:
             f.write("x\n")
@@ -757,29 +758,29 @@ class ClaimerTest(ChannelCase):
 
     def test_a_wiped_state_folder_gets_the_same_id(self):
         # from the machine id: made again the same; it stays after the machine id is gone
-        cid, origin = platform.client_id()
+        cid, origin = client_env.client_id()
         self.assertEqual(origin, "from the machine id")
-        os.remove(platform.client_id_path())
-        self.assertEqual(platform.client_id(), (cid, origin))
+        os.remove(client_env.client_id_path())
+        self.assertEqual(client_env.client_id(), (cid, origin))
         # whatever the OS: the file counts, so not even a Mac's failed read refuses
         for osn in ("linux", "darwin"):
             with mock.patch.object(platform, "machine_id", return_value=None), \
                     mock.patch.object(platform, "os_name", return_value=osn):
-                self.assertEqual(platform.client_id(), (cid, origin))
+                self.assertEqual(client_env.client_id(), (cid, origin))
         os.environ["VCHARON_TEST_MACHINE_ID"] = OTHER_MACHINE
-        self.assertEqual(platform.client_id(), (cid, origin))
+        self.assertEqual(client_env.client_id(), (cid, origin))
 
     def test_an_empty_client_id_file(self):
         # read again a few times (a writer racing), then refused; never written over
-        path = platform.client_id_path()
+        path = client_env.client_id_path()
         os.makedirs(os.path.dirname(path))
         open(path, "wb").close()
         sleeps = []
-        with (mock.patch.object(platform.time, "sleep", sleeps.append),
+        with (mock.patch.object(client_env.time, "sleep", sleeps.append),
               self.assertRaises(VCharonError) as cm):
-            platform.client_id()
+            client_env.client_id()
         self.assertEqual(cm.exception.message, "%s isn't a client id (32 hex digits)" % path)
-        self.assertEqual(sleeps, [platform.CLIENT_ID_PAUSE] * (platform.CLIENT_ID_TRIES - 1))
+        self.assertEqual(sleeps, [client_env.CLIENT_ID_PAUSE] * (client_env.CLIENT_ID_TRIES - 1))
         self.assertEqual(os.path.getsize(path), 0)
         # filled in by the other writer between two reads: taken
         calls = []
@@ -788,8 +789,8 @@ class ClaimerTest(ChannelCase):
             calls.append(seconds)
             with open(path, "w") as f:
                 f.write("a" * 32 + "\nrandom\n")
-        with mock.patch.object(platform.time, "sleep", fill):
-            self.assertEqual(platform.client_id(), ("a" * 32, "random"))
+        with mock.patch.object(client_env.time, "sleep", fill):
+            self.assertEqual(client_env.client_id(), ("a" * 32, "random"))
         self.assertEqual(len(calls), 1)
         # no temp file left beside it
         self.assertEqual(os.listdir(os.path.dirname(path)), ["client-id"])
@@ -797,16 +798,16 @@ class ClaimerTest(ChannelCase):
     def test_no_hard_links_falls_back_to_an_exclusive_create(self):
         # FAT, exFAT, some SMB and FUSE mounts: os.link fails with EPERM and the like. The
         # link path on every host: NTFS has os.link too, though a Windows host renames.
-        windows = mock.patch.object(platform.fsops, "WINDOWS", False)
+        windows = mock.patch.object(client_env.fsops, "WINDOWS", False)
         windows.start()
         self.addCleanup(windows.stop)
 
         def no_link(src, dst):
             raise OSError(errno.EPERM, "Operation not permitted")
-        with mock.patch.object(platform.os, "link", no_link):
-            cid, origin = platform.client_id()
+        with mock.patch.object(client_env.os, "link", no_link):
+            cid, origin = client_env.client_id()
             self.assertEqual(origin, "from the machine id")
-            path = platform.client_id_path()
+            path = client_env.client_id_path()
             self.assertEqual(os.listdir(os.path.dirname(path)), ["client-id"])
             with open(path) as f:
                 self.assertEqual(f.read(), "%s\nfrom the machine id\n" % cid)
@@ -814,41 +815,41 @@ class ClaimerTest(ChannelCase):
             os.remove(path)
             with open(path, "w") as f:
                 f.write("c" * 32 + "\nrandom\n")
-            self.assertEqual(platform.client_id(), ("c" * 32, "random"))
+            self.assertEqual(client_env.client_id(), ("c" * 32, "random"))
         # any other link error is an error
-        with mock.patch.object(platform.os, "link",
+        with mock.patch.object(client_env.os, "link",
                                side_effect=OSError(errno.EIO, "I/O error")):
             os.remove(path)
             with self.assertRaises(VCharonError):
-                platform.client_id()
+                client_env.client_id()
         self.assertFalse(os.path.exists(path))
 
     def test_the_rename_path_keeps_another_run_s_file(self):
         # Windows' way: a rename, which fails when another run's file is there. A fake rename
         # on every host, since a POSIX one would replace that file.
-        path = platform.client_id_path()
+        path = client_env.client_id_path()
         folder = os.path.dirname(path)
 
         def lost_race(src, dst):
             with open(dst, "wb") as f:
                 f.write(b"c" * 32 + b"\nrandom\n")
             raise FileExistsError(errno.EEXIST, "File exists", dst)
-        with mock.patch.object(platform.fsops, "WINDOWS", True):
-            with mock.patch.object(platform.os, "rename", lost_race):
-                self.assertEqual(platform.client_id(), ("c" * 32, "random"))
+        with mock.patch.object(client_env.fsops, "WINDOWS", True):
+            with mock.patch.object(client_env.os, "rename", lost_race):
+                self.assertEqual(client_env.client_id(), ("c" * 32, "random"))
             self.assertEqual(os.listdir(folder), ["client-id"])
             # any other rename error is an error, and leaves no file behind
             os.remove(path)
-            with (mock.patch.object(platform.os, "rename",
+            with (mock.patch.object(client_env.os, "rename",
                                     side_effect=OSError(errno.EIO, "I/O error")),
                   self.assertRaises(VCharonError)):
-                platform.client_id()
+                client_env.client_id()
         self.assertEqual(os.listdir(folder), [])
 
     @unittest.skipUnless(os.name == "nt", "only Windows' rename refuses an existing file")
     def test_windows_rename_never_replaces_a_file(self):
         # the real rename: another run's file turns up after the first read; kept, and read
-        path = platform.client_id_path()
+        path = client_env.client_id_path()
         folder = os.path.dirname(path)
         os.makedirs(folder, exist_ok=True)
 
@@ -857,7 +858,7 @@ class ClaimerTest(ChannelCase):
                 f.write(b"c" * 32 + b"\nrandom\n")
             return "1" * 32
         with mock.patch.object(platform, "machine_id", other_run_first):
-            self.assertEqual(platform.client_id(), ("c" * 32, "random"))
+            self.assertEqual(client_env.client_id(), ("c" * 32, "random"))
         self.assertEqual(os.listdir(folder), ["client-id"])
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"c" * 32 + b"\nrandom\n")
@@ -868,9 +869,9 @@ class ClaimerTest(ChannelCase):
         if os.name == "nt":
             self.skipTest("this host renames")
         with mock.patch.object(platform, "os_name", return_value="windows"), \
-                mock.patch.object(platform.os, "rename",
+                mock.patch.object(client_env.os, "rename",
                                   side_effect=AssertionError("renamed")):
-            self.assertEqual(platform.client_id()[1], "from the machine id")
+            self.assertEqual(client_env.client_id()[1], "from the machine id")
 
     def test_a_mac_or_windows_without_its_id_is_refused(self):
         # those always have one: a missing id is a failed read, never a random id kept
@@ -878,10 +879,10 @@ class ClaimerTest(ChannelCase):
             with (self.subTest(osn=osn),
                   mock.patch.object(platform, "os_name", return_value=osn),
                   mock.patch.object(platform, "machine_id", return_value=None)):
-                path = platform.client_id_path()
+                path = client_env.client_id_path()
                 for make in (True, False):
                     with self.assertRaises(VCharonError) as cm:
-                        platform.client_id(make)
+                        client_env.client_id(make)
                     self.assertTrue(cm.exception.message.startswith(
                         "couldn't read this machine's id ("), cm.exception.message)
                     self.assertEqual(cm.exception.hint, "run the command again; if it "
@@ -891,7 +892,7 @@ class ClaimerTest(ChannelCase):
                 home = os.path.dirname(os.path.dirname(path))
                 with (mock.patch.object(platform, "home", return_value=home),
                       self.assertRaises(VCharonError) as cm):
-                    platform.client_id(False)
+                    client_env.client_id(False)
                 self.assertIn(" can write ~%s by hand" % path[len(home):],
                               shown_hint(cm.exception.hint))
                 self.assertFalse(os.path.exists(path))
@@ -899,16 +900,16 @@ class ClaimerTest(ChannelCase):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w") as f:
                     f.write("d" * 32 + "\nrandom\n")
-                self.assertEqual(platform.client_id(), ("d" * 32, "random"))
+                self.assertEqual(client_env.client_id(), ("d" * 32, "random"))
                 os.remove(path)
         with mock.patch.object(platform, "machine_id", return_value=None), \
                 mock.patch.object(platform, "os_name", return_value="linux"):
-            self.assertEqual(platform.client_id()[1], "random")
+            self.assertEqual(client_env.client_id()[1], "random")
 
     @unittest.skipIf(os.name == "nt", "a hard link here; Windows renames")
     def test_two_first_runs_one_id(self):
         # the second run's link fails: it reads the first one's id, and drops its temp file
-        path = platform.client_id_path()
+        path = client_env.client_id_path()
         os.makedirs(os.path.dirname(path))
         real_link = os.link
 
@@ -916,8 +917,8 @@ class ClaimerTest(ChannelCase):
             with open(dst, "w") as f:
                 f.write("b" * 32 + "\nrandom\n")
             return real_link(src, dst)
-        with mock.patch.object(platform.os, "link", first_wins):
-            self.assertEqual(platform.client_id(), ("b" * 32, "random"))
+        with mock.patch.object(client_env.os, "link", first_wins):
+            self.assertEqual(client_env.client_id(), ("b" * 32, "random"))
         self.assertEqual(os.listdir(os.path.dirname(path)), ["client-id"])
 
 
@@ -947,12 +948,12 @@ class MemberFieldsTest(ChannelCase):
         self.assertEqual(self.channel("join", "game", "--local", "--agent", "vim")[0], 3)
 
     def test_detect_agent(self):
-        self.assertIsNone(platform.detect_agent({}))
-        self.assertEqual(platform.detect_agent({"CLAUDECODE": "1"}), "claude")
-        self.assertEqual(platform.detect_agent({"CODEX_THREAD_ID": "x"}), "codex")
-        self.assertEqual(platform.detect_agent({"OPENCODE": "1"}), "opencode")
-        self.assertIsNone(platform.detect_agent({"CLAUDECODE": "", "OPENCODE": ""}))
-        self.assertIsNone(platform.detect_agent({"CLAUDECODE": "1", "CODEX_THREAD_ID": "x"}))
+        self.assertIsNone(client_env.detect_agent({}))
+        self.assertEqual(client_env.detect_agent({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual(client_env.detect_agent({"CODEX_THREAD_ID": "x"}), "codex")
+        self.assertEqual(client_env.detect_agent({"OPENCODE": "1"}), "opencode")
+        self.assertIsNone(client_env.detect_agent({"CLAUDECODE": "", "OPENCODE": ""}))
+        self.assertIsNone(client_env.detect_agent({"CLAUDECODE": "1", "CODEX_THREAD_ID": "x"}))
 
     def test_no_host_name_or_path_in_channel_files(self):
         host = "zz-host-7f3q"
@@ -981,7 +982,7 @@ class MemberFieldsTest(ChannelCase):
         self.assertEqual(sorted(header), ["agent", "box", "channel", "claimer", "leader", "name",
                                           "os", "project", "vcharon"])
         self.assertEqual((header["box"], header["os"], header["project"]),
-                         ("mac", platform.os_word(), "web"))
+                         ("mac", client_env.os_word(), "web"))
 
     def test_a_rejoin_updates_the_agent(self):
         # one checkout, Claude Code one day and Codex the next: the folder keeps its name
@@ -1205,7 +1206,7 @@ class TakeBackAgentTest(ChannelCase):
             self.ok("join", "game", "--local")
         out = self.ok("join", "game", "--local")
         [note] = self.note(out)
-        self.assertEqual(note, platform.runnable(join_cmd.OTHER_AGENT_NOTE % (
+        self.assertEqual(note, client_env.runnable(join_cmd.OTHER_AGENT_NOTE % (
             "game", "mac-web", "claude", "other", "game", "--local", "web")))
         self.assertIn("said agent: claude before this join, and this run's agent is other", note)
         # after the take-back's line, before the entries
@@ -1257,7 +1258,7 @@ class TakeBackAgentTest(ChannelCase):
         out = self.ok("join", "lobby", "--local")
         self.assertIn("  took back lobby/mac-web, this machine's folder; in the lobby", out)
         [note] = self.note(out)
-        self.assertEqual(note, platform.runnable(join_cmd.OTHER_AGENT_NOTE % (
+        self.assertEqual(note, client_env.runnable(join_cmd.OTHER_AGENT_NOTE % (
             "lobby", "mac-web", "claude", "other", "lobby", "--local", "web")))
         self.assertEqual(self.member_agent("lobby"), "claude")
 
@@ -1282,7 +1283,7 @@ class TakeBackAgentTest(ChannelCase):
             self.ok("join", "game", "--server", "fake-dest")
         out = self.ok("join", "game", "--server", "fake-dest")
         [note] = self.note(out)
-        self.assertEqual(note, platform.runnable(join_cmd.OTHER_AGENT_NOTE % (
+        self.assertEqual(note, client_env.runnable(join_cmd.OTHER_AGENT_NOTE % (
             "game", "mac-web", "claude", "other", "game", "--server fake-dest", "web")))
 
     def test_rejoin_has_no_note(self):

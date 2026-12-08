@@ -13,9 +13,9 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channels, fsops, membership, platform, ssh, sync
+from vcharon import channels, client_env, fsops, membership, ssh, sync
 from vcharon.channel_cmd import list_cmd
-from vcharon.mailbox import watch
+from vcharon.mailbox import stream, watch
 from vcharon.proto import VCharonError
 
 from tests.util import (
@@ -296,7 +296,7 @@ class RemoveIdleTest(ChannelCase):
         return out.splitlines()
 
     def own(self, channel="game"):
-        return platform.runnable(list_cmd.OWN_TEXT % (channel, "--project web"))
+        return client_env.runnable(list_cmd.OWN_TEXT % (channel, "--project web"))
 
     def test_without_yes_nothing_changes(self):
         before = read_tree(self.root)
@@ -306,7 +306,7 @@ class RemoveIdleTest(ChannelCase):
             "  game",
             "    remove  linux-web  idle 20 d",
             "    keep  mac-web  idle 20 d: " + self.own(),
-            platform.runnable("  to remove them, your user runs: vcharon list --remove-idle "
+            client_env.runnable("  to remove them, your user runs: vcharon list --remove-idle "
                               "--yes --local")])
         self.assertEqual(read_tree(self.root), before)
 
@@ -377,12 +377,12 @@ class RemoveIdleTest(ChannelCase):
             with self.subTest(extra=extra):
                 self.assertEqual(self.refusal("list", "--local", *extra, code=3), (
                     "ERROR config: --days, --yes, --home, --shared and channel names go with "
-                    "--remove-idle", platform.runnable("vcharon list --help")))
+                    "--remove-idle", client_env.runnable("vcharon list --help")))
         # one root or the other, not both
         self.assertEqual(self.refusal("list", "--remove-idle", "--local", "--home", "--shared",
                                       code=3),
                          ("ERROR config: argument --shared: not allowed with argument --home",
-                          platform.runnable("vcharon list --help")))
+                          client_env.runnable("vcharon list --help")))
 
     def test_one_day_is_singular(self):
         self.assertEqual(self.lines("--local", "--days", "1")[0],
@@ -432,7 +432,7 @@ class RemoveIdleTest(ChannelCase):
         self.assertEqual([(m["channel"], m["name"], m["action"])
                           for m in selected["members"]], [("docs", "linux-web", "remove")])
         self.assertEqual(read_tree(self.root), before)
-        with mock.patch.object(platform, "self_command", lambda *a, **kw: SPELLED):
+        with mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
             self.assertEqual(self.refusal("list", "--remove-idle", "--local", "--yes", "docs",
                                           "nope"),
                              ("ERROR not_found: there is no channel nope",
@@ -494,7 +494,7 @@ class RemoveIdleTest(ChannelCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write("{not json")
         self.assertEqual(self.lines("--local")[2],
-                         "    keep  linux-web  idle 20 d: " + platform.runnable(
+                         "    keep  linux-web  idle 20 d: " + client_env.runnable(
                              list_cmd.OWN_TEXT % ("game", "<the --project and --role that "
                                                      "make linux-web>")))
 
@@ -557,7 +557,7 @@ class RemoveIdleTest(ChannelCase):
     def test_a_failed_removal_names_list_s_command(self):
         with mock.patch.object(fsops, "remove_tree",
                                side_effect=OSError(13, "Permission denied")), \
-                mock.patch.object(platform, "self_command", lambda *a, **kw: SPELLED):
+                mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
             fix = self.refusal("list", "--remove-idle", "--local", "--yes")[1]
         self.assertEqual(fix, "delete it by hand; until then it shows in: %s list --local"
                          % SPELLED)
@@ -569,7 +569,7 @@ class RemoveIdleRemoteTest(ChannelCase):
     def watch_remote(self, box, name, project="web"):
         """One --once round of name's watcher on box: (exit code, lines without their time).
         Its sync runs in this process, its failure read as a watcher reads the child's
-        stderr (watch.parse_failure)."""
+        stderr (stream.parse_failure)."""
         self.use_box(box)
         lines = []
 
@@ -577,7 +577,7 @@ class RemoveIdleRemoteTest(ChannelCase):
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 code = sync.sync_section(job)
-            return watch.parse_failure(code, err.getvalue().splitlines(), job)
+            return stream.parse_failure(code, err.getvalue().splitlines(), job)
 
         try:
             code = watch.watch_job("game." + name, ["game", "--project", project], 30,
@@ -603,7 +603,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         self.assertEqual(os.listdir(os.path.join(self.root, "game")), [leader])
         del os.environ["VCHARON_TEST_CLOCK_SHIFT"]
         # the member: its sync gives the channel-gone fix, its watcher ends with EXIT closed
-        gone = platform.runnable("the channel is closed, or your folder in it is gone: in a "
+        gone = client_env.runnable("the channel is closed, or your folder in it is gone: in a "
                                  "work channel with no CLOSED, ask your user first (vcharon "
                                  "guide end); then run: vcharon leave game --project web")
         self.use_box("linux")
@@ -670,7 +670,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         read_only(self, os.path.join(self.root, "game", "linux-web"))
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
         channels.stamp_seen(self.root, "game", leader, "run 30", now=time.time() + SHIFT)
-        with mock.patch.object(platform, "self_command", lambda *a, **kw: SPELLED):
+        with mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
             error, fix = self.refusal("list", "--remove-idle", "--server", "fake-dest", "--yes")
         self.assertTrue(error.startswith("ERROR permission: game/linux-web is removed, but "),
                         error)

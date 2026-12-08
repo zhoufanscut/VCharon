@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-from . import fsops, membership, platform
+from . import client_env, fsops, membership, platform
 from .lock import Lock
 from .proto import VCharonError, no_json_constant, quote
 
@@ -113,7 +113,7 @@ def _problem(name, doc):
     if not _good_sink(doc["sink"]):
         # the server's machine id hashed, as every output shows it
         return ("its sink %s isn't {\"end\", \"root\"}, with \"machine\" for a remote one"
-                % quote(platform.shown_doc(doc["sink"])))
+                % quote(client_env.shown_doc(doc["sink"])))
     if not isinstance(doc["source"], (dict, type(None))):
         return "its source isn't an object or null"
     if not isinstance(doc["saved"], str):

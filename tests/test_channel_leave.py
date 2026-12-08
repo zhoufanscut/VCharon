@@ -7,7 +7,7 @@ import shutil
 import unittest
 from unittest import mock
 
-from vcharon import charter_state, entries, membership, platform, sync
+from vcharon import charter_state, client_env, entries, membership, platform, sync
 from vcharon.channel_cmd import leave_cmd
 from vcharon.mailbox import snapshot as snapshot_mod
 from vcharon.mailbox import watch
@@ -43,7 +43,7 @@ def watcher_locked(snapshot, flags):
     """A watcher's exit-12 lines, without their time, the test's own process holding the lock;
     the fix line's command as this box runs vcharon."""
     return [WATCHER_LOCKED % (snapshot, os.getpid()),
-            platform.runnable(WATCHER_LOCKED_FIX % flags)]
+            client_env.runnable(WATCHER_LOCKED_FIX % flags)]
 
 
 class LeaveCloseTest(ChannelCase):
@@ -148,7 +148,7 @@ class LeaveCloseTest(ChannelCase):
         self.assertEqual(got, 1)
         self.assertEqual(err.splitlines()[:2], [
             "ERROR channel: you lead game: hand the lead over, or close it",
-            "  fix: " + platform.runnable(LEADER_LEAVE_FIX % "game")])
+            "  fix: " + client_env.runnable(LEADER_LEAVE_FIX % "game")])
         # text, never a close to run: that would skip CLOSED and the members' DONE
         self.assertNotIn("vcharon close", err)
         # its own watcher running: still close, not "stop the watcher", which would stop the
@@ -158,7 +158,7 @@ class LeaveCloseTest(ChannelCase):
         self.assertEqual(got, 1)
         self.assertEqual(err.splitlines()[:2], [
             "ERROR channel: you lead game: hand the lead over, or close it",
-            "  fix: " + platform.runnable(LEADER_LEAVE_FIX % "game")])
+            "  fix: " + client_env.runnable(LEADER_LEAVE_FIX % "game")])
         release(child)
         self.use_box("mac")
         # the watcher's lock names the watcher; a job's names a sync
@@ -179,13 +179,13 @@ class LeaveCloseTest(ChannelCase):
         # close's: not the leader; its fix is text too (a member leaves after CLOSED)
         self.assertEqual(self.refusal("close", "game"),
                          ("ERROR channel: only the leader closes game, and that is laptop-ui",
-                          platform.runnable("members leave after the leader's CLOSED; how: "
+                          client_env.runnable("members leave after the leader's CLOSED; how: "
                                             "vcharon guide end")))
         self.use_box("laptop")
         # the watcher lock held: refused before anything on the server changes
         child = hold(self, lock)
         self.assertEqual(self.refusal("close", "game", "--project", "ui")[1],
-                         platform.runnable("stop the watcher with vcharon watch game --stop "
+                         client_env.runnable("stop the watcher with vcharon watch game --stop "
                                            "--project ui (a create, join, leave or close: let "
                                            "it end), then run this again"))
         release(child)
@@ -194,8 +194,8 @@ class LeaveCloseTest(ChannelCase):
         self.assertEqual(self.refusal("close", "game", "--project", "ui"),
                          ("ERROR channel: fake-dest isn't the server game is on (its machine id "
                           "is %s, the record's %s, both hashed)"
-                          % (platform.shown_machine(OTHER_MACHINE),
-                             platform.shown_machine(TEST_MACHINE_ID)),
+                          % (client_env.shown_machine(OTHER_MACHINE),
+                             client_env.shown_machine(TEST_MACHINE_ID)),
                           "check the alias"))
         self.assertNotIn(OTHER_MACHINE, self.refusal("close", "game", "--project", "ui")[0])
         os.environ["VCHARON_TEST_MACHINE_ID"] = TEST_MACHINE_ID
@@ -359,7 +359,7 @@ class LeaveCloseTest(ChannelCase):
         self.assertIn("OK  closed game", out)
         # the members weren't told: a note after the closed line, the close done all the same
         lines = out.splitlines()
-        self.assertEqual(lines[2], platform.runnable(leave_cmd.CLOSE_UNTOLD_NOTE % "game"))
+        self.assertEqual(lines[2], client_env.runnable(leave_cmd.CLOSE_UNTOLD_NOTE % "game"))
         self.assertTrue(lines[1].startswith("  closed game: "), lines[1])
         # close says it too; the laptop box has no other membership of game
         self.assertIn("  note    nothing of game as laptop-ui is left on this machine",
@@ -377,7 +377,7 @@ class LeaveCloseTest(ChannelCase):
         self.assertEqual(os.listdir(self.root), [])
         fixes = [l for l in err.splitlines() if l.startswith("  fix: ")]
         # the leave command as this box runs vcharon
-        self.assertEqual(fixes, ["  fix: " + platform.runnable(
+        self.assertEqual(fixes, ["  fix: " + client_env.runnable(
             "the channel is closed, or your folder in it is gone: in a work channel with no "
             "CLOSED, ask your user first (vcharon guide end); then run: vcharon leave game "
             "--project web")] * 2)
@@ -392,7 +392,7 @@ class LeaveCloseTest(ChannelCase):
         self.use_box("linux")
         self.assertEqual(self.refusal("leave", "docs", "--project", "d"),
                          ("ERROR channel: you lead docs: hand the lead over, or close it",
-                          platform.runnable(LEADER_LEAVE_FIX % "docs")))
+                          client_env.runnable(LEADER_LEAVE_FIX % "docs")))
         # its watcher ran (server mode, keyed by the channel folder) and it posted
         snapshot = membership.watcher_snapshot(None, "docs.linux-d", "linux-d",
                                                 os.path.join(self.root, "docs"))
@@ -424,7 +424,7 @@ class LeaveCloseTest(ChannelCase):
         entries.post(os.path.join(own, "STEPS.md"), own, "linux-d", "steps", ["@all"])
         lines = self.ok("close", "docs", "--project", "d").splitlines()
         self.assertTrue(lines[1].startswith("  closed docs: "), lines[1])
-        self.assertEqual(lines[2], platform.runnable(leave_cmd.CLOSE_UNTOLD_NOTE % "docs"))
+        self.assertEqual(lines[2], client_env.runnable(leave_cmd.CLOSE_UNTOLD_NOTE % "docs"))
 
     def test_close_with_missing_channel_md_reports_no_leader(self):
         self.lead("docs", where=("--local",), box="linux", project="d")

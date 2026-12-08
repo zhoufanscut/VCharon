@@ -18,7 +18,7 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import cli, command, entries, fsops, membership, platform, plugin, state
+from vcharon import cli, client_env, command, entries, fsops, membership, platform, plugin, state
 from vcharon.mailbox import post as post_mod
 from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
@@ -735,7 +735,7 @@ class PostSendTest(ChannelCase):
         lines = err.splitlines()
         self.assertTrue(lines[0].startswith("WARN not sent to fake-dest: "), lines)
         self.assertIn("Connection reset by peer", lines[0])
-        self.assertEqual(lines[1], platform.runnable(
+        self.assertEqual(lines[1], client_env.runnable(
             "  fix: the entry is saved in your folder; your watcher sends it, or once the "
             "server answers, run: vcharon sync game --project web"))
         # saved here, and the next sync sends it
@@ -765,7 +765,7 @@ class PostSendTest(ChannelCase):
         lines = err.splitlines()
         self.assertTrue(lines[0].startswith("WARN not sent to fake-dest: not_found: "), lines)
         self.assertEqual(lines[1:], [
-            platform.runnable("  fix: the entry is saved in your folder, but no sync sends it "
+            client_env.runnable("  fix: the entry is saved in your folder, but no sync sends it "
                               "until: " + membership.CHANNEL_GONE_HINT
                               % ("game", "--project web")),
             "  log: " + os.path.join(os.environ["VCHARON_HOME"], "logs", "game.mac-web.up.log")])
@@ -774,7 +774,7 @@ class PostSendTest(ChannelCase):
     def test_a_short_lived_failure_waits_for_the_next_sync(self):
         # a file changed during the send, or an aborted run: the next round sends the entry,
         # so the fix never makes "run again" or the log's pointer a condition for sending
-        later = platform.runnable(
+        later = client_env.runnable(
             "  fix: the entry is saved in your folder; your watcher sends it, or once the "
             "server answers, run: vcharon sync game --project web")
         for error in (VCharonError("vanished", "x changed while it was being listed",
@@ -804,7 +804,7 @@ class PostSendTest(ChannelCase):
             post_mod.send_post("game", record, ["--project", "web"])
         self.assertEqual(err.getvalue().splitlines(), [
             "WARN not sent to fake-dest: aborted: the run stopped",
-            platform.runnable("  fix: the entry is saved in your folder; your watcher sends it, "
+            client_env.runnable("  fix: the entry is saved in your folder; your watcher sends it, "
                               "or once the server answers, run: vcharon sync game --project "
                               "web"),
             "  log: " + log])
@@ -822,7 +822,7 @@ class PostSendTest(ChannelCase):
             with self.subTest(argv=argv):
                 self.assertEqual(self.refusal(*argv), (
                     "ERROR not_found: the channel folder %s is gone" % gone,
-                    platform.runnable(membership.CHANNEL_GONE_HINT
+                    client_env.runnable(membership.CHANNEL_GONE_HINT
                                       % ("local", "--project web"))))
 
     def test_a_local_member_s_own_folder_gone(self):
@@ -832,7 +832,7 @@ class PostSendTest(ChannelCase):
         self.ok("join", "local", "--local")
         own = os.path.join(self.root, "local", "mac-web")
         shutil.rmtree(own)
-        fix = platform.runnable(membership.CHANNEL_GONE_HINT % ("local", "--project web"))
+        fix = client_env.runnable(membership.CHANNEL_GONE_HINT % ("local", "--project web"))
         for argv in (["post", "local", "--to", "@pc-ui", "--title", "t", "--body", "b"],
                      ["watch", "local"]):
             with self.subTest(argv=argv):
@@ -840,7 +840,7 @@ class PostSendTest(ChannelCase):
                     "ERROR not_found: your folder %s in the channel is gone" % own, fix))
         line, join_fix = self.refusal("join", "local", "--local")
         self.assertIn("is of an earlier channel", line)
-        self.assertIn(platform.runnable("vcharon leave local --project web"), join_fix)
+        self.assertIn(client_env.runnable("vcharon leave local --project web"), join_fix)
         self.assertFalse(os.path.exists(own))
 
     @unittest.skipIf(os.name == "nt", "a folder's search permission is POSIX's")

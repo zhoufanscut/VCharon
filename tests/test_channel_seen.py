@@ -662,8 +662,8 @@ class OnceProcessTest(ChannelCase):
         cap: ONCE_TIMEOUT for it, set in its own process."""
         argv = [sys.executable, "-m", "vcharon"]
         if cap is not None:
-            argv = [sys.executable, "-c", "import sys; from vcharon.mailbox import watch; "
-                    "watch.ONCE_TIMEOUT = %d; from vcharon import cli; "
+            argv = [sys.executable, "-c", "import sys; from vcharon.mailbox import stream; "
+                    "stream.ONCE_TIMEOUT = %d; from vcharon import cli; "
                     "sys.exit(cli.main(sys.argv[1:]))" % cap]
         started = time.monotonic()
         ran = subprocess.run(argv + ["watch", "game", "--once"], stdin=subprocess.DEVNULL,

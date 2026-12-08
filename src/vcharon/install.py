@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 
-from . import platform
+from . import client_env, platform
 
 # Imported at start, as everything a long-running command needs (DESIGN, "Running watchers"):
 # the Windows calls that watch a binary's parent process.
@@ -68,11 +68,11 @@ class Install:
             return "uv tool install --force %s" % spec
         if self.kind == "source":
             # quoted: a checkout path with a space would become two arguments
-            root = platform.quote_command([self.path or "."])
+            root = client_env.quote_command([self.path or "."])
             return "git -C %s fetch --tags && git -C %s checkout %s" % (root, root, tag)
         if self.kind == "binary":
             return "vcharon --update"
-        return "%s -m pip install --upgrade %s" % (platform.quote_command([sys.executable]),
+        return "%s -m pip install --upgrade %s" % (client_env.quote_command([sys.executable]),
                                                    spec)
 
 
@@ -83,7 +83,7 @@ def detect():
     # itself. frozen alone is set by other freezers and embedders too, and what --update does
     # with a "binary" is replace sys.executable: taking a real interpreter for it would
     # overwrite that. realpath: a symlinked ~/.local/bin/vcharon updates the real file.
-    if platform.is_frozen():
+    if client_env.is_frozen():
         return Install("binary", os.path.realpath(sys.executable))
     # a checkout first: one installed editable into any environment (a pipx or uv one too) is
     # updated with git, not by reinstalling the environment
@@ -117,7 +117,7 @@ def source_checkout():
 def code_path():
     """The file whose change means vcharon was replaced under a running process: a binary's
     own file, or the package's __init__.py (pipx install --force and pip rewrite it)."""
-    if platform.is_frozen():
+    if client_env.is_frozen():
         return sys.executable
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "__init__.py")
 
@@ -143,7 +143,7 @@ class Watchdog:
         self.start = identity(self.path)
         # only in a binary: there, the process that started this one is the bootloader. parent:
         # the one exit_with_parent took at start, so its handle is opened once
-        if parent is None and platform.is_frozen():
+        if parent is None and client_env.is_frozen():
             parent = Parent()
         self.parent = parent
 
@@ -166,7 +166,7 @@ class Watchdog:
         its code from its own file, by path, at each first-time import, so after a swap that
         read gets the new file at the old offsets (an ImportError, a zlib error, bad marshal
         data). Only a binary: an installed package's files are whole files either way."""
-        return platform.is_frozen() and self.changed()
+        return client_env.is_frozen() and self.changed()
 
 
 class Parent:
@@ -178,7 +178,7 @@ class Parent:
     It takes the parent for this binary's own bootloader. A binary started with its launcher's
     _PYI_* environment and no PYINSTALLER_RESET_ENVIRONMENT runs without a bootloader of its
     own, and would take the launcher for it. So every place vcharon starts itself sets the
-    reset (platform.child_env) or strips _PYI_* (update.child_env); a test holds the list.
+    reset (client_env.child_env) or strips _PYI_* (update.child_env); a test holds the list.
 
     Tests fake it with a class Parent of their own (grep tests for "class Parent"): an attribute
     this module starts to read goes there too."""

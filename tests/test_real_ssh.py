@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vcharon import cli, command, doctor, platform, sync
+from vcharon import cli, client_env, command, doctor, sync
 
 import tests
 from tests.util import read_tree, use_test_jobs, write_tree
@@ -54,7 +54,7 @@ class RealSshTest(unittest.TestCase):
 
     def ssh(self, command):
         """Runs one shell command on the server; its stdout."""
-        argv = [platform.default_ssh_path(), "-o", "BatchMode=yes", "-o", "ControlMaster=no",
+        argv = [client_env.default_ssh_path(), "-o", "BatchMode=yes", "-o", "ControlMaster=no",
                 "-o", "ControlPath=none", DEST, command]
         # the server's names are UTF-8 bytes, and under LC_ALL=C find prints them raw: decoding
         # with this machine's locale (GBK here) would fail

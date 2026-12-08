@@ -9,7 +9,6 @@ import hashlib
 import io
 import json
 import os
-import queue
 import re
 import select
 import shutil
@@ -18,8 +17,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import textwrap
-import threading
 import time
 import types
 import unittest
@@ -28,110 +25,35 @@ from unittest import mock
 from vcharon import (
     channels,
     charter,
-    charter_state,
     cli,
+    client_env,
     entries,
-    fsops,
     install,
     kind,
     membership,
     platform,
     skill,
 )
-from vcharon.mailbox import read, snapshot, watch
+from vcharon.mailbox import read, snapshot, stop, watch
+from vcharon.mailbox import stream as stream_mod
 from vcharon.proto import VCharonError
 
 from tests import util
 from tests.util import (
-    FAKE_CHILD,
+    HELD_HERE,
     MAILBOX,
-    PACKAGE_DIR,
     SYNC,
-    T0,
     Clock,
     Rounds,
-    StreamCase,
     WatchCase,
+    locked,
     member_md,
     never,
+    no_site_env,
     show_pid,
-    stop_child,
-    take_in_child,
+    watching,
     write_tree,
 )
-
-# exit 12's line: a watcher, or a create, join, leave or close of the member, holds the lock
-LOCKED = ("ERROR another watcher is running on this mailbox (%s.lock), or a create, join, "
-          "leave or close of this member")
-# its end when the holder wrote its PID: a watcher or take_lock in the test's own process
-HELD_HERE = " (PID %d)" % os.getpid()
-# the fix line after it, with the stop command for the channel and the membership's flags
-LOCKED_FIX = ("  fix: the PID, if shown, holds the lock: this membership's watcher, or its "
-              "create, join, leave or close. Your watcher you still see: keep using it. A "
-              "command of yours: let it end. Not yours: ask your user. Your watcher you lost: "
-              "stop it, then start yours: vcharon watch %s --stop %s")
-# the flags name_flags gives debian with no join record
-NO_RECORD = "<the --project and --role that make debian>"
-
-
-def locked(state, end="", flags=NO_RECORD, channel="mb"):
-    """Exit 12's two lines, without their time: the ERROR line (end: its PID part) and the fix
-    line, its command as this box runs vcharon."""
-    return [LOCKED % state + end, platform.runnable(LOCKED_FIX % (channel, flags))]
-
-
-def silent_fix(job="mb.windows"):
-    """The fix of a sync child that exited with no line: its jobs' logs and vcharon.log."""
-    logs = platform.log_dir()
-    return "look at %s, %s and %s; if it happens again, tell your user" % (
-        os.path.join(logs, job + ".up.log"), os.path.join(logs, job + ".down.log"),
-        os.path.join(logs, "vcharon.log"))
-
-
-def watching(tree, n, tail=""):
-    """The watcher's first line: n counts the files outside the member's own folder."""
-    return "watching %s, %d files in other folders%s" % (tree, n, tail)
-
-
-def no_site_env():
-    """The environment of a child run with -S (no site, so no .pth file read, as in a binary;
-    site.py decodes .pth files with utf-8-sig, which would hide a lazy
-    import of that codec from the import checks): the package found through PYTHONPATH, in
-    place of the editable install's .pth.
-    The environment's own scripts folder first on PATH: with an entry point named vcharon there
-    (pip install -e . makes one), a fix line's spelling reads sysconfig's data, as on CI."""
-    return dict(os.environ, PYTHONPATH=os.path.dirname(PACKAGE_DIR),
-                PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
-
-
-def gone(pid, wait=10):
-    """Whether the process pid ends within wait seconds; on Linux a zombie (dead, not yet
-    reaped by its new parent) counts as ended."""
-    until = time.monotonic() + wait
-    while True:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        if sys.platform.startswith("linux"):
-            try:
-                with open("/proc/%d/stat" % pid, encoding="utf-8") as f:
-                    if f.read().rpartition(")")[2].split()[0] == "Z":
-                        return True
-            except (FileNotFoundError, ProcessLookupError):
-                # gone between the kill and the read: the read raises ESRCH
-                return True
-        if time.monotonic() >= until:
-            return False
-        time.sleep(0.1)
-
-
-def end_pid(pid):
-    """Ends a process this test left behind, if it still runs."""
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
 
 
 class ExitLineTest(unittest.TestCase):
@@ -387,7 +309,7 @@ class HoldTest(WatchCase):
 
     def test_merged_before_exit_stopped(self):
         def asked():
-            open(self.state() + watch.STOP_SUFFIX, "wb").close()
+            open(self.state() + stop.STOP_SUFFIX, "wb").close()
 
         code, lines = self.watch(asked, rounds=3)
         self.assertEqual(code, watch.EXIT_STOPPED)
@@ -412,7 +334,7 @@ class HoldTest(WatchCase):
                 raise KeyboardInterrupt
             steps.pop(0)()
 
-        with mock.patch.object(watch.StopRequest, "sleep", sleep):
+        with mock.patch.object(stop.StopRequest, "sleep", sleep):
             code, out, err = self.cli()
         self.assertEqual((code, err), (130, "vcharon: interrupted\n"))
         self.assertEqual(self.said(out.splitlines()), [watching(self.tree, 1), *self.HELD]
@@ -420,7 +342,7 @@ class HoldTest(WatchCase):
 
     def test_a_remote_member_holds_too(self):
         # its watch ends here by a Ctrl-C in its second round: the held lines come first
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
         runs = []
 
         def run(job, sync_args):
@@ -463,7 +385,7 @@ class HoldTest(WatchCase):
                                once=True)
         self.assertEqual((code, self.said(lines)[1:]), (0, mine + ["EXIT change (exit 0)"]))
         # a remote member, windows: its first --until-change round, then a --once check
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
 
         def bringing(n, name):
             def run(job, sync_args):
@@ -580,7 +502,7 @@ class RootTest(WatchCase):
     def test_missing_at_the_start_is_empty(self):
         # in client mode, before the first run (server mode's tree holds the member's
         # MEMBER.md, so it's there); what the first run brings is all new
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
         shutil.rmtree(self.tree)
 
         def run(job, sync_args):
@@ -593,560 +515,6 @@ class RootTest(WatchCase):
         # the file line is held, then printed just before the round's to you line
         self.assertEqual(self.said(), [watching(self.tree, 0), "new mac/x",
                                        "to you: debian#2 — first  (debian/RESULTS.md)"])
-
-
-class SnapshotTest(WatchCase):
-    def run_dir(self, *steps, rounds=None, **kw):
-        """watch_dir, a step per sleep, rounds=len(steps) by default. A start from a usable saved
-        snapshot runs its first round at once: a restart's steps need rounds=len(steps) + 1. Any
-        other start (none saved, fresh, one that can't be used) sleeps first: for one round there
-        with nothing to do, pass a lambda: None step (rounds=1 and no steps reaches never)."""
-        lines = []
-        code = watch.watch_dir(self.tree, "debian", 10, out=lines.append,
-                               sleep=Rounds(*steps) if steps else never,
-                               rounds=len(steps) if rounds is None else rounds, **kw)
-        return code, self.said(lines)
-
-    def test_saved_after_each_round(self):
-        write_tree(self.tree, {"mac/x": b"x"})
-
-        def made():
-            write_tree(self.tree, {"mac/y": b"yy"})
-
-        self.run_dir(made)
-        path = self.state()
-        self.assertEqual(os.path.dirname(path), os.path.join(self.vcharon_home, "state"))
-        name = os.path.basename(path)
-        self.assertRegex(name, r"\Amailbox-watch-dir-debian-[0-9a-f]{12}\.json\Z")
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-        files = watch.scan(self.tree, "debian")
-        self.assertEqual(doc["version"], 2)
-        self.assertEqual((doc["root"], doc["me"]), (self.tree, "debian"))
-        self.assertEqual((doc["seen"], doc["heads"], doc["loose"]), ({}, {}, []))
-        self.assertRegex(doc["saved"], r"\A\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\Z")
-        self.assertEqual(doc["files"], {k: list(v) for k, v in files.items()})
-        # another tree or another writer has its own file
-        self.assertNotEqual(self.state(root=self.tree + "2"), path)
-        self.assertNotEqual(self.state(me="mac"), path)
-        # no temp file left
-        self.assertEqual(sorted(os.listdir(os.path.dirname(path))), [name, name + ".lock"])
-
-    def test_snapshot_lines_show_the_home_as_a_tilde(self):
-        # agents quote these lines into channel entries: the home folder shows as ~
-        home = self.tmp
-
-        def short(path):
-            return "~" + path[len(home):]
-
-        write_tree(self.tree, {"mac/x": b"x"})
-        path = self.state()
-        with mock.patch.object(platform, "home", return_value=home):
-            self.assertEqual(self.run_dir(rounds=0)[1], [watching(short(self.tree), 1)])
-            # a start from the saved snapshot
-            saved = self.saved_at(path)
-            self.assertEqual(self.run_dir(rounds=0)[1],
-                             [watching(short(self.tree), 1, ", since " + saved)])
-            # one that can't be used
-            with open(path, "wb") as f:
-                f.write(b"not json")
-            lines = self.run_dir(rounds=0)[1]
-            self.assertTrue(lines[0].startswith("note: ignoring the saved snapshot %s: "
-                                                % short(path)), lines)
-
-            def full(*args):
-                raise OSError(28, "No space left on device")
-
-            with mock.patch.object(snapshot, "save_snapshot", full):
-                lines = self.run_dir(rounds=0, fresh=True)[1]
-        self.assertIn("ERROR can't save the snapshot %s: No space left on device" % short(path),
-                      lines)
-
-    def test_a_restart_prints_what_changed_while_stopped(self):
-        write_tree(self.tree, {"mac/x": b"x", "mac/gone": b"g"})
-        self.assertEqual(self.run_dir(rounds=0)[1], [watching(self.tree, 2)])
-        saved = self.saved_at(self.state())
-        write_tree(self.tree, {"mac/y": b"y", "mac/x": b"xx"})
-        os.remove(os.path.join(self.tree, "mac", "gone"))
-        # the first round comes at once, with no sleep
-        _code, lines = self.run_dir(rounds=1)
-        self.assertEqual(lines, [watching(self.tree, 2, ", since " + saved),
-                                 "gone mac/gone", "changed mac/x", "new mac/y"])
-        # and that round's snapshot is saved: nothing again
-        self.assertEqual(self.run_dir(rounds=1)[1][1:], [])
-
-    def test_unusable_snapshots_are_noted_and_ignored(self):
-        write_tree(self.tree, {"mac/x": b"x"})
-        self.run_dir(rounds=0)
-        path = self.state()
-        with open(path, encoding="utf-8") as f:
-            good = json.load(f)
-        os.utime(os.path.join(self.tree, "mac", "x"), ns=(1, 1))
-
-        def other(**kw):
-            doc = dict(good)
-            doc.update(kw)
-            return json.dumps(doc).encode("utf-8")
-
-        bad_size = dict(good["files"])
-        bad_size["mac/x"] = [True, 1]
-        less = dict(good)
-        del less["loose"]
-        no_warnings = dict(good)
-        del no_warnings["warnings"]
-        for data, why in ((b"{", "it isn't JSON"), (b"\xff", "it isn't JSON"),
-                          (b"[]", "it has another shape"),
-                          (other(version=3), "it has another shape"),
-                          (other(version=True), "it has another shape"),
-                          (other(files={"a": [1]}), "it has another shape"),
-                          (other(files=bad_size), "it has another shape"),
-                          (other(extra=1), "it has another shape"),
-                          (json.dumps(less).encode(), "it has another shape"),
-                          (json.dumps(no_warnings).encode(), "it has another shape"),
-                          (other(warnings=[1]), "it has another shape"),
-                          (other(seen={"mac": {"low": 2, "more": [2]}}), "it has another shape"),
-                          (other(seen={"mac": {"low": -1, "more": []}}), "it has another shape"),
-                          (other(seen={"mac": {"low": 0}}), "it has another shape"),
-                          (other(heads={"mac#1": "xyz"}), "it has another shape"),
-                          (other(heads={"mac#1": ["mac/R.md"]}), "it has another shape"),
-                          (other(heads={"mac#1": [1, "0123456789ab"]}),
-                           "it has another shape"),
-                          (other(heads={"mac#1": ["mac/R.md", "xyz"]}),
-                           "it has another shape"),
-                          (other(loose=[1]), "it has another shape"),
-                          (other(root="/elsewhere"), "it is for /elsewhere"),
-                          (other(me="mac"), "it is for the member mac")):
-            with self.subTest(why=why, data=data[:30]):
-                with open(path, "wb") as f:
-                    f.write(data)
-                # a fresh baseline: the changed mtime isn't printed
-                _code, lines = self.run_dir(lambda: None)
-                self.assertEqual(lines, ["note: ignoring the saved snapshot %s: %s" % (path, why),
-                                         watching(self.tree, 1)])
-
-    def test_the_optional_keys(self):
-        # error, counted and fix: absent, null or empty when nothing is pending
-        path = self.state()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        doc = {"version": 2, "root": self.tree, "me": "debian", "saved": "then", "files": {},
-               "warnings": [], "seen": {}, "heads": {}, "loose": []}
-        for extra, error, fix in (
-                ({}, None, None), ({"error": None}, None, None), ({"counted": []}, None, None),
-                ({"counted": None}, None, None), ({"error": None, "counted": []}, None, None),
-                ({"error": "ERROR x"}, "ERROR x", None),
-                ({"error": "ERROR x", "fix": None}, "ERROR x", None),
-                ({"error": "ERROR x", "fix": "do y"}, "ERROR x", "do y")):
-            with self.subTest(extra=extra):
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(dict(doc, **extra), f)
-                loaded = snapshot.load_snapshot(path, self.tree, "debian")
-                self.assertEqual(loaded[:6], ({}, "then", None, [], error, []))
-                self.assertEqual(loaded[6].doc(), {"seen": {}, "heads": {}, "loose": []})
-                self.assertEqual(loaded[7], fix)
-        # a value of another type is another shape
-        for bad in ({"error": 1}, {"counted": "transport"}, {"counted": [1]}, {"counted": ""},
-                    {"error": "ERROR x", "fix": 1}):
-            with self.subTest(bad=bad):
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(dict(doc, **bad), f)
-                self.assertEqual(snapshot.load_snapshot(path, self.tree, "debian")[2],
-                                 "it has another shape")
-
-    def test_fresh(self):
-        write_tree(self.tree, {"mac/x": b"x"})
-        self.run_dir(rounds=0)
-        write_tree(self.tree, {"mac/y": b"y"})
-        _code, lines = self.run_dir(lambda: None, fresh=True)
-        self.assertEqual(lines, [watching(self.tree, 2, ", fresh start")])
-        # the fresh baseline is saved
-        self.assertEqual(self.run_dir(rounds=1)[1][1:], [])
-
-    def test_the_save_comes_after_the_lines(self):
-        write_tree(self.tree, {"mac/x": b"x"})
-        self.run_dir(rounds=0)
-        write_tree(self.tree, {"mac/y": b"y"})
-
-        class Crash(Exception):
-            pass
-
-        def crash(*args):
-            raise Crash
-
-        # the process dies between the round's lines and its save
-        lines = []
-        with mock.patch.object(snapshot, "save_snapshot", crash), self.assertRaises(Crash):
-            watch.watch_dir(self.tree, "debian", 10, out=lines.append, sleep=never, rounds=1)
-        self.assertEqual(self.said(lines)[1:], ["new mac/y"])
-        # printed again at the next start, never lost
-        self.assertEqual(self.run_dir(rounds=1)[1][1:], ["new mac/y"])
-
-    def test_an_unchanged_snapshot_isnt_written_again(self):
-        # a streaming watch has a round every 2 s; a quiet one doesn't fsync each
-        write_tree(self.tree, {"mac/x": b"x"})
-        real = snapshot.save_snapshot
-        saves = []
-
-        def save(*args, **kw):
-            saves.append(args[4])
-            return real(*args, **kw)
-
-        def made():
-            write_tree(self.tree, {"mac/y": b"y"})
-
-        clock = Clock()
-        with mock.patch.object(snapshot, "save_snapshot", save):
-            _code, lines = self.run_dir(lambda: None, lambda: None, made, lambda: None,
-                                       clock=clock, timer=clock)
-        self.assertEqual(lines, [watching(self.tree, 1), "new mac/y"])
-        # the start's, then the change's; the quiet rounds wrote nothing
-        self.assertEqual(len(saves), 2)
-        # a restart says since the last change
-        self.assertEqual(self.run_dir(rounds=0)[1], [watching(self.tree, 2, ", since "
-                                                              + saves[-1])])
-
-    def test_a_restart_with_nothing_new_keeps_since(self):
-        # the snapshot is written only when it changed: a restart's first round that changes
-        # nothing keeps its saved time, so since stays the last change's
-        write_tree(self.tree, {"mac/x": b"x"})
-        clock = Clock()
-        self.run_dir(rounds=0, clock=clock, timer=clock)
-        saved = self.saved_at(self.state())
-        for hours in (1, 2):
-            clock.t = T0 + 3600 * hours
-            _code, lines = self.run_dir(rounds=1, clock=clock, timer=clock)
-            self.assertEqual(lines, [watching(self.tree, 1, ", since " + saved)])
-            self.assertEqual(self.saved_at(self.state()), saved)
-
-    def test_a_replace_held_for_a_moment_on_windows(self):
-        # a virus scanner holding the new file (32), or a program with the old one open
-        # without delete sharing (5): tried again, as every other state file
-        path = self.state()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        real = os.replace
-        calls = []
-
-        def replace(src, dst):
-            calls.append(dst)
-            if len(calls) <= 2:
-                e = PermissionError(13, "The process cannot access the file")
-                e.winerror = (32, 5)[len(calls) - 1]
-                raise e
-            return real(src, dst)
-
-        with mock.patch.object(fsops, "WINDOWS", True), \
-                mock.patch.object(fsops, "RETRY_DELAY", 0), \
-                mock.patch.object(os, "replace", replace):
-            snapshot.save_snapshot(path, self.tree, "debian", {}, "then")
-        self.assertEqual(calls, [path, path, path])
-        self.assertEqual(snapshot.load_snapshot(path, self.tree, "debian")[1], "then")
-        self.assertEqual(sorted(os.listdir(os.path.dirname(path))), [os.path.basename(path)])
-
-    def test_an_older_snapshots_heads(self):
-        # a head was a bare hash before it held its file: still read, and kept as it was
-        # until its ID is seen again
-        path = self.state()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        doc = {"version": 2, "root": self.tree, "me": "debian", "saved": "then", "files": {},
-               "warnings": [], "seen": {"mac": {"low": 2, "more": []}},
-               "heads": {"mac#2": "0123456789ab", "mac#1": ["mac/MEMBER.md", "ba9876543210"]},
-               "loose": []}
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(doc, f)
-        marks = snapshot.load_snapshot(path, self.tree, "debian")[6]
-        self.assertEqual(marks.heads, {"mac#2": [None, "0123456789ab"],
-                                       "mac#1": ["mac/MEMBER.md", "ba9876543210"]})
-        self.assertEqual(marks.doc()["heads"], doc["heads"])
-
-    def test_a_failed_save_is_shown_once(self):
-        write_tree(self.tree, {"mac/x": b"x"})
-
-        def full(*args):
-            raise OSError(28, "No space left on device")
-
-        def made():
-            write_tree(self.tree, {"mac/y": b"y"})
-
-        with mock.patch.object(snapshot, "save_snapshot", full):
-            code, lines = self.run_dir(made, lambda: None)
-        line = "ERROR can't save the snapshot %s: No space left on device" % self.state()
-        # and a continuous watch goes on
-        self.assertEqual((code, lines), (0, [watching(self.tree, 1), line, "new mac/y"]))
-
-    def test_client_mode_restart(self):
-        sync_args = ClientModeTest.write_config(self)
-        brings = [lambda: self.post("debian", 2, "steps", to="@all", file="STEPS.md"),
-                  lambda: None, lambda: self.post("debian", 4, "results", to="@windows")]
-
-        def run(job, sync_args):
-            brings.pop(0)()
-            return 0, None, None
-
-        lines = []
-        watch.watch_job("mb.windows", sync_args, 30, out=lines.append, sleep=never, run=run,
-                        rounds=1)
-        self.assertEqual(self.said(lines), [watching(self.tree, 0),
-                                            "to all: debian#2 — steps  (debian/STEPS.md)"])
-        path = self.state(me="windows", job="mb.windows", root=self.tree)
-        self.assertEqual(os.path.basename(path), "mailbox-watch-mb.windows.json")
-        saved = self.saved_at(path)
-        # a manual run while no watcher ran brought an entry
-        self.post("debian", 3, "answers", to="@windows", file="ANSWERS.md")
-        lines = []
-        watch.watch_job("mb.windows", sync_args, 30, out=lines.append, sleep=Rounds(lambda: None),
-                        run=run, rounds=2)
-        self.assertEqual(self.said(lines), [
-            watching(self.tree, 1, ", since " + saved),
-            "to you: debian#3 — answers  (debian/ANSWERS.md)",
-            "to you: debian#4 — results  (debian/RESULTS.md)"])
-
-
-class LockTest(WatchCase):
-    @unittest.skipIf(os.name == "nt", "Windows can't delete an open file")
-    def test_a_lock_file_deleted_under_the_taker(self):
-        # leave and close delete the lock file while they hold it: a taker that opened it just
-        # before holds a lock on a deleted file, while the next one locks a new file
-        state = self.state()
-        real = snapshot.Lock.open
-        opened = []
-
-        def deleted_first(path, *args, **kw):
-            lk = real(path, *args, **kw)
-            opened.append(path)
-            if len(opened) == 1:
-                os.unlink(path)
-            return lk
-
-        with mock.patch.object(snapshot.Lock, "open", deleted_first):
-            lk = snapshot.take_lock(state)
-        self.assertIsNotNone(lk)
-        self.addCleanup(lk.release)
-        self.assertEqual(len(opened), 2)
-        st, held = os.stat(state + ".lock"), os.fstat(lk.fd)
-        self.assertEqual((st.st_dev, st.st_ino), (held.st_dev, held.st_ino))
-        self.assertIsNone(snapshot.take_lock(state))
-        lk.release()
-
-        # deleted under it every time: none, after a few tries
-        def always(path, *args, **kw):
-            lk = real(path, *args, **kw)
-            opened.append(path)
-            os.unlink(path)
-            return lk
-
-        del opened[:]
-        with mock.patch.object(snapshot.Lock, "open", always):
-            self.assertIsNone(snapshot.take_lock(state))
-        self.assertEqual(len(opened), snapshot.LOCK_TRIES)
-
-    def test_a_second_watcher_exits(self):
-        show_pid(self)
-        write_tree(self.tree, {"mac/x": b"x"})
-        other_tree = os.path.join(self.tmp, "other")
-        self.member(root=other_tree)
-        self.member("mac")
-        seen = []
-
-        def second():
-            lines = []
-            seen.append(watch.watch_dir(self.tree, "debian", 10, out=lines.append,
-                                        sleep=never, rounds=0))
-            seen.append(self.said(lines))
-            # another mailbox, or another writer, has its own lock
-            seen.append(watch.watch_dir(other_tree, "debian", 10, out=[].append, sleep=never,
-                                        rounds=0))
-            seen.append(watch.watch_dir(self.tree, "mac", 10, out=[].append, sleep=never,
-                                        rounds=0))
-
-        watch.watch_dir(self.tree, "debian", 10, out=self.lines.append, sleep=Rounds(second),
-                        rounds=1)
-        self.assertEqual(seen, [12, locked(self.state(), HELD_HERE), 0, 0])
-        # the lock goes with the first watcher
-        self.assertEqual(watch.watch_dir(self.tree, "debian", 10, out=[].append, sleep=never,
-                                         rounds=0), 0)
-
-    def test_the_line_names_the_holder_by_its_pid(self):
-        show_pid(self)
-        # the holder writes its PID after byte 0, the byte Windows locks: here a child that
-        # holds the lock as a watcher does, read from this process
-        state = self.state()
-        child, pid = take_in_child(state)
-        self.addCleanup(lambda: child.poll() is None and stop_child(child))
-        lines = []
-        self.assertEqual(watch.watch_dir(self.tree, "debian", 10, out=lines.append,
-                                         sleep=never, rounds=0), 12)
-        self.assertEqual(self.said(lines), locked(state, " (PID %d)" % pid))
-        # killed, it leaves its PID behind; the next taker locks the same file and writes
-        # over it
-        stop_child(child)
-        lk = snapshot.take_lock(state)
-        self.assertIsNotNone(lk)
-        self.addCleanup(lk.release)
-        self.assertEqual(snapshot.Lock.holder_pid(state + ".lock"), os.getpid())
-
-    def test_the_line_names_no_pid_but_a_decimal_one(self):
-        # an older vcharon's hold writes none; anything else in the file is never printed
-        show_pid(self)
-        state = self.state()
-        os.makedirs(os.path.dirname(state), exist_ok=True)
-        for data, end in ((b"", ""), (b"\0", ""), (b"\x0042\n", " (PID 42)"),
-                          (b"x42\n", " (PID 42)"), (b"\x00abc\n", ""), (b"\x000\n", ""),
-                          (b"\x00-5\n", ""), (b"\x00 42\n", ""), (b"\x0042", ""),
-                          (b"\x0042\n\n", ""), (b"\x00" + b"1" * 11 + b"\n", "")):
-            with self.subTest(data=data):
-                with open(state + ".lock", "wb") as f:
-                    f.write(data)
-                lk = snapshot.Lock.open(state + ".lock")
-                self.assertTrue(lk.try_acquire())
-                lines = []
-                try:
-                    code = watch.watch_dir(self.tree, "debian", 10, out=lines.append,
-                                           sleep=never, rounds=0)
-                finally:
-                    lk.release()
-                self.assertEqual((code, self.said(lines)), (12, locked(state, end)))
-
-    def test_the_command_exits_12(self):
-        show_pid(self)
-        write_tree(self.tree, {"mac/x": b"x"})
-        # the fix line's flags are the record's, --role too
-        self.local_record(role="r")
-        codes = []
-
-        def second():
-            # a lock that let it through fails here, not by watching for 25 minutes
-            ran = AssertionError("the second watch started")
-            with mock.patch.object(watch, "_loop", side_effect=ran):
-                code, out, _err = self.cli("--until-change", "--role", "r")
-            codes.extend([code, out])
-
-        watch.watch_dir(self.tree, "debian", 10, out=[].append, sleep=Rounds(second), rounds=1)
-        self.assertEqual(codes[0], 12)
-        self.assertEqual(self.said(codes[1].splitlines()),
-                         locked(self.state(), HELD_HERE, "--project q --role r"))
-
-
-def in_thread(case, fn):
-    """fn() in a daemon thread: (the thread, the list its result goes into)."""
-    got = []
-    t = threading.Thread(target=lambda: got.append(fn()), daemon=True)
-    t.start()
-    case.addCleanup(t.join, 60)
-    return t, got
-
-
-def until_held(case, lock, wait=30):
-    """Waits until another holder (a watcher in a thread) has the lock file."""
-    until = time.monotonic() + wait
-    while not snapshot.held(lock):
-        case.assertLess(time.monotonic(), until, "the watcher never took its lock")
-        time.sleep(0.02)
-
-
-class StopTest(WatchCase):
-    """vcharon watch C --stop: a request file beside the snapshot's lock, which the watcher
-    takes and ends with EXIT stopped (17); the stop waits for the lock to come free."""
-
-    def setUp(self):
-        WatchCase.setUp(self)
-        self.local_record()
-        # a waiting watcher, and the stop, look often: the tests' waits stay short
-        patcher = mock.patch.object(snapshot, "STOP_POLL", 0.02)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def request(self):
-        return self.state() + watch.STOP_SUFFIX
-
-    def test_no_watcher(self):
-        self.assertEqual(self.cli("--stop"),
-                         (0, "no watcher of debian in mb runs on this machine\n", ""))
-        self.assertFalse(os.path.exists(self.request()))
-        # the stop let go of the lock at once
-        lk = snapshot.take_lock(self.state())
-        self.assertIsNotNone(lk)
-        lk.release()
-
-    def test_a_running_watcher_stops(self):
-        show_pid(self)
-        lines = []
-        # rounds 10 s apart and a shorter wait for the stop: the request must be seen during
-        # the wait between rounds; rounds: a watcher that never sees it ends on its own
-        t, got = in_thread(self, lambda: watch.watch_dir(self.tree, "debian", 10,
-                                                         out=lines.append, rounds=3))
-        until_held(self, self.state() + ".lock")
-        with mock.patch.object(watch, "STOP_TIMEOUT", 5):
-            code, out, err = self.cli("--stop")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.splitlines(), [
-            "asked the watcher of debian in mb to stop; waiting up to 5 s",
-            "the watcher of debian in mb stopped" + HELD_HERE])
-        t.join(30)
-        self.assertEqual(got, [watch.EXIT_STOPPED])
-        self.assertEqual(self.said(lines)[-1], "EXIT stopped (exit 17)")
-        self.assertFalse(os.path.exists(self.request()))
-        lk = snapshot.take_lock(self.state())
-        self.assertIsNotNone(lk)
-        lk.release()
-
-    def test_a_stale_request_is_cleared_at_the_start(self):
-        # a stop that timed out left its request: the next watcher runs on
-        os.makedirs(os.path.dirname(self.request()), exist_ok=True)
-        open(self.request(), "wb").close()
-        seen = []
-        code = watch.watch_dir(self.tree, "debian", 10, out=self.lines.append,
-                               sleep=Rounds(lambda: seen.append(os.path.exists(self.request()))),
-                               rounds=1)
-        self.assertEqual((code, seen), (0, [False]))
-        self.assertNotIn("EXIT stopped (exit 17)", self.said())
-
-    def test_a_request_between_rounds(self):
-        # seen at the top of the next round, with a test's own sleep too; taken when seen
-        code = watch.watch_dir(self.tree, "debian", 10, out=self.lines.append,
-                               sleep=Rounds(lambda: open(self.request(), "wb").close()),
-                               rounds=3)
-        self.assertEqual(code, watch.EXIT_STOPPED)
-        self.assertEqual(self.said()[-1], "EXIT stopped (exit 17)")
-        self.assertFalse(os.path.exists(self.request()))
-
-    def test_a_timed_out_stop(self):
-        show_pid(self)
-        # a holder that never reads the request (an older vcharon's watcher)
-        child, pid = take_in_child(self.state())
-        self.addCleanup(lambda: child.poll() is None and stop_child(child))
-        with mock.patch.object(watch, "STOP_TIMEOUT", 1):
-            code, out, err = self.cli("--stop")
-        self.assertEqual((code, out), (1, "asked the watcher of debian in mb to stop; waiting "
-                                          "up to 1 s\n"))
-        self.assertEqual(err.splitlines(), [
-            "ERROR channel: the watcher of debian in mb didn't stop within 1 s (%s.lock is "
-            "still held) (PID %d)" % (self.state(), pid),
-            "  fix: " + platform.runnable(watch.STOP_FIX % ("mb", "--project q"))])
-        # its request is gone: it must not stop the next watcher
-        self.assertFalse(os.path.exists(self.request()))
-
-    def test_a_holder_that_never_takes_the_request(self):
-        show_pid(self)
-        # a create, join, leave or close (here take_lock in this process) lets go of the lock
-        # on its own: the stop says so, not that a watcher stopped
-        lk = snapshot.take_lock(self.state())
-        timer = threading.Timer(0.3, lk.release)
-        timer.start()
-        self.addCleanup(timer.cancel)
-        self.addCleanup(lk.release)
-        code, out, err = self.cli("--stop")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.splitlines()[-1], watch.STOP_NOT_TAKEN + HELD_HERE)
-        self.assertFalse(os.path.exists(self.request()))
-
-    def test_refused_with_a_watchers_flags(self):
-        for flags in (["--until-change"], ["--max-minutes", "5"], ["--max-errors", "3"],
-                      ["--every", "5"], ["--fresh"], ["--once"], ["--no-stream"],
-                      ["--presence"]):
-            with self.subTest(flags=flags):
-                code, out, err = self.cli("--stop", *flags)
-                self.assertEqual((code, out), (3, ""))
-                self.assertEqual(err.splitlines()[0],
-                                 "ERROR config: --stop doesn't go with %s" % flags[0])
 
 
 class KeyTest(WatchCase):
@@ -1208,9 +576,6 @@ class KeyTest(WatchCase):
 class WarnTest(WatchCase):
     """Server mode's WARN lines: names clients leave out at the top, and case
     twins in a writer's folder."""
-
-    def run_dir(self, *steps, rounds=None, **kw):
-        return SnapshotTest.run_dir(self, *steps, rounds=rounds, **kw)
 
     @unittest.skipIf(util.folds_case(), util.FOLDS_CASE)
     def test_the_checks(self):
@@ -1353,7 +718,7 @@ class WarnTest(WatchCase):
         self.assertEqual(lines[1:], ["WARN " + text, "WARN cleared: " + text])
 
     def test_client_mode_warns_nothing(self):
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
 
         def run(job, sync_args):
             write_tree(self.tree, {"debian/Notes.md": b"N", "Debian/x": b"x", "notes.md": b"n"})
@@ -1367,7 +732,7 @@ class WarnTest(WatchCase):
 class UntilChangeTest(WatchCase):
     def setUp(self):
         WatchCase.setUp(self)
-        self.sync_args = ClientModeTest.write_config(self)
+        self.sync_args = self.write_config(self)
 
     def fake_runs(self, results):
         # the client's tree is there: a failed scan would count as an error too
@@ -1912,821 +1277,6 @@ class UntilChangeTest(WatchCase):
             self.assertEqual(list(json.load(f)["files"]), ["debian/STEPS.md"])
 
 
-class ClientModeTest(WatchCase):
-    def test_a_member_left_out_by_the_pull(self):
-        # --no-stream: the same WARN, from the file the sync's down saved
-        note = charter.skipped_note("debian", "2.0 kB in 3 files, 1.0 kB over the limit of "
-                                    "1.0 kB and 10 files")
-        steps = [[note], [note.replace("2.0 kB in 3", "3.0 kB in 4")], []]
-        path = charter_state.left_out_path("mb.windows")
-        seen = []
-
-        def run(job, sync_args):
-            charter_state.save_left_out("mb.windows", steps.pop(0), 1000, 10)
-            if os.path.exists(path):
-                st = os.stat(path)
-                seen.append((st.st_ino, st.st_mtime_ns))
-            return 0, None, None
-
-        watch.watch_job("mb.windows", self.sync_args, 30, out=self.lines.append,
-                        sleep=Rounds(*[lambda: None] * 2), run=run, rounds=3)
-        warn = ("left out debian/: over the channel's limit of 1.0 kB and 10 files; this box's "
-                "copy of it stays as it was until it is back under")
-        # one warning while the folder grows, cleared once the pull takes it again
-        self.assertEqual(self.said(), [watching(self.tree, 0), "WARN " + warn,
-                                       "WARN cleared: " + warn])
-        self.assertFalse(os.path.exists(charter_state.left_out_path("mb.windows")))
-        # the file holds names only: not written again while the folder grows
-        self.assertEqual(len(seen), 2)
-        self.assertEqual(seen[0], seen[1])
-
-    def setUp(self):
-        WatchCase.setUp(self)
-        self.sync_args = self.write_config(self)
-
-    def test_the_command_exits_12(self):
-        # a remote member's fix line names its stop with the record's flags, --role too
-        show_pid(self)
-        record = membership.read_record("mb", "windows")
-        membership.write_record(dict(record, role="r"))
-        lk = snapshot.take_lock(self.state("windows", "mb.windows"))
-        self.addCleanup(lk.release)
-        out, err = io.StringIO(), io.StringIO()
-        # a lock that let it through fails here, not by syncing
-        ran = AssertionError("the watch synced")
-        with mock.patch.object(watch, "run_sync", side_effect=ran), \
-                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
-            code = cli.main(["watch", "mb", "--project", "p", "--role", "r", "--no-stream"])
-        self.assertEqual((code, err.getvalue()), (12, ""))
-        self.assertEqual(self.said(out.getvalue().splitlines()),
-                         locked(self.state("windows", "mb.windows"), HELD_HERE,
-                                "--project p --role r"))
-
-    def test_rounds(self):
-        # a fake sync: each round's result, and what it brings
-        def steps():
-            self.post("debian", 2, "steps", to="@all", file="STEPS.md")
-            # the own folder: never told
-            self.post("windows", 2, "mine", to="@debian")
-
-        results = [
-            (0, None, steps),
-            (1, "ERROR lost: the connection closed", {}),
-            (1, "ERROR lost: the connection closed",
-             lambda: self.post("debian", 3, "answers", to="@windows", file="ANSWERS.md")),
-            (4, "ERROR connect: couldn't reach devbox", {}),
-            (0, None, lambda: self.post("windows", 3, "more", to="@debian")),
-            (0, None, {}),
-        ]
-        runs = []
-
-        def run(job, sync_args):
-            runs.append((job, sync_args))
-            code, line, spec = results.pop(0)
-            spec() if callable(spec) else write_tree(self.tree, spec)
-            return code, line, None
-
-        sleep = Rounds(*[lambda: None] * 5)
-        watch.watch_job("mb.windows", self.sync_args, 30, out=self.lines.append, sleep=sleep,
-                        run=run, rounds=6)
-        self.assertEqual(self.said(), [watching(self.tree, 0),
-                                       "to all: debian#2 — steps  (debian/STEPS.md)",
-                                       "ERROR lost: the connection closed",
-                                       "to you: debian#3 — answers  (debian/ANSWERS.md)",
-                                       "ERROR connect: couldn't reach devbox",
-                                       "ok again"])
-        self.assertEqual(runs, [("mb.windows", self.sync_args)] * 6)
-        # no sleep before the first run
-        self.assertEqual(sleep.seconds, [30] * 5)
-
-    def test_not_a_mailbox(self):
-        with self.assertRaises(VCharonError) as cm:
-            watch.watch_job("nope", self.sync_args, 30, out=self.lines.append, rounds=0)
-        self.assertEqual((cm.exception.code, cm.exception.message),
-                         ("config", "%s has no channel section [nope]"
-                          % os.path.join(self.vcharon_home, "channels.d")))
-
-    def test_a_fake_vcharon_command(self):
-        # run_sync runs self_argv() sync <args>, as a child; here self_argv runs a folder with
-        # a __main__.py. What its stderr's lines mean is parse_failure's (StreamTest)
-        fake = os.path.join(self.tmp, "fake-vcharon")
-        os.mkdir(fake)
-        with open(os.path.join(fake, "__main__.py"), "w", encoding="utf-8") as f:
-            f.write(textwrap.dedent("""
-                import sys
-                print("some output")
-                assert sys.argv[1] == "sync", sys.argv
-                if sys.argv[2] == "gone":
-                    # the sync's block for a closed channel, as measured, after a
-                    # line that isn't an ERROR
-                    sys.stderr.write("note: x\\nERROR mb.w.up: not_found: no root\\n"
-                                     "  fix: the channel is closed: leave it\\n  log: l\\n")
-                    sys.exit(1)
-                assert sys.argv[2:] == ["mb", "--project", "p"], sys.argv
-                """))
-        with mock.patch.object(platform, "self_argv", lambda: [sys.executable, fake]):
-            self.assertEqual(watch.sync_argv(SYNC), [sys.executable, fake, "sync"] + SYNC)
-            self.assertEqual(watch.sync_argv(SYNC, repeat=3),
-                             [sys.executable, fake, "sync"] + SYNC + ["--repeat", "3"])
-            self.assertEqual(watch.run_sync("mb.windows", SYNC), (0, None, None))
-            self.assertEqual(watch.run_sync("gone", ["gone"]),
-                             (1, "ERROR mb.w.up: not_found: no root",
-                              "the channel is closed: leave it\nl"))
-
-    def test_the_child_is_this_vcharon(self):
-        # --no-stream's child each round: self_argv, -P and all; a binary's unpacks its own copy;
-        # through fsops.run, in a session of its own, so a timeout or Ctrl-C ends its whole
-        # group, with SIGTERM first so a binary's bootloader removes its unpack folder
-        ran = []
-
-        def run(argv, timeout, new_session=False, env=None, term_wait=0):
-            self.assertEqual((timeout, new_session, term_wait),
-                             (watch.RUN_TIMEOUT, True, watch.TERM_WAIT))
-            ran.append((argv, env))
-            return fsops.Ran(0, b"", b"")
-
-        with mock.patch.object(watch.fsops, "run", run):
-            self.assertEqual(watch.run_sync("mb.windows", SYNC), (0, None, None))
-            binary = os.path.join(self.tmp, "vcharon")
-            with mock.patch.object(sys, "frozen", True, create=True), \
-                    mock.patch.object(sys, "_MEIPASS", self.tmp, create=True), \
-                    mock.patch.object(sys, "executable", binary):
-                self.assertEqual(watch.run_sync("mb.windows", SYNC), (0, None, None))
-        (argv, env), (frozen_argv, frozen_env) = ran
-        self.assertEqual(argv, [sys.executable, "-P", "-m", "vcharon", "sync"] + SYNC)
-        self.assertNotIn("PYINSTALLER_RESET_ENVIRONMENT", env)
-        self.assertEqual(env["VCHARON_HOME"], self.vcharon_home)
-        self.assertEqual(frozen_argv, [binary, "sync"] + SYNC)
-        self.assertEqual(frozen_env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
-        # not a watcher's child: its pull stamps nothing
-        self.assertNotIn(channels.WATCH_ENV, env)
-
-    def test_a_watchers_child_carries_its_pace(self):
-        # --no-stream: each round's sync is marked with the watcher's pace, so its down plan
-        # stamps the member's last-watched time at the server
-        envs = []
-
-        def run(argv, timeout, new_session=False, env=None, term_wait=0):
-            envs.append(env)
-            return fsops.Ran(0, b"", b"")
-
-        with mock.patch.object(watch.fsops, "run", run):
-            watch.watch_job("mb.windows", self.sync_args, 45, out=self.lines.append,
-                            sleep=Rounds(lambda: None), rounds=2)
-        self.assertEqual([env[channels.WATCH_ENV] for env in envs], ["run 45"] * 2)
-
-    def test_a_stuck_vcharon_run(self):
-        # fsops.run's rc None: its timeout killed the run
-        stuck = fsops.Ran(None, b"", b"ERROR half a line")
-        with mock.patch.object(watch.fsops, "run", return_value=stuck):
-            self.assertEqual(watch.run_sync("mailbox", ["mb"]),
-                             (1, "ERROR vcharon sync of mailbox didn't finish within 900 s",
-                              platform.runnable(watch.SYNC_TIMEOUT_FIX)))
-        # its fix names doctor as this install runs it
-        with mock.patch.object(watch.fsops, "run", return_value=stuck), \
-                mock.patch.object(platform, "self_command", return_value="/opt/vc/bin/vcharon"):
-            fix = watch.run_sync("mailbox", ["mb"])[2]
-        self.assertIn("run /opt/vc/bin/vcharon doctor (it checks", fix)
-
-    def test_a_stuck_vcharon_run_is_killed_with_what_it_started(self):
-        # past the timeout, the sync and the processes it started end: in a binary those are
-        # the bootloader and its Python process, which would run on holding the job's locks
-        fake = os.path.join(self.tmp, "stuck-vcharon")
-        os.mkdir(fake)
-        pidfile = os.path.join(self.tmp, "grandchild.pid")
-        with open(os.path.join(fake, "__main__.py"), "w", encoding="utf-8") as f:
-            f.write(textwrap.dedent("""
-                import os, subprocess, sys, time
-                if os.name != "nt":
-                    g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                                         stdin=subprocess.DEVNULL)
-                    with open(%r, "w") as f:
-                        f.write(str(g.pid))
-                time.sleep(30)
-                """ % pidfile))
-        with mock.patch.object(platform, "self_argv", lambda: [sys.executable, fake]), \
-                mock.patch.object(watch, "RUN_TIMEOUT", 3):
-            self.assertEqual(watch.run_sync("mb.windows", SYNC),
-                             (1, "ERROR vcharon sync of mb.windows didn't finish within 3 s",
-                              platform.runnable(watch.SYNC_TIMEOUT_FIX)))
-        if os.name != "nt":
-            with open(pidfile, encoding="utf-8") as f:
-                pid = int(f.read())
-            self.addCleanup(end_pid, pid)
-            self.assertTrue(gone(pid), "the sync's own child still runs")
-
-    def test_a_vcharon_run_that_cant_start(self):
-        # --no-stream: a sync that can't be started is that round's error, not a crash
-        missing = FileNotFoundError(2, "No such file or directory")
-        with mock.patch.object(watch.fsops, "run", side_effect=missing):
-            self.assertEqual(watch.run_sync("mailbox", ["mb"]),
-                             (1, "ERROR couldn't start vcharon: No such file or directory",
-                              platform.runnable(watch.START_FIX)))
-        with mock.patch.object(watch.fsops, "run", side_effect=missing), \
-                mock.patch.object(platform, "self_command", return_value="/opt/vc/bin/vcharon"):
-            fix = watch.run_sync("mailbox", ["mb"])[2]
-        self.assertIn("run /opt/vc/bin/vcharon doctor (it runs", fix)
-
-
-# A child that leaves a grandchild (sleeping 30 s) holding its stdout, the grandchild's pid in
-# argv[1]; "detached" in argv[2] puts it in a session of its own on POSIX, out of the child's
-# process group. Then one round, and it ignores the end of its stdin.
-GRANDCHILD = """
-import os, subprocess, sys, time
-kw = {"start_new_session": True} if sys.argv[2] == "detached" and os.name != "nt" else {}
-g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                     stdin=subprocess.DEVNULL, stdout=sys.stdout, **kw)
-with open(sys.argv[1], "w") as f:
-    f.write(str(g.pid))
-sys.stdout.write("ROUND 0\\n")
-sys.stdout.flush()
-time.sleep(60)
-"""
-
-
-class StreamTest(StreamCase):
-    """A streaming watch: one long-lived vcharon sync --repeat child, its rounds
-    as steps, its restarts with the backoff, the wake rules in time, and the child stopped on
-    every way out. The child is FAKE_CHILD."""
-
-    def test_a_real_streaming_watcher_imports_nothing_after_its_start(self):
-        # the watcher in a child, its sync child FAKE_CHILD: rounds with an entry and an
-        # error, then the child's exit 14 (DESIGN, "Running watchers")
-        imported = os.path.join(self.tmp, "imported.json")
-        acts = [["out", "ROUND 0"], self.entry("debian", 1, "hello"), ["out", "ROUND 0"],
-                ["out", "ERROR mb.windows.down: lost: the connection closed"],
-                ["out", "  fix: run it again"], ["out", "ROUND 1"], ["pause", 0.5],
-                ["out", "ROUND 0"], ["pause", 0.5], ["exit", 14]]
-        code = ("import json, sys\n"
-                "from vcharon import cli, install\n"
-                "from vcharon.mailbox import watch\n"
-                "watch.sync_argv = lambda sync_args, repeat=None: [sys.executable, '-c', %r, %r]\n"
-                "start = []\n"
-                "init = install.Watchdog.__init__\n"
-                "def watched(self, *args, **kwargs):\n"
-                "    init(self, *args, **kwargs)\n"
-                "    start.append(set(sys.modules))\n"
-                "install.Watchdog.__init__ = watched\n"
-                "code = cli.main(sys.argv[1:])\n"
-                "with open(%r, 'w') as f:\n"
-                "    json.dump(sorted(set(sys.modules) - start[0]), f)\n"
-                "sys.exit(code)\n" % (FAKE_CHILD, json.dumps(acts), imported))
-        child = subprocess.Popen([sys.executable, "-S", "-c", code, "watch", "mb", "--project",
-                                  "p", "--fresh"], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 env=no_site_env())
-        try:
-            out, err = child.communicate(timeout=60)
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
-        lines = self.said(out.decode("utf-8").splitlines())
-        self.assertEqual(child.returncode, 14, (lines, err))
-        self.assertIn("to you: debian#1 — hello  (debian/RESULTS.md)", lines)
-        self.assertEqual(lines[-1], "EXIT updated (exit 14)")
-        with open(imported, encoding="utf-8") as f:
-            self.assertEqual(json.load(f), [])
-
-    def test_a_child_that_exits_updated(self):
-        # vcharon sync --repeat saw vcharon replaced under it: no restart, EXIT updated
-        code, lines = self.watch([["out", "ROUND 0"], ["out", "EXIT updated (exit 14)"],
-                                  ["exit", 14]],
-                                 [["out", "ROUND 0"]])
-        self.assertEqual((code, lines[-1]), (14, "EXIT updated (exit 14)"))
-        self.assertNotIn("ERROR", " ".join(lines))
-        self.assertEqual(len(self.spawned), 1)
-        self.assert_all_stopped()
-
-    def test_a_childs_exit_line_is_never_relayed(self):
-        # a Windows child whose bootloader was killed from outside prints its EXIT orphaned,
-        # and the parent reaps another code: the watcher's only EXIT line is its own last one
-        code, lines = self.watch([["out", "ROUND 0"], ["out", "EXIT orphaned (exit 15)"],
-                                  ["exit", 1]],
-                                 [["out", "ROUND 0"]], until_change=True, rounds=2)
-        self.assertFalse(any(l.startswith("EXIT orphaned") for l in lines), lines)
-        self.assertEqual([l for l in lines if l.startswith("EXIT ")], lines[-1:], lines)
-        # the round's error is a silent exit's, and the last line says the code returned
-        self.assertIn("ERROR vcharon sync of mb.windows exited with 1", lines)
-        self.assertTrue(lines[-1].endswith("(exit %d)" % code), (code, lines))
-        self.assert_all_stopped()
-
-    def test_a_member_left_out_by_the_pull(self):
-        # the streaming sync prints no notes: the members its down left out reach the
-        # watcher through the file the sync saves, a WARN each while it lasts
-        path = charter_state.left_out_path("mb.windows")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        doc = json.dumps({"limit": "1.0 kB and 10 files", "members": ["debian"]})
-        warn = ("left out debian/: over the channel's limit of 1.0 kB and 10 files; this box's "
-                "copy of it stays as it was until it is back under")
-        # the child doesn't wait for the watcher's rounds: the WARN comes in round 1 or 2, and
-        # once (its clearing is ClientModeTest's)
-        code, lines = self.watch(
-            [["out", "ROUND 0"], ["append", path, doc], ["out", "ROUND 0"], ["out", "ROUND 0"]],
-            rounds=3)
-        self.assertEqual(code, 0)
-        self.assertEqual(lines, [watching(self.tree, 0, ", syncing every 2 s"),
-                                 "WARN " + warn])
-        os.remove(path)
-        # it counts as a change once
-        self.children = []
-        code, lines = self.watch([["append", path, doc], ["out", "ROUND 0"]],
-                                 until_change=True, fresh=True)
-        self.assertEqual((code, lines[-2:]), (0, ["WARN " + warn, "EXIT change (exit 0)"]))
-
-    def test_rounds_from_one_child(self):
-        up = "ERROR mb.windows.up: unsafe_path: lnk: a symlink"
-        code, lines = self.watch(
-            [["out", "ROUND 0"], self.entry("debian", 2, "steps", to="@all"), ["out", "ROUND 0"],
-             ["out", up], ["out", "  fix: remove or rename it"], ["out", "  log: l"],
-             ["out", "ROUND 1"], ["out", "ROUND 0"]],
-            rounds=4)
-        self.assertEqual(code, 0)
-        self.assertEqual(lines, [watching(self.tree, 0, ", syncing every 2 s"),
-                                 "to all: debian#2 — steps  (debian/RESULTS.md)",
-                                 up, "  fix: remove or rename it", "  log: l", "ok again"])
-        # one child, as vcharon sync C --project P --repeat <every>, its prints in UTF-8
-        self.assertEqual(len(self.spawned), 1)
-        argv, env = self.spawned[0]
-        self.assertEqual(argv, [sys.executable, "-P", "-m", "vcharon", "sync", "mb",
-                                "--project", "p", "--repeat", "2"])
-        self.assertEqual((env["PYTHONIOENCODING"], env["PYTHONUTF8"]), ("utf-8", "1"))
-        self.assertEqual(env["VCHARON_HOME"], self.vcharon_home)
-        self.assertNotIn("PYINSTALLER_RESET_ENVIRONMENT", env)
-        # the watcher's pace: the child's down plans stamp the member's last-watched time
-        self.assertEqual(env[channels.WATCH_ENV], "stream 2")
-        self.assertEqual(self.slept, [])
-        self.assert_all_stopped()
-
-    def test_the_leaders_closed(self):
-        # streaming: the leave command right after the leader's CLOSED to @all, and the
-        # watch runs on until it is stopped
-        code, lines = self.watch(
-            [["out", "ROUND 0"], self.entry("debian", 2, "CLOSED", to="@all"),
-             ["out", "ROUND 0"], ["out", "ROUND 0"]], rounds=3)
-        self.assertEqual(code, 0)
-        self.assertEqual(lines, [
-            watching(self.tree, 0, ", syncing every 2 s"),
-            "to all: debian#2 — CLOSED  (debian/RESULTS.md)",
-            platform.runnable("  next: the leader closed the channel: don't start your watcher "
-                              "again, stop it if it runs (vcharon watch mb --stop --project p), "
-                              "then run: vcharon leave mb --project p")])
-        self.assert_all_stopped()
-
-    def test_a_binarys_child(self):
-        # a PyInstaller binary starts itself, and its child unpacks its own copy (it outlives
-        # the parent's unpacked folder)
-        binary = os.path.join(self.tmp, "vcharon")
-        with mock.patch.object(sys, "frozen", True, create=True), \
-                mock.patch.object(sys, "_MEIPASS", self.tmp, create=True), \
-                mock.patch.object(sys, "executable", binary):
-            code, _lines = self.watch([["out", "ROUND 0"]], rounds=1)
-        self.assertEqual(code, 0)
-        argv, env = self.spawned[0]
-        self.assertEqual(argv, [binary, "sync", "mb", "--project", "p", "--repeat", "2"])
-        self.assertEqual(env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
-
-    def test_utf8_lines(self):
-        line = "ERROR mb.windows.down: unsafe_path: mac/中文: x"
-        _code, lines = self.watch(
-            [["raw", (line + "\n").encode("utf-8").hex()],
-             ["raw", b"ERROR mb.windows.down: lost: \xff\r\n".hex()], ["out", "ROUND 1"],
-             ["out", "ROUND 0"]], rounds=2)
-        self.assertEqual(lines[1:], [line, "ok again"])
-        _code, lines = self.watch(
-            [["raw", b"ERROR mb.windows.down: lost: \xff\r\n".hex()], ["out", "ROUND 1"]],
-            rounds=1, fresh=True)
-        self.assertEqual(lines[1:], ["ERROR mb.windows.down: lost: �"])
-
-    def test_the_child_restarts_with_the_backoff(self):
-        connect = "ERROR mb.windows.up: connect: ssh couldn't reach devbox"
-        broken = [["out", connect], ["out", "ROUND 4"], ["exit", 4]]
-        # a child that says something on stderr after such a round crashed on its way out:
-        # that is a round of its own, with its line
-        # (the pause orders the two pipes)
-        loud = [["out", connect], ["out", "ROUND 4"], ["pause", 0.5],
-                ["err", "Fatal Python error: x"], ["exit", 134]]
-        children = ([[["err", "ERROR config: no such file"], ["exit", 3]], loud] + [broken] * 4
-                    + [[["out", "ROUND 0"], ["exit", 1]], [["out", "ROUND 0"], ["exit", 0]]])
-        code, lines = self.watch(*children, rounds=10)
-        self.assertEqual(code, 0)
-        # the exit before any round is a step of its own, with stderr's line; a silent exit
-        # with the code of the round before isn't: the round said why; an exit after a good
-        # round is (a crash)
-        self.assertEqual(lines[1:], ["ERROR config: no such file", connect,
-                                     "Fatal Python error: x", connect, "ok again",
-                                     "ERROR vcharon sync of mb.windows exited with 1",
-                                     "  fix: " + silent_fix(), "ok again"])
-        self.assertEqual(self.slept, [2, 4, 8, 16, 30, 30, 2])
-        self.assertEqual(len(self.spawned), 8)
-        self.assert_all_stopped()
-
-    def test_a_round_cut_off(self):
-        lost = "ERROR mb.windows.down: lost: the connection closed"
-        _code, lines = self.watch(
-            [["out", "ROUND 0"], ["out", lost], ["out", "  fix: run again"], ["exit", 1]],
-            [["out", "ROUND 0"]], rounds=3)
-        self.assertEqual(lines[1:], [lost, "  fix: run again", "ok again"])
-        self.assertEqual(self.slept, [2])
-
-    def test_a_child_is_stuck_after_run_timeout_and_one_wait(self):
-        # the limit itself: a line can take RUN_TIMEOUT plus one wait between rounds
-        limit = watch.RUN_TIMEOUT + 2
-        times = iter([0, limit - 0.1, limit])
-        lines = mock.Mock(get=mock.Mock(side_effect=queue.Empty))
-        fake = types.SimpleNamespace(_lines=lines, timer=lambda: next(times), every=2,
-                                     stopped=None)
-        self.assertIs(watch.Stream._next_line(fake), watch._STUCK)
-        self.assertEqual(list(times), [])
-
-    def test_a_silent_child_is_stopped_and_started_again(self):
-        # no round within 900 s plus --every (DESIGN, "The watcher in a channel"): the child
-        # is stuck, so it is stopped, the round is an error, and a new child starts after the
-        # first wait of the backoff. The timer jumps 451 s a reading while the first child
-        # runs, so the limit passes in two of _next_line's 0.5 s waits, not 900 real seconds.
-        clock = Clock()
-        readings = []
-
-        def timer():
-            readings.append(clock.t)
-            if len(readings) > 20:
-                raise AssertionError("the silent child was never stopped")
-            if len(self.spawned) == 1:
-                clock.t += 451
-            return clock.t
-
-        # the fix as this install runs vcharon
-        with mock.patch.object(platform, "self_command", return_value="/opt/vc/bin/vcharon"):
-            code, lines = self.watch([], [["out", "ROUND 0"]], clock=clock, rounds=2,
-                                     max_minutes=None, timer=timer)
-        self.assertEqual((code, lines[1:]), (0, [
-            "ERROR vcharon sync of mb.windows didn't finish within 900 s",
-            "  fix: " + platform.runnable(watch.SYNC_TIMEOUT_FIX, "/opt/vc/bin/vcharon"),
-            "ok again"]))
-        self.assertIn("run /opt/vc/bin/vcharon doctor (it checks", lines[2])
-        self.assertEqual(self.slept, [2])
-        self.assertEqual(len(self.spawned), 2)
-        self.assert_all_stopped()
-        # stopped by the end of its stdin, as on every way out, not killed
-        self.assertEqual(self.procs[0].returncode, 0)
-
-    def test_a_child_that_cant_start(self):
-        # spawn's OSError is that round's error line; the next start waits the backoff
-        def spawn(argv, env):
-            if not self.spawned:
-                self.spawned.append((argv, env))
-                raise FileNotFoundError(2, "No such file or directory")
-            return StreamTest.spawn(self, argv, env)
-
-        self.spawn = spawn
-        with mock.patch.object(platform, "self_command", return_value="/opt/vc/bin/vcharon"):
-            code, lines = self.watch([["out", "ROUND 0"]], rounds=2)
-        self.assertEqual((code, lines[1:]), (0, [
-            "ERROR couldn't start vcharon: No such file or directory",
-            "  fix: " + platform.runnable(watch.START_FIX, "/opt/vc/bin/vcharon"), "ok again"]))
-        self.assertIn("run /opt/vc/bin/vcharon doctor (it runs", lines[2])
-        self.assertEqual(self.slept, [2])
-        self.assertEqual(len(self.procs), 1)
-        self.assert_all_stopped()
-
-    def test_max_minutes_during_the_wait(self):
-        connect = "ERROR mb.windows.up: connect: no"
-        clock = Clock()
-        # the first round takes the clock to 50 s before the limit; the restart's wait of
-        # 2 s fits, the second's 4 s doesn't
-        code, lines = self.watch([["out", connect], ["out", "ROUND 4"], ["exit", 4]],
-                                 [["out", connect], ["out", "ROUND 4"], ["exit", 4]],
-                                 clock=clock, steps=[10, 45], max_minutes=1)
-        self.assertEqual((code, lines[1:]),
-                         (watch.EXIT_QUIET, [connect, "EXIT quiet 1 min (exit 10)"]))
-        self.assertEqual(self.slept, [2, 3])
-        self.assertEqual(len(self.spawned), 2)
-        self.assert_all_stopped()
-
-    def test_a_blip_under_60_s_wakes_nobody(self):
-        lost = "ERROR mb.windows.up: lost: the connection closed"
-        down = [["out", lost], ["out", "ROUND 1"]]
-        # three failed rounds 20 s apart: held 40 s, not 60; ok again counts nothing
-        code, lines = self.watch(down + down + down + [["out", "ROUND 0"]], clock=Clock(),
-                                 steps=[20, 20, 20, 20], until_change=True, rounds=4)
-        self.assertEqual((code, lines[1:]), (0, [lost, "ok again"]))
-        # held 60 s in a row: it counts, once
-        code, lines = self.watch(down * 4, clock=Clock(), steps=[30, 30, 30, 30],
-                                 until_change=True)
-        self.assertEqual((code, lines[1:]), (watch.EXIT_CHANGE, [lost, "EXIT change (exit 0)"]))
-        self.assert_all_stopped()
-        # --no-stream keeps the round count: its second round counts
-        self.assertEqual(watch._Watch(self.tree, "windows", [].append, Clock()).hold, None)
-
-    def test_300_s_of_failing_that_woke_nobody(self):
-        t = "ERROR can't read %s: Permission denied" % self.tree
-
-        def scan(root, me, fold=False):
-            raise PermissionError(13, "Permission denied")
-
-        with mock.patch.object(watch, "scan", scan):
-            code, lines = self.watch([["out", "ROUND 0"]] * 5, clock=Clock(),
-                                     steps=[100] * 5, until_change=True, fresh=True)
-        # each failed round adds its time, from the end of the round before: 300 s at the third
-        self.assertEqual((code, lines), (watch.EXIT_ERROR, [
-            t, watching(self.tree, 0, ", fresh start, syncing every 2 s"), "EXIT error (exit 11)"]))
-        self.assert_all_stopped()
-
-    def test_exit_closed_from_a_streamed_round(self):
-        error = "ERROR mb.windows.up: not_found: the root x doesn't exist"
-        gone = membership.CHANNEL_GONE_PREFIX + "vcharon leave mb --role w"
-        code, lines = self.watch([["out", "ROUND 0"], ["out", error], ["out", "  fix: " + gone],
-                                  ["out", "  log: l"], ["out", "ROUND 1"], ["out", "ROUND 0"]])
-        self.assertEqual((code, lines[1:]), (watch.EXIT_CLOSED, [
-            error, "  fix: " + gone, "  log: l", "EXIT closed (exit 13)"]))
-        self.assert_all_stopped()
-
-    def test_the_child_is_stopped_on_every_way_out(self):
-        # EXIT change, quiet and closed above; here a change, a Ctrl-C, a crash, and a child
-        # that ignores the end of its stdin
-        code, lines = self.watch([self.entry("debian", 2, "hi"), ["out", "ROUND 0"]],
-                                 until_change=True)
-        self.assertEqual((code, lines[-1]), (watch.EXIT_CHANGE, "EXIT change (exit 0)"))
-        self.assert_all_stopped()
-        for error in (KeyboardInterrupt, RuntimeError):
-            with self.subTest(error=error):
-                def out(line, error=error):
-                    if "to you:" in line:
-                        raise error()
-
-                self.children = [[self.entry("debian", 3 + len(self.spawned), "hi"),
-                                  ["out", "ROUND 0"]]]
-                self.procs = []
-                with self.assertRaises(error):
-                    watch.watch_job("mb.windows", self.sync_args, 2, out=out, sleep=never,
-                                    stream=True, spawn=self.spawn)
-                self.assert_all_stopped()
-        started = time.monotonic()
-        code, lines = self.watch([["out", "ROUND 0"], self.entry("debian", 9, "hi"),
-                                  ["out", "ROUND 0"], ["deaf"]], until_change=True,
-                                 stop_wait=0.2)
-        self.assertEqual((code, lines[-1]), (watch.EXIT_CHANGE, "EXIT change (exit 0)"))
-        self.assert_all_stopped()
-        self.assertNotEqual(self.procs[0].returncode, 0)
-        self.assertLess(time.monotonic() - started, 30)
-
-    def test_a_mixed_round_that_broke(self):
-        # up's content error first, then down's lost: the round broke the
-        # connection, so the child's exit is no step of its own (no "exited with" key)
-        up = "ERROR mb.windows.up: unsafe_path: lnk: a symlink"
-        lost = "ERROR mb.windows.down: lost: the connection closed"
-        mixed = [["out", up], ["out", "  fix: remove or rename it"], ["out", lost],
-                 ["out", "ROUND 1"], ["exit", 1]]
-        code, lines = self.watch(mixed, mixed, rounds=2)
-        self.assertEqual(lines[1:], [up, "  fix: remove or rename it"])
-        self.assertEqual(self.slept, [2])
-        self.assert_all_stopped()
-        # with --until-change: the up error was told before; the blip wakes nobody
-        UntilChangeTest.saved_error(self, up)
-        code, lines = self.watch(mixed, mixed, until_change=True, rounds=2)
-        self.assertEqual((code, lines[1:]), (0, [up, "  fix: remove or rename it"]))
-
-    def test_a_child_that_exits_with_its_rounds_code(self):
-        # vcharon sync --repeat exits with the round's code after any round that left its
-        # session unusable, an internal error too: by design, no line of its own
-        internal = "ERROR mb.windows.down: internal: TypeError: boom"
-        fix = "  fix: this is a bug in vcharon; tell your user"
-        _code, lines = self.watch([["out", internal], ["out", fix], ["out", "ROUND 1"],
-                                   ["exit", 1]], [["out", "ROUND 0"]], rounds=2)
-        self.assertEqual(lines[1:], [internal, fix, "ok again"])
-        self.assertEqual(self.slept, [2])
-        # another code after a round whose error broke the connection is a crash: told
-        connect = "ERROR mb.windows.up: connect: no route"
-        # (the second child's exit 0 is a third round where the crash goes untold)
-        _code, lines = self.watch([["out", connect], ["out", "ROUND 4"], ["exit", 9]],
-                                  [["out", "ROUND 0"], ["exit", 0]], rounds=3, fresh=True)
-        self.assertEqual(lines[1:], [connect, "ERROR vcharon sync of mb.windows exited with 9",
-                                     "  fix: " + silent_fix(), "ok again"])
-        self.assert_all_stopped()
-
-    def test_a_crash_with_its_rounds_code_is_told(self):
-        # Python's uncaught exception exits 1, as a round with a content error does: stderr
-        # after that round tells the crash, a round of its own with its line (the pause orders
-        # the two pipes)
-        up = "ERROR mb.windows.up: unsafe_path: lnk: a symlink"
-        fix = "  fix: remove or rename it"
-        crash = "Traceback (most recent call last):"
-        _code, lines = self.watch([["out", up], ["out", fix], ["out", "ROUND 1"],
-                                   ["pause", 0.5], ["err", crash], ["exit", 1]],
-                                  [["out", "ROUND 0"]], rounds=2)
-        self.assertEqual((lines[1:], len(self.spawned)), ([up, fix, crash], 1))
-        self.assert_all_stopped()
-
-    def test_an_exit_0_after_a_good_round_is_a_round(self):
-        # vcharon sync --repeat never ends by itself after a good round: its exit is a round of
-        # its own (a good one, by its code), not a silent restart
-        _code, lines = self.watch([["out", "ROUND 0"], ["exit", 0]], [["out", "ROUND 0"]],
-                                  rounds=2)
-        self.assertEqual((lines[1:], self.slept, len(self.spawned)), ([], [], 1))
-        self.assert_all_stopped()
-
-    def test_a_grandchild_holding_the_pipes_doesnt_hold_stop(self):
-        # a child that ignores the end of its stdin and leaves a process holding its stdout,
-        # as a binary's bootloader leaves its Python process: stop ends it all on POSIX (its
-        # process group), and returns on every OS
-        for detached in (False, True):
-            with self.subTest(detached=detached):
-                pidfile = os.path.join(self.tmp, "grandchild-%d.pid" % detached)
-                stream = watch.Stream("mb.windows", self.sync_args, 2, stop_wait=0.2)
-                stream.argv = [sys.executable, "-c", GRANDCHILD, pidfile,
-                               "detached" if detached else "group"]
-                self.addCleanup(self.close_stream, stream)
-                self.assertEqual(stream.next_round(), (0, None, None))
-                with open(pidfile, encoding="utf-8") as f:
-                    pid = int(f.read())
-                self.addCleanup(end_pid, pid)
-                started = time.monotonic()
-                stream.stop()
-                self.assertLess(time.monotonic() - started, 0.2 + watch.TERM_WAIT + 2 + 5)
-                if watch.GROUP and not detached:
-                    self.assertTrue(gone(pid), "the child's own child still runs")
-
-    @staticmethod
-    def close_stream(stream):
-        # after end_pid (cleanups run last first): the readers have their end of input
-        for t, pipe in stream._threads:
-            t.join(10)
-            pipe.close()
-
-    def test_a_note_before_the_first_round_is_no_crash_line(self):
-        # stderr from before round 1 is never a later crash's error line
-        _code, lines = self.watch(
-            [["err", "note: skipped channels.d/x.ini"], ["pause", 0.5], ["out", "ROUND 0"],
-             ["exit", 1]],
-            [["out", "ROUND 0"]], rounds=3)
-        self.assertEqual(lines[1:], ["ERROR vcharon sync of mb.windows exited with 1",
-                                     "  fix: " + silent_fix(), "ok again"])
-
-    def test_a_crash_after_a_good_round_is_a_round(self):
-        _code, lines = self.watch(
-            [["out", "ROUND 0"], ["pause", 0.5], ["err", "Traceback (most recent call last):"],
-             ["err", "RuntimeError: x"], ["exit", 1]],
-            [["out", "ROUND 0"]], rounds=3)
-        self.assertEqual(lines[1:], ["Traceback (most recent call last):", "ok again"])
-        self.assertEqual(self.slept, [2])
-
-    def test_told_rounds_dont_add_to_the_300_s(self):
-        # a short blip, then an error that woke the agent before (told) for 6 minutes, then the
-        # blip again: 20 s of failing that woke nobody, no EXIT error
-        lost = "ERROR mb.windows.up: lost: the connection closed"
-        d = "ERROR mb.windows.down: collision: debian/N.md and debian/n.md are one name"
-        UntilChangeTest.saved_error(self, d)
-        down = [["out", lost], ["out", "ROUND 1"]]
-        told = [["out", d], ["out", "ROUND 1"]]
-        code, lines = self.watch(down + told + told + down, clock=Clock(),
-                                 steps=[10, 180, 180, 10], until_change=True, rounds=4)
-        self.assertEqual((code, lines[1:]), (0, [lost, d, lost]))
-        self.assert_all_stopped()
-
-    def test_max_minutes_cuts_a_round_off(self):
-        # a round that doesn't come (a dying link, a hung helper): the watch ends on time
-        class Ticking(Clock):
-            def __call__(self):
-                self.t += 30
-                return self.t
-
-        lines = []
-        self.children = [[]]
-        self.procs = []
-        code = watch.watch_job("mb.windows", self.sync_args, 2, out=lines.append, sleep=never,
-                               clock=Clock(), timer=Ticking(), stream=True, spawn=self.spawn,
-                               max_minutes=1)
-        self.assertEqual((code, self.said(lines)[1:]),
-                         (watch.EXIT_QUIET, ["EXIT quiet 1 min (exit 10)"]))
-        self.assert_all_stopped()
-
-    def test_parse_failure_is_run_vcharons(self):
-        lines = ["ERROR mb.windows.up: connect: no", "  | ssh: refused", "  fix: check",
-                 "  log: l", "ERROR other"]
-        busy = "ERROR busy: another run of busy.up is in progress"
-        for code, got, want in (
-                # the connection's last words come between the ERROR line and its fix
-                (4, lines, (4, "ERROR mb.windows.up: connect: no", "check\nl")),
-                (0, lines, (0, None, None)),
-                # nothing said (killed from outside): the logs to look at
-                (2, [], (2, "ERROR vcharon sync of mb.windows exited with 2", silent_fix())),
-                (1, ["", "ERROR lost: gone", "  fix: run again"],
-                 (1, "ERROR lost: gone", "run again")),
-                # the first ERROR's block holds no fix: its log, never a later line's fix
-                (1, ["ERROR lost: gone", "  log: l", "ERROR other: x", "  fix: other's"],
-                 (1, "ERROR lost: gone", "the job's log has the rest: l")),
-                (2, [busy], (2, busy, None)),
-                # no ERROR line: the first that isn't blank
-                (1, ["", "Traceback (most recent call last):", "RuntimeError: x"],
-                 (1, "Traceback (most recent call last):", None))):
-            with self.subTest(got=got):
-                self.assertEqual(watch.parse_failure(code, got, "mb.windows"), want)
-
-    def test_silent_fix_shows_the_home_as_tilde(self):
-        # the logs it names are prose, only printed: the home as ~
-        home = os.path.join(os.sep, "home", "me")
-        logs = os.path.join(home, "state", "logs")
-        with mock.patch.object(platform, "home", return_value=home), \
-                mock.patch.object(platform, "log_dir", return_value=logs):
-            fix = watch.silent_fix("mb.windows")
-        short = os.path.join("~", "state", "logs", "")
-        self.assertEqual(fix, "look at %smb.windows.up.log, %smb.windows.down.log and "
-                         "%svcharon.log; if it happens again, tell your user"
-                         % (short, short, short))
-
-
-class StopRemoteTest(WatchCase):
-    """A remote member's watcher stops on request: streaming, its child is stopped too; with
-    --no-stream, after the sync under way."""
-
-    setUp = StreamTest.setUp
-    spawn = StreamTest.spawn
-    reap = staticmethod(StreamTest.reap)
-    assert_all_stopped = StreamTest.assert_all_stopped
-
-    def test_a_streaming_watcher_and_its_child(self):
-        show_pid(self)
-        patcher = mock.patch.object(snapshot, "STOP_POLL", 0.02)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        # one round, then the child waits for its stdin to close
-        self.children = [[["out", "ROUND 0"]]]
-        self.procs = []
-        lines = []
-        t, got = in_thread(self, lambda: watch.watch_job(
-            "mb.windows", self.sync_args, 2, out=lines.append, stream=True, spawn=self.spawn,
-            max_minutes=1))
-        until_held(self, self.state("windows", "mb.windows") + ".lock")
-        # the lock is taken before the child starts: a request sent in between is seen at the
-        # round's top, with no child to stop
-        until = time.monotonic() + 30
-        while not self.procs:
-            self.assertLess(time.monotonic(), until, "the watcher never started its child")
-            time.sleep(0.02)
-        # shorter than the next round: the request must be seen while the round is awaited
-        with mock.patch.object(watch, "STOP_TIMEOUT", 5):
-            code, out, err = self.cli("--stop", project="p")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.splitlines()[-1], "the watcher of windows in mb stopped" + HELD_HERE)
-        t.join(30)
-        self.assertEqual(got, [watch.EXIT_STOPPED])
-        self.assertEqual(self.said(lines)[-1], "EXIT stopped (exit 17)")
-        self.assertEqual(len(self.procs), 1)
-        self.assert_all_stopped()
-
-    def test_a_stale_request_is_cleared_at_the_start(self):
-        request = self.state("windows", "mb.windows") + watch.STOP_SUFFIX
-        os.makedirs(os.path.dirname(request), exist_ok=True)
-        open(request, "wb").close()
-        seen = []
-
-        def run(job, sync_args):
-            seen.append(os.path.exists(request))
-            return 0, None, None
-
-        code = watch.watch_job("mb.windows", self.sync_args, 30, out=self.lines.append,
-                               sleep=never, run=run, rounds=1)
-        self.assertEqual((code, seen), (0, [False]))
-        self.assertNotIn("EXIT stopped (exit 17)", self.said())
-
-    def test_no_stream_with_the_default_sleep_through_the_command(self):
-        show_pid(self)
-        patcher = mock.patch.object(snapshot, "STOP_POLL", 0.02)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        lines = []
-        # rounds 30 s apart: the request must be seen during the wait between them
-        t, got = in_thread(self, lambda: watch.watch_job(
-            "mb.windows", self.sync_args, 30, out=lines.append,
-            run=lambda job, sync_args: (0, None, None), rounds=3))
-        until_held(self, self.state("windows", "mb.windows") + ".lock")
-        with mock.patch.object(watch, "STOP_TIMEOUT", 5):
-            code, out, err = self.cli("--stop", project="p")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.splitlines()[-1], "the watcher of windows in mb stopped" + HELD_HERE)
-        t.join(30)
-        self.assertEqual(got, [watch.EXIT_STOPPED])
-        self.assertEqual(self.said(lines)[-1], "EXIT stopped (exit 17)")
-
-    def test_no_stream_after_the_sync_under_way(self):
-        request = self.state("windows", "mb.windows") + watch.STOP_SUFFIX
-        runs = []
-
-        def run(job, sync_args):
-            # the request comes while the round's sync runs
-            runs.append(job)
-            open(request, "wb").close()
-            return 0, None, None
-
-        sleep = Rounds(*[lambda: None] * 3)
-        code = watch.watch_job("mb.windows", self.sync_args, 30, out=self.lines.append,
-                               sleep=sleep, run=run, rounds=4)
-        # right after that round, before any wait
-        self.assertEqual((code, runs, sleep.seconds), (watch.EXIT_STOPPED, ["mb.windows"], []))
-        self.assertEqual(self.said()[-1], "EXIT stopped (exit 17)")
-        self.assertFalse(os.path.exists(request))
-
-
 class EntriesTest(WatchCase):
     """A channel's entries ("The watcher in a channel"). Server mode, as the
     member mac of the channel mb, led by debian (setUp's debian/MEMBER.md)."""
@@ -2837,7 +1387,7 @@ class EntriesTest(WatchCase):
                                      "note: @all from windows, not the leader: ignored"])
 
     def test_the_client_leader_is_the_sections(self):
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
         os.remove(os.path.join(self.tree, "mac", "MEMBER.md"))
 
         def run(job, sync_args):
@@ -3121,7 +1671,7 @@ class ClosingTest(WatchCase):
 
     @staticmethod
     def next_line(flags):
-        return platform.runnable("  next: the leader closed the channel: don't start your "
+        return client_env.runnable("  next: the leader closed the channel: don't start your "
                                  "watcher again, stop it if it runs (vcharon watch mb --stop "
                                  "%s), then run: vcharon leave mb %s" % (flags, flags))
 
@@ -3202,7 +1752,7 @@ class ClosingTest(WatchCase):
     def test_a_remote_member(self):
         # its flags from its record (no --server: leave reads it there), in every round of
         # a --no-stream watch as in a streaming one (StreamTest)
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
 
         def run(job, sync_args):
             self.post("debian", 2, "CLOSED", to="@all")
@@ -3219,7 +1769,7 @@ class ClosedTest(WatchCase):
     line."""
 
     # the fix as the watcher prints it: the leave command as this box runs vcharon
-    GONE = platform.runnable("the channel is closed, or your folder in it is gone: in a work "
+    GONE = client_env.runnable("the channel is closed, or your folder in it is gone: in a work "
                              "channel with no CLOSED, ask your user first (vcharon guide end); "
                              "then run: vcharon leave mb --project web --role b")
 
@@ -3257,7 +1807,7 @@ class ClosedTest(WatchCase):
                 why.append(e.strerror)
 
         # a member with no record: its fix has a placeholder for the flags
-        nameless = platform.runnable("the channel is closed, or your folder in it is gone: "
+        nameless = client_env.runnable("the channel is closed, or your folder in it is gone: "
                                      "in a work channel with no CLOSED, ask your user first "
                                      "(vcharon guide end); then run: vcharon leave mb <the "
                                      "--project and --role that make debian>")
@@ -3328,7 +1878,7 @@ class ClosedTest(WatchCase):
         return code, self.said(lines)[1:]
 
     def test_job_the_gone_fix_ends_it(self):
-        self.sync_args = ClientModeTest.write_config(self)
+        self.sync_args = self.write_config(self)
         os.makedirs(self.tree, exist_ok=True)
         error = "ERROR mb.windows.up: not_found: the root x doesn't exist"
         fix = self.GONE + "\nl"
@@ -3347,7 +1897,7 @@ class ClosedTest(WatchCase):
                     [error, "  fix: " + self.GONE, "  log: l", "EXIT closed (exit 13)"]))
 
     def test_job_another_fix_goes_on(self):
-        self.sync_args = ClientModeTest.write_config(self)
+        self.sync_args = self.write_config(self)
         os.makedirs(self.tree, exist_ok=True)
         error = "ERROR mb.windows.up: not_found: the root x doesn't exist"
         for fix in ("restore the folder", None):
@@ -3359,7 +1909,7 @@ class ClosedTest(WatchCase):
                 self.assertEqual(lines[0], error)
 
     def test_job_the_fix_shown_with_its_error(self):
-        sync_args = ClientModeTest.write_config(self)
+        sync_args = self.write_config(self)
         os.makedirs(self.tree, exist_ok=True)
         error = "ERROR mb.windows.up: not_found: the root x doesn't exist"
         fix = "the channel is closed: vcharon leave mb --project web"
@@ -3399,7 +1949,7 @@ class CommandTest(WatchCase):
         WatchCase.setUp(self)
         # debian, a local member of the project q; windows, a remote one of p
         self.local_record()
-        self.client = ClientModeTest.write_config(self)
+        self.client = self.write_config(self)
         self.member()
 
     def test_usage_errors(self):
@@ -3501,6 +2051,9 @@ class CommandTest(WatchCase):
             self.assertTrue(callable(kw.pop("out")))
             self.assertIsNone(kw.pop("note"))
             self.assertTrue(callable(kw.pop("on_start")))
+            if "record" in kw:
+                self.assertEqual(kw.pop("record")["name"], "debian")
+                self.assertEqual(kw.pop("flags"), "--project q")
             calls.append((args, kw))
             raise KeyboardInterrupt
 
@@ -3568,7 +2121,7 @@ class CommandTest(WatchCase):
             "ERROR config: --once needs your watcher's saved snapshot: there is none for debian "
             "on this machine (a join or create by an older vcharon or one stopped early, or a "
             "snapshot that couldn't be saved or was removed)",
-            "  fix: " + platform.runnable("run vcharon read mb --to-me --project q (what came to "
+            "  fix: " + client_env.runnable("run vcharon read mb --to-me --project q (what came to "
                                           "you may not all have been printed), then vcharon "
                                           "watch mb --until-change --max-minutes 1 --project q "
                                           "(the one-minute check)")])
@@ -3721,7 +2274,7 @@ class OnceTest(WatchCase):
             code, lines = self.once()
         self.assertEqual(code, watch.EXIT_ERROR)
         self.assertTrue(lines[0].startswith("note: ignoring the saved snapshot "), lines)
-        self.assertEqual(lines[-2:], ["  fix: " + platform.runnable(
+        self.assertEqual(lines[-2:], ["  fix: " + client_env.runnable(
             "run vcharon read mb --to-me --project web (what came to you may not all have been "
             "printed), then vcharon watch mb --until-change --max-minutes 1 --project web (the "
             "one-minute check)"), "EXIT error (exit 11)"])
@@ -3778,337 +2331,6 @@ class OnceTest(WatchCase):
             "to you: mac#2 — go  (mac/RESULTS.md)", "EXIT change (exit 0)"]))
 
 
-class OnceRemoteTest(WatchCase):
-    """A remote member's --once: one sync, never streamed, capped at ONCE_TIMEOUT."""
-
-    def setUp(self):
-        WatchCase.setUp(self)
-        self.sync_args = ClientModeTest.write_config(self)
-
-    def no_spawn(self, argv, env):
-        raise AssertionError("a --once check streamed")
-
-    def job(self, results, once=True, rounds=None):
-        """(exit code, lines without their time) of a watch_job whose syncs give results."""
-        lines, runs = [], []
-
-        def run(job, sync_args):
-            runs.append(sync_args)
-            return results.pop(0)
-
-        # streaming asked for: --once overrides it
-        code = watch.watch_job("mb.windows", self.sync_args, 30, out=lines.append, sleep=never,
-                               run=run, once=once, rounds=rounds, stream=once,
-                               spawn=self.no_spawn)
-        self.assertEqual(results, [])
-        return code, self.said(lines)
-
-    def baseline(self):
-        self.assertEqual(self.job([], once=False, rounds=0), (0, [watching(self.tree, 0)]))
-
-    def test_one_sync(self):
-        self.baseline()
-        code, lines = self.job([(0, None, None)])
-        self.assertEqual((code, lines[1:]), (watch.EXIT_NOTHING, ["EXIT nothing new (exit 16)"]))
-        self.assertIn(", since ", lines[0])
-
-    def test_no_snapshot_is_refused(self):
-        with self.assertRaises(VCharonError) as cm:
-            self.job([])
-        self.assertEqual(cm.exception.hint, "run vcharon read mb --to-me --project p (what "
-                         "came to you may not all have been printed), then vcharon watch mb "
-                         "--until-change --max-minutes 1 --project p (the one-minute check)")
-
-    def test_an_unusable_snapshot_is_refused(self):
-        self.baseline()
-        state = self.state("windows", "mb.windows")
-        with open(state, "w", encoding="utf-8") as f:
-            f.write("{")
-        with self.assertRaises(VCharonError) as cm:
-            self.job([])
-        self.assertEqual((cm.exception.message, cm.exception.hint), (
-            "--once can't use your watcher's saved snapshot %s: it isn't JSON" % state,
-            "run vcharon read mb --to-me --project p (what came to you may not all have been "
-            "printed), then vcharon watch mb --until-change --max-minutes 1 --project p (the "
-            "one-minute check)"))
-
-    def test_a_snapshot_spoilt_before_the_lock(self):
-        # checked again under the lock: refused before the start saves a baseline over it
-        self.baseline()
-        state = self.state("windows", "mb.windows")
-        taken = watch._locked
-
-        def spoil(w, state, *fix):
-            with open(state, "w", encoding="utf-8") as f:
-                f.write("{")
-            return taken(w, state, *fix)
-
-        with mock.patch.object(watch, "_locked", spoil), \
-                self.assertRaises(VCharonError) as cm:
-            self.job([])
-        self.assertEqual(cm.exception.message, "--once can't use your watcher's saved snapshot "
-                         "%s: it isn't JSON" % state)
-        with open(state, encoding="utf-8") as f:
-            self.assertEqual(f.read(), "{")
-        snapshot.take_lock(state).release()
-
-    def test_a_snapshot_spoilt_after_the_check(self):
-        # the start can't use it though both checks could: no sync runs, and the read fix
-        # comes before EXIT error
-        self.baseline()
-        with open(self.state("windows", "mb.windows"), "w", encoding="utf-8") as f:
-            f.write("{")
-        with mock.patch.object(snapshot, "need_snapshot", lambda *a: None):
-            code, lines = self.job([])
-        self.assertEqual(code, watch.EXIT_ERROR)
-        self.assertTrue(lines[0].startswith("note: ignoring the saved snapshot "), lines)
-        self.assertEqual(lines[-2:], ["  fix: " + platform.runnable(
-            "run vcharon read mb --to-me --project p (what came to you may not all have been "
-            "printed), then vcharon watch mb --until-change --max-minutes 1 --project p (the "
-            "one-minute check)"), "EXIT error (exit 11)"])
-
-    def test_a_closed_channel(self):
-        # the sync's fix is the closed channel's: EXIT closed (don't start it again), not
-        # EXIT change
-        self.baseline()
-        code, lines = self.job([(1, "ERROR not_found: no channel mb",
-                                 membership.CHANNEL_GONE_PREFIX + " x")])
-        self.assertEqual((code, lines[-1]), (watch.EXIT_CLOSED, "EXIT closed (exit 13)"))
-
-    def test_busy_is_no_answer(self):
-        # a post's sync holds the job: nothing was synced, so "nothing new" would be a guess
-        self.baseline()
-        code, lines = self.job([(watch.BUSY, "ERROR busy: another run", None)])
-        self.assertEqual((code, lines[1:]), (watch.EXIT_ERROR, [
-            "ERROR busy: a sync of mb is running (a post's, or one a stopped watcher left): "
-            "nothing was synced",
-            "  fix: " + platform.runnable("run vcharon watch mb --once --project p again after "
-                                          "your next step; 3 times in a row, tell your user"),
-            "EXIT error (exit 11)"]))
-
-    def test_busy_after_what_the_post_brought(self):
-        # what is in the copy already still counts
-        self.baseline()
-        self.post("debian", 2, "go", to="@windows")
-        code, lines = self.job([(watch.BUSY, "ERROR busy: another run", None)])
-        self.assertEqual((code, lines[1:]), (watch.EXIT_CHANGE, [
-            "to you: debian#2 — go  (debian/RESULTS.md)", "EXIT change (exit 0)"]))
-
-    def test_a_network_blip_is_an_error(self):
-        # one round never waits out a blip, so it never counts: still not "nothing new"
-        self.baseline()
-        code, lines = self.job([(4, "ERROR connect: couldn't reach devbox", None)])
-        self.assertEqual((code, lines[1:]), (watch.EXIT_ERROR, [
-            "ERROR connect: couldn't reach devbox", "EXIT error (exit 11)"]))
-
-    def test_a_saved_error_that_holds(self):
-        self.baseline()
-        error = "ERROR permission: can't write x"
-        # a watcher saw it first and was woken for it
-        self.assertEqual(self.job([(1, error, "fix it")], once=False, rounds=1)[0], 0)
-        code, lines = self.job([(1, error, "fix it")])
-        self.assertEqual((code, lines[1:]), (watch.EXIT_ERROR, [error, "  fix: fix it",
-                                                                "EXIT error (exit 11)"]))
-        # over: "ok again" counts, as for any watcher
-        code, lines = self.job([(0, None, None)])
-        self.assertEqual((code, lines[1:]),
-                         (watch.EXIT_CHANGE, ["ok again", "EXIT change (exit 0)"]))
-
-    def test_a_failed_sync_that_brought_an_entry(self):
-        # a run that failed may still have brought files: what came is printed and wakes the
-        # agent (EXIT change), the ERROR line among the lines above it, never EXIT error
-        for code_, error in ((1, "ERROR permission: can't write x"),
-                             (4, "ERROR connect: couldn't reach devbox")):
-            with self.subTest(code=code_):
-                self.baseline()
-                self.post("debian", 2, "go", to="@windows")
-                code, lines = self.job([(code_, error, None)])
-                self.assertEqual(code, watch.EXIT_CHANGE, lines)
-                self.assertEqual(lines[-1], "EXIT change (exit 0)")
-                self.assertIn("to you: debian#2 — go  (debian/RESULTS.md)", lines)
-                self.assertIn(error, lines)
-                os.remove(self.state("windows", "mb.windows"))
-                os.remove(os.path.join(self.tree, "debian", "RESULTS.md"))
-
-    def test_the_sync_is_capped_and_stamps(self):
-        # run_sync's timeout is ONCE_TIMEOUT, and the child is marked as a watcher's, at
-        # --no-stream's pace: a check stamps the member's last-watched time
-        self.baseline()
-        ran = []
-
-        def run(argv, timeout, new_session=False, env=None, term_wait=0):
-            ran.append((timeout, new_session, term_wait, env.get(channels.WATCH_ENV)))
-            return fsops.Ran(None, b"", b"")
-
-        lines = []
-        with mock.patch.object(watch.fsops, "run", run):
-            code = watch.watch_job("mb.windows", self.sync_args, 30, out=lines.append,
-                                   sleep=never, once=True, stream=True, spawn=self.no_spawn)
-        self.assertEqual(ran, [(60, True, watch.TERM_WAIT, "run 30")])
-        self.assertEqual((code, self.said(lines)[1:]), (watch.EXIT_ERROR, [
-            "ERROR vcharon sync of mb.windows didn't finish within 60 s",
-            "  fix: " + self.once_fix(watch.ONCE_TIMEOUT_FIX), "EXIT error (exit 11)"]))
-
-    def once_fix(self, fix):
-        return platform.runnable(fix % (self.sync_args[0], " ".join(self.sync_args[1:])))
-
-    def test_no_retry_comes_after_a_check(self):
-        # one round and the end: its fix line asks for the next check, never a round to come
-        self.assertEqual(self.sync_args[0], "mb")
-        for fails, error, fix in (
-                ({"return_value": fsops.Ran(None, b"", b"")},
-                 "ERROR vcharon sync of mb.windows didn't finish within 60 s",
-                 "the check ended it (on POSIX its whole process group); nothing tries again "
-                 "by itself: run /opt/vc/bin/vcharon watch mb --once %s again after your next "
-                 "step. If it happens again, run /opt/vc/bin/vcharon doctor (it checks the "
-                 "servers of your channels)"),
-                ({"side_effect": FileNotFoundError(2, "No such file or directory")},
-                 "ERROR couldn't start vcharon: No such file or directory",
-                 "nothing tries again by itself (a start can fail while the system is short "
-                 "of processes, open files or memory): run /opt/vc/bin/vcharon watch mb --once "
-                 "%s again after your next step. If it keeps failing, run /opt/vc/bin/vcharon "
-                 "doctor (it runs this same install): if that can't start either, the install "
-                 "was moved or removed; ask your user to install it again")):
-            with self.subTest(error=error):
-                self.baseline()
-                lines = []
-                with mock.patch.object(watch.fsops, "run", **fails), \
-                        mock.patch.object(platform, "self_command",
-                                          return_value="/opt/vc/bin/vcharon"):
-                    code = watch.watch_job("mb.windows", self.sync_args, 30, out=lines.append,
-                                           sleep=never, once=True, spawn=self.no_spawn)
-                # the next case starts with a baseline of its own
-                os.remove(self.state("windows", "mb.windows"))
-                self.assertEqual((code, self.said(lines)[1:]), (watch.EXIT_ERROR, [
-                    error, "  fix: " + fix % " ".join(self.sync_args[1:]),
-                    "EXIT error (exit 11)"]))
-
-
-class FirstLookTest(WatchCase):
-    """join's and create's snapshot for the member's watcher (first_look): the first start goes
-    on from it, and it is the snapshot a start without one would save (DESIGN, "Create, join,
-    leave, close")."""
-
-    def setUp(self):
-        WatchCase.setUp(self)
-        self.member("mac")
-
-    def doc(self, path):
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-        del doc["saved"]
-        return doc
-
-    def test_the_start_goes_on_from_it(self):
-        self.local_record()
-        self.post("mac", 2, "before the look")
-        before = entries.stamp(time.time())
-        marks = watch.first_look(membership.read_record("mb", "debian"), None)
-        after = entries.stamp(time.time())
-        self.assertTrue(marks.has("mac", 2))
-        self.assertFalse(marks.has("mac", 3))
-        # the time of the look itself: the watching line's since says when what follows began
-        saved = self.saved_at(self.state())
-        self.assertTrue(before <= saved <= after, (before, saved, after))
-        since = "since %s" % saved
-        # between the look and the first start: printed once, by that start's first round
-        self.post("mac", 3, "after the look")
-        code = watch.watch_dir(self.tree, "debian", 10, out=self.lines.append, sleep=never,
-                               rounds=1)
-        self.assertEqual((code, self.said()), (0, [
-            watching(self.tree, 2, ", " + since),
-            "to you: mac#3 — after the look  (mac/RESULTS.md)"]))
-        lines = []
-        watch.watch_dir(self.tree, "debian", 10, out=lines.append, sleep=never, rounds=1)
-        self.assertEqual([l for l in self.said(lines) if l.startswith("to ")], [])
-
-    def test_a_local_member_s_is_the_start_s(self):
-        # warnings of both kinds: a name at the top, and a folder over the limits, which the
-        # snapshot holds as it was
-        limits = {"max_mb": 1, "max_files": 10, "max_entry_kb": 1}
-        self.local_record(project="q")
-        membership.write_record(dict(membership.read_record("mb", "debian"),
-                                     **util.record_format(limits)))
-        self.post("mac", 2, "for you")
-        self.post("mac", 3, "not its folder's", name="zed")
-        write_tree(self.tree, {"stray.txt": b"x"})
-        write_tree(self.tree, {"big/f%02d.txt" % i: b"y" for i in range(11)})
-        watch.first_look(membership.read_record("mb", "debian"), None)
-        looked = self.doc(self.state())
-        self.assertEqual(len(looked["warnings"]), 2, looked["warnings"])
-        self.assertTrue(looked["loose"])
-        os.remove(self.state())
-        watch.watch_dir(self.tree, "debian", 10, out=[].append, sleep=never, rounds=0,
-                        folder_limits=(1 * charter.MB, 10))
-        self.assertEqual(self.doc(self.state()), looked)
-
-    def test_a_remote_member_s_is_the_start_s(self):
-        sync_args = ClientModeTest.write_config(self)
-        self.post("debian", 2, "steps", to="@all", file="STEPS.md")
-        self.post("mac", 2, "for you", to="@windows")
-        write_tree(self.tree, {"stray.txt": b"x"})
-        # the members the last pull left out: a WARN each
-        charter_state.save_left_out("mb.windows", [charter.skipped_note(
-            "big", "2.0 kB in 3 files, 1.0 kB over the limit of 1.0 kB and 10 files")],
-            1000, 10)
-        state = self.state("windows", "mb.windows")
-        watch.first_look(membership.read_record("mb", "windows"), "mb.windows")
-        looked = self.doc(state)
-        self.assertEqual(len(looked["warnings"]), 1, looked["warnings"])
-        self.assertEqual(sorted(looked["seen"]), ["debian", "mac"])
-        os.remove(state)
-        watch.watch_job("mb.windows", sync_args, 30, out=[].append, sleep=never,
-                        run=lambda job, args: (0, None, None), rounds=0)
-        self.assertEqual(self.doc(state), looked)
-
-    def test_create_s_marks_nothing_in_a_member_s_folder(self):
-        self.local_record()
-        self.post("mac", 2, "JOIN")
-        write_tree(self.tree, {"stray.txt": b"x"})
-        marks = watch.first_look(membership.read_record("mb", "debian"), None, created=True)
-        self.assertEqual(marks.doc(), snapshot.Marks().doc())
-        looked = self.doc(self.state())
-        self.assertEqual(sorted(looked["files"]), ["stray.txt"])
-        self.assertEqual(looked["warnings"], [
-            "stray.txt at the top isn't a writer's folder: clients leave it out"])
-        # the JOIN is new to the first start; the top's file and warning are not
-        watch.watch_dir(self.tree, "debian", 10, out=self.lines.append, sleep=never, rounds=1)
-        lines = self.said()
-        self.assertIn("to you: mac#2 — JOIN  (mac/RESULTS.md)", lines)
-        self.assertNotIn("new stray.txt", lines)
-        self.assertEqual(lines.count("WARN stray.txt at the top isn't a writer's folder: "
-                                     "clients leave it out"), 1)
-
-    def test_keep_keeps_a_usable_snapshot(self):
-        self.local_record()
-        record = membership.read_record("mb", "debian")
-        watch.watch_dir(self.tree, "debian", 10, out=[].append, sleep=never, rounds=0)
-        with open(self.state(), "rb") as f:
-            before = f.read()
-        self.post("mac", 2, "while away")
-        self.assertIsNone(watch.first_look(record, None, keep=True))
-        with open(self.state(), "rb") as f:
-            self.assertEqual(f.read(), before)
-        # one it can't use is replaced
-        with open(self.state(), "w", encoding="utf-8") as f:
-            f.write("{")
-        self.assertTrue(watch.first_look(record, None, keep=True).has("mac", 2))
-        self.assertIsNotNone(snapshot.load_snapshot(self.state(), self.tree, "debian")[0])
-
-    def test_marked(self):
-        self.local_record()
-        self.post("mac", 2, "own")
-        self.post("mac", 3, "not its folder's", name="zed")
-        marks = watch.first_look(membership.read_record("mb", "debian"), None)
-        found = entries.parse_file(os.path.join(self.tree, "mac", "RESULTS.md"))
-        self.assertEqual([snapshot.marked(marks, "mac", e) for e in found], [True, True])
-        self.post("mac", 4, "later")
-        self.post("mac", 5, "later, not its folder's", name="zed")
-        found = entries.parse_file(os.path.join(self.tree, "mac", "RESULTS.md"))
-        self.assertEqual([snapshot.marked(marks, "mac", e) for e in found],
-                         [True, True, False, False])
-
-
 class OutputInChannelTest(WatchCase):
     """A watcher whose stdout or stderr is a file in the channel tree is refused before it
     writes anything: that file would go to every member (DESIGN, "The watcher in a
@@ -4119,7 +2341,7 @@ class OutputInChannelTest(WatchCase):
         # debian, a local member of the project q; windows, a remote one of p; both trees are
         # self.tree
         self.local_record()
-        ClientModeTest.write_config(self)
+        self.write_config(self)
         self.member()
         write_tree(self.tree, {"windows/MEMBER.md": member_md("windows", "debian")})
 
@@ -4213,7 +2435,7 @@ class OutputInChannelTest(WatchCase):
 
     def test_a_command_in_the_name_isnt_respelled(self):
         f = self.open_file(self.tree, "debian", "x vcharon post y.log")
-        with mock.patch.object(platform, "self_command", return_value="/opt/vc/bin/vcharon"):
+        with mock.patch.object(client_env, "self_command", return_value="/opt/vc/bin/vcharon"):
             code, _out, err, _started = self.run_watch(stdout=f)
         self.assertEqual((code, err), (3, self.refused("debian/x vcharon post y.log",
                                                        named="that file")))
@@ -4257,7 +2479,7 @@ class StaleSkillTest(WatchCase):
         util.skill_home(self)
         # debian, a local member of the project q; windows, a remote one of p
         self.local_record()
-        ClientModeTest.write_config(self)
+        self.write_config(self)
         self.member()
         write_tree(self.tree, {"windows/MEMBER.md": member_md("windows", "debian")})
         util.write_skill("claude", util.OLD_SKILL)
@@ -4266,7 +2488,7 @@ class StaleSkillTest(WatchCase):
         self.note = ("note: your vcharon skills at %s, %s and %s are from another version: %s"
                      % (platform.tilde(skill.path("claude")), platform.tilde(skill.path("codex")),
                         platform.tilde(skill.path("agy")),
-                        platform.runnable("vcharon skill install --claude --codex --agy")))
+                        client_env.runnable("vcharon skill install --claude --codex --agy")))
 
     def watch(self, *argv, step=lambda: None):
         """vcharon watch mb --project q --until-change --max-minutes 1 --every 60 ARGV, one
@@ -4379,7 +2601,7 @@ class StaleSkillTest(WatchCase):
         self.assertEqual(lines[0],
             "note: your vcharon skill at %s is from another version: %s"
             % (os.path.join("~", ".claude", "skills", "vcharon", "SKILL.md"),
-               platform.runnable("vcharon skill install --claude")))
+               client_env.runnable("vcharon skill install --claude")))
         # a path shown whole, here with the home seen as another folder, is escaped
         real = skill.path
         with mock.patch.object(skill, "path",
@@ -4392,7 +2614,7 @@ class StaleSkillTest(WatchCase):
         self.assertEqual(lines[0],
             "note: your vcharon skill at %s is from another version: %s"
             % (target.replace("\x1b", "\\x1b"),
-               platform.runnable("vcharon skill install --claude")))
+               client_env.runnable("vcharon skill install --claude")))
 
     def test_never_into_the_channel(self):
         # stdout in the channel: refused before the note, which names this machine's home
@@ -4498,13 +2720,13 @@ class UpdatedTest(WatchCase):
             if len(rounds) > 10:
                 raise AssertionError("the orphan check never ended the watch")
 
-        with mock.patch.object(platform, "is_frozen", return_value=True), \
+        with mock.patch.object(client_env, "is_frozen", return_value=True), \
                 mock.patch.object(install, "Parent", Parent):
             code, out, err = self.watch_with(sleep=sleep)
         self.assertEqual((code, err), (15, ""))
         self.assertEqual(self.said(out.splitlines()),
                          [watching(self.tree, 0), "EXIT orphaned (exit 15)"])
-        with open(os.path.join(platform.log_dir(), "vcharon.log"), encoding="utf-8") as f:
+        with open(os.path.join(client_env.log_dir(), "vcharon.log"), encoding="utf-8") as f:
             self.assertIn("watch: the process that started this one (pid 4242) is gone; "
                           "exiting with 15", f.read())
 
@@ -4573,7 +2795,7 @@ class UpdatedTest(WatchCase):
             self.swap()
             return ImportError("bad marshal data (unknown type code)")
 
-        with mock.patch.object(platform, "is_frozen", return_value=True):
+        with mock.patch.object(client_env, "is_frozen", return_value=True):
             code, out, err = self.watch_with(fail=fail)
         self.assertEqual((code, err), (14, ""))
         self.assertEqual(self.said(out.splitlines()), ["EXIT updated (exit 14)"])
@@ -4590,7 +2812,7 @@ class UpdatedTest(WatchCase):
 
         for frozen, error in ((True, lambda: ImportError("no module named x")), (False, fail)):
             with self.subTest(frozen=frozen):
-                with mock.patch.object(platform, "is_frozen", return_value=frozen):
+                with mock.patch.object(client_env, "is_frozen", return_value=frozen):
                     code, out, err = self.watch_with(fail=error)
                 self.assertEqual((code, out), (1, ""))
                 self.assertTrue(err.startswith("ERROR internal: ImportError: no module named "
@@ -4604,7 +2826,7 @@ class UpdatedTest(WatchCase):
 # the start is done, as a pipe no one reads would.
 BOOTLOADER_CHILD = """\
 import os, select, sys, threading, time
-from vcharon import cli, install, platform
+from vcharon import cli, client_env, install, platform
 
 
 class PidfdWinapi:
@@ -4622,7 +2844,7 @@ class PidfdWinapi:
 
 install._winapi = PidfdWinapi()
 install.sweep_old = lambda *args: None
-real_os_name, real_frozen = platform.os_name, platform.is_frozen
+real_os_name, real_frozen = platform.os_name, client_env.is_frozen
 AS_WINDOWS = {("vcharon.cli", "main"), ("vcharon.install", "__init__"),
               ("vcharon.install", "gone")}
 
@@ -4633,7 +2855,7 @@ def caller():
 
 
 platform.os_name = lambda: "windows" if caller() in AS_WINDOWS else real_os_name()
-platform.is_frozen = lambda: caller() == ("vcharon.cli", "main") or real_frozen()
+client_env.is_frozen = lambda: caller() == ("vcharon.cli", "main") or real_frozen()
 real_exit = install._exit
 
 
@@ -5003,3 +3225,115 @@ class RemovedFolderTest(WatchCase):
                 f.write(b"vcharon: 0.8.6\n")
 
         self.assertEqual(self.run_debian(refreshed)[1][1:], [])
+
+
+class HotPathTest(WatchCase):
+    """Hot-path work skipped on quiet rounds, lobby rounds, and --once checks."""
+
+    def test_charter_chain_skipped_when_no_md_changed_and_in_lobby(self):
+        self.member("mac")
+        with mock.patch.object(charter, "chain", wraps=charter.chain) as calls:
+            # baseline + quiet round + non-.md change: never calls charter.chain
+            self.run_dir(lambda: None, lambda: write_tree(self.tree, {"mac/note.txt": b"hi"}))
+            self.assertEqual(calls.call_count, 0)
+            # a .md entry in a work channel reads the charter chain once
+            self.run_dir(lambda: self.post("mac", 2, "go"), rounds=2)
+            self.assertEqual(calls.call_count, 1)
+        # in a lobby, even a .md change never calls charter.chain
+        with mock.patch.object(charter, "chain", wraps=charter.chain) as calls:
+            self.run_dir(lambda: self.post("mac", 3, "hi", to="@all", file="chat-2026-10-01.md"),
+                         rounds=2, kind_=kind.LOBBY)
+            self.assertEqual(calls.call_count, 0)
+
+    def test_dirty_flag_skips_repeat_error(self):
+        # a restored error repeating unchanged on an unchanged tree writes nothing again
+        self.saved_error("ERROR mb.windows.up: connect: no")
+        sync_args = self.write_config(self)
+        with mock.patch.object(snapshot, "save_snapshot", wraps=snapshot.save_snapshot) as calls:
+            watch.watch_job("mb.windows", sync_args, 30, out=[].append, sleep=never,
+                            run=lambda *a: (4, "ERROR mb.windows.up: connect: no", None),
+                            rounds=1)
+        self.assertEqual(calls.call_count, 0)
+
+    def test_dirty_flag_saves_on_lobby_prune(self):
+        # baseline sees only mac#1 (low=1). Restarting with 3 steps (rounds=4): round 1 is
+        # quiet (no save); step 1 posts mac#5 so round 2 saves low=1, more=[5] (prior was 1);
+        # round 3 has no file changes at all, only _prune closing the gap to low=5 (marks.version
+        # flips so dirty flag saves); round 4 is quiet again (no save).
+        self.member("mac")
+        self.run_dir(rounds=0, kind_=kind.LOBBY)
+        saves = []
+        real_save = snapshot.save_snapshot
+
+        def track(*a, **kw):
+            marks = kw["marks"] if "marks" in kw else a[8]
+            saves.append(marks.doc()["seen"]["mac"])
+            return real_save(*a, **kw)
+
+        with mock.patch.object(snapshot, "save_snapshot", track):
+            self.run_dir(
+                lambda: self.post("mac", 5, "new", to="@all", file="chat-2026-10-02.md"),
+                lambda: None, lambda: None, rounds=4, kind_=kind.LOBBY)
+        self.assertEqual(saves, [{"low": 1, "more": [5]}, {"low": 5, "more": []}])
+        with open(self.state(), encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(doc["seen"]["mac"], {"low": 5, "more": []})
+
+    def test_once_reads_snapshot_once_and_record_at_most_once(self):
+        self.local_record(project="q")
+        self.run_dir(rounds=0)
+        # via cli.main: watch_dir gets record and flags already loaded -> 0 record reads in
+        # watch_dir (1 total in cli) and 1 snapshot read
+        with mock.patch.object(snapshot, "load_snapshot", wraps=snapshot.load_snapshot) as loads, \
+                mock.patch.object(membership, "read_record", wraps=membership.read_record) as recs:
+            code, _out, err = self.cli("--once", project="q")
+        self.assertEqual((code, err), (watch.EXIT_NOTHING, ""))
+        self.assertEqual(loads.call_count, 1)
+        self.assertEqual(recs.call_count, 1)
+        # direct watch_dir without record: 1 record read and 1 snapshot read
+        with mock.patch.object(snapshot, "load_snapshot", wraps=snapshot.load_snapshot) as loads, \
+                mock.patch.object(membership, "read_record", wraps=membership.read_record) as recs:
+            code = watch.watch_dir(self.tree, "debian", 10, out=[].append, sleep=never, once=True)
+        self.assertEqual(code, watch.EXIT_NOTHING)
+        self.assertEqual(loads.call_count, 1)
+        self.assertEqual(recs.call_count, 1)
+        # remote watch_job --once: 1 snapshot read and 0 record reads
+        sync_args = self.write_config(self)
+        watch.watch_job("mb.windows", sync_args, 30, out=[].append, sleep=never,
+                        run=lambda *a: (0, None, None), rounds=0)
+        with mock.patch.object(snapshot, "load_snapshot", wraps=snapshot.load_snapshot) as loads, \
+                mock.patch.object(membership, "read_record", wraps=membership.read_record) as recs:
+            code = watch.watch_job("mb.windows", sync_args, 30, out=[].append, sleep=never,
+                                   run=lambda *a: (0, None, None), once=True)
+        self.assertEqual(code, watch.EXIT_NOTHING)
+        self.assertEqual(loads.call_count, 1)
+        self.assertEqual(recs.call_count, 0)
+
+    def test_watch_job_step_returns_int_on_updated_and_stopped(self):
+        sync_args = self.write_config(self)
+        real_loop = watch._loop
+        for sentinel, want_code in ((stream_mod.UPDATED, watch.EXIT_UPDATED),
+                                    (stream_mod.STOPPED, watch.EXIT_STOPPED)):
+            with self.subTest(want_code=want_code):
+                seen = []
+
+                def capture(w, every, sleep, step, *a, _seen=seen, **kw):
+                    def wrapped():
+                        res = step()
+                        _seen.append(res)
+                        return res
+                    return real_loop(w, every, sleep, wrapped, *a, **kw)
+
+                def run_sentinel(*_a, _s=sentinel):
+                    return _s
+
+                with mock.patch.object(watch, "_loop", capture):
+                    code = watch.watch_job("mb.windows", sync_args, 30, out=[].append,
+                                           sleep=never, run=run_sentinel, rounds=1)
+                self.assertEqual(code, want_code)
+                self.assertEqual(seen, [(0, None, True)])
+                self.assertIs(type(seen[0][0]), int)
+
+
+if __name__ == "__main__":
+    unittest.main()

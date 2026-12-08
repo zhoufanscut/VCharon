@@ -42,6 +42,7 @@ from . import (
     bundle,
     channels,
     charter,
+    client_env,
     config,
     fsops,
     install,
@@ -49,8 +50,10 @@ from . import (
     membership,
     platform,
     plugin,
+    proc,
     skill,
     ssh,
+    ssh_probe,
     state,
     sync,
 )
@@ -117,13 +120,13 @@ class Report:
             self.warnings += 1
         # as this box runs vcharon: whole in --json; printed with a path its text names in
         # prose as ~ (proto.Hint), unless the line is whole
-        fix = platform.runnable(hint) if level != "ok" and hint else None
-        note = platform.runnable(note) if level == "ok" and note else None
+        fix = client_env.runnable(hint) if level != "ok" and hint else None
+        note = client_env.runnable(note) if level == "ok" and note else None
         self.checks.append({"level": level, "subject": subject, "text": text, "fix": fix,
                             "note": note})
         # the fix or the note starts under the text
         if fix:
-            printed = fix if whole else platform.runnable(shown_hint(hint))
+            printed = fix if whole else client_env.runnable(shown_hint(hint))
             self.say(" " * len(head) + "fix: " + printed)
         if note:
             self.say(" " * len(head) + "note: " + note)
@@ -178,7 +181,7 @@ def _scope(target, cfg):
 def _vcharon(rep):
     """This vcharon's version, and how it's run here: the spelling of every fix line."""
     rep.check("ok", "vcharon", "%s, protocol %d, reads channel formats up to %d; runs as %s"
-              % (VERSION, PROTOCOL, charter.FORMAT, platform.self_command()))
+              % (VERSION, PROTOCOL, charter.FORMAT, client_env.self_command()))
 
 
 def _install(rep):
@@ -197,24 +200,24 @@ def _install(rep):
     return {"kind": inst.kind, "path": inst.path}
 
 
-# the PATH scan lives in platform, beside self_command, which uses it on Windows too; doctor's
+# the PATH scan lives in client_env, beside self_command, which uses it on Windows too; doctor's
 # own name for it is what its tests replace
-vcharons_on_path = platform.vcharons_on_path
+vcharons_on_path = client_env.vcharons_on_path
 
 
 def path_check(rep, kind, which=shutil.which):
     """Other vcharon installs on PATH (DESIGN, "Fix lines"). What a typed vcharon runs is
-    platform.typed_vcharon's answer, as self_command's, so this row and the fix lines'
+    client_env.typed_vcharon's answer, as self_command's, so this row and the fix lines'
     spelling agree. One after this install is a warning:
     a shell or tool with another PATH order runs it. One that a typed vcharon runs instead, or
     this install not on PATH at all, is a failure for an install of its own (the vcharon an
     agent types, and the guide it reads, aren't this one), and a warning for a checkout (kind
     "source"), which is normally run by hand."""
-    first = platform.typed_vcharon(which)
-    first_mine = first is not None and platform.runs_this(first)
-    others = [one for one in vcharons_on_path() if not platform.runs_this(one)]
+    first = client_env.typed_vcharon(which)
+    first_mine = first is not None and client_env.runs_this(first)
+    others = [one for one in vcharons_on_path() if not client_env.runs_this(one)]
     if (first is not None and not first_mine
-            and not any(platform.same_file(first, o) for o in others)):
+            and not any(client_env.same_file(first, o) for o in others)):
         others.insert(0, first)
     if not others:
         return
@@ -223,12 +226,12 @@ def path_check(rep, kind, which=shutil.which):
                   % ", ".join(others), LATER_HINT)
         return
     shown = first if first is not None else others[0]
-    rest = ", ".join(o for o in others if not platform.same_file(o, shown))
+    rest = ", ".join(o for o in others if not client_env.same_file(o, shown))
     checkout = kind == "source"
     rep.check("warn" if checkout else "FAIL", "path",
               "the vcharon first on PATH is another install, %s%s; this %s runs as %s"
               % (shown, " (and on PATH: %s)" % rest if rest else "",
-                 "checkout" if checkout else "one", platform.self_command()),
+                 "checkout" if checkout else "one", client_env.self_command()),
               CHECKOUT_HINT if checkout else FIRST_HINT)
 
 
@@ -273,7 +276,7 @@ def _bundle(rep):
 
 def _python(rep):
     osn = platform.os_name()
-    if platform.is_frozen():
+    if client_env.is_frozen():
         # the binary's own Python: nothing is installed, and the line must not read as if it were
         rep.check("ok", "python", "%s, bundled in %s, on %s"
                   % (platform.python_version(), sys.executable, osn))
@@ -282,7 +285,7 @@ def _python(rep):
                   % (platform.python_version(), sys.executable, osn))
     if osn != "windows":
         return
-    if platform.is_wow64():
+    if client_env.is_wow64():
         rep.check("warn", "python", "32-bit Python on 64-bit Windows",
                   "install a 64-bit Python; until then vcharon runs Sysnative\\OpenSSH\\ssh.exe")
 
@@ -312,7 +315,7 @@ def _ssh(rep, settings):
     hint = ssh.START_HINT
     argv = ssh.ssh_prefix(settings) + ["-V"]
     try:
-        ran = fsops.run(argv, timeout=10)
+        ran = proc.run(argv, timeout=10)
     except OSError as e:
         rep.check("FAIL", "ssh", "couldn't start %s: %s" % (argv[0], e.strerror or e), hint)
         return
@@ -325,7 +328,7 @@ def _ssh(rep, settings):
         return
     text = ""
     for data in (ran.err, ran.out):
-        lines = [line.strip() for line in fsops.child_text(data).splitlines()
+        lines = [line.strip() for line in proc.child_text(data).splitlines()
                  if line.strip()]
         if lines:
             text = lines[0]
@@ -365,8 +368,8 @@ def folders():
     """{"state", "logs", "joined", "channels"}: the folders vcharon writes on this machine. A
     remote member's copies of its channels are under joined (its own folder and the other
     members' alike); a local member's channels under channels, the channel root here."""
-    return {"state": platform.state_dir(), "logs": platform.log_dir(),
-            "joined": os.path.expanduser(platform.joined_dir()),
+    return {"state": platform.state_dir(), "logs": client_env.log_dir(),
+            "joined": os.path.expanduser(client_env.joined_dir()),
             "channels": channels.root_path()}
 
 
@@ -400,20 +403,20 @@ def _dirs(rep):
 
 
 def _machine(rep):
-    """This machine's id as vcharon shows it (platform.shown_machine: ping shows a server's the
+    """This machine's id as vcharon shows it (client_env.shown_machine: ping shows a server's the
     same way, so the two can be compared), and the client-id file the claimer id in MEMBER.md
     comes from. Only a warn without a machine id: a client of remote jobs needs none. Returns
     the claimer's source, as --json gives it, or None when the file can't be read."""
     mid = platform.machine_id()
     if mid:
-        rep.check("ok", "machine", "id %s (hashed)" % platform.shown_machine(mid))
+        rep.check("ok", "machine", "id %s (hashed)" % client_env.shown_machine(mid))
     else:
-        hint = platform.no_machine_hint() or LINUX_ID_HINT
+        hint = client_env.no_machine_hint() or LINUX_ID_HINT
         rep.check("warn", "machine", "no machine id: this machine can't hold a channel "
                   "(--local), nor keep jobs' state as a server", hint)
-    path = platform.client_id_path()
+    path = client_env.client_id_path()
     try:
-        cid, origin = platform.client_id(make=False)
+        cid, origin = client_env.client_id(make=False)
     except VCharonError as e:
         rep.check("FAIL", "claimer", e.message, e.hint)
         return None
@@ -486,12 +489,12 @@ def _login(rep, d, agent, log):
     """The -v probe's line. Returns (logged in, the login failed on a locked key)."""
     dest = d.dest
     try:
-        probe = ssh.verbose_probe(d.settings, dest, log)
+        probe = ssh_probe.verbose_probe(d.settings, dest, log)
     except VCharonError as e:
         rep.check("FAIL", dest, e.message, e.hint)
         return False, False
-    key = ssh.probe_key(probe)
-    kind = ssh.key_kind(key) if key is not None else None
+    key = ssh_probe.probe_key(probe)
+    kind = ssh_probe.key_kind(key) if key is not None else None
     if probe.rc == 0:
         if key is None:
             rep.check("ok", dest, "logs in")
@@ -506,12 +509,12 @@ def _login(rep, d, agent, log):
                 note += "; a forwarded agent, only while this ssh login is open"
         rep.check("ok", dest, text, note=note)
         return True, False
-    if ssh.denied(probe) and kind == "file":
+    if ssh_probe.denied(probe) and kind == "file":
         # the third row of (DESIGN, "Failures before the helper runs")
         rep.check("FAIL", dest, "ssh can't use your key %s: the server accepts it, but it's "
                   "locked by a passphrase" % ssh.shown(key.ident), "vcharon key %s" % dest)
         return False, True
-    if ssh.denied(probe) and key is None:
+    if ssh_probe.denied(probe) and key is None:
         err = keys.no_key_error(dest, agent[0])
         rep.check("FAIL", dest, err.message, err.hint)
         return False, False
@@ -532,7 +535,7 @@ def _server(rep, d, session):
               % (hello.get("python"), hello.get("distro") or hello.get("os"), hello.get("user"),
                  session.handshake_seconds, "sent" if session.bundle_sent else "cached"))
     # tested on Debian 13 or later: anything else is a warning, never a failure
-    warning = platform.distro_warning(hello)
+    warning = client_env.distro_warning(hello)
     if warning is not None:
         rep.check("warn", dest, warning)
     for level, text, hint in clock_checks(hello, session.hello_received,
@@ -568,7 +571,7 @@ def server_json(dest, hello):
     return {"server": dest, "python": hello.get("python"), "os": hello.get("os"),
             "distro": hello.get("distro"), "distro_id": hello.get("distro_id"),
             "distro_version": hello.get("distro_version"),
-            "tested": platform.distro_warning(hello) is None}
+            "tested": client_env.distro_warning(hello) is None}
 
 
 # --- a job ---
@@ -668,7 +671,7 @@ def _made_by_the_run(job, level, message, fix):
 def main(args, run):
     """vcharon doctor [--server ALIAS] [--json]: exit 0 when no check failed, else 1."""
     started = time.monotonic()
-    log = run.log = Log(os.path.join(platform.log_dir(), "vcharon.log"), console=args.verbose)
+    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
     target = args.server
     try:
         cfg, cfg_err = config.load(), None
@@ -724,7 +727,7 @@ def main(args, run):
     if args.json:
         print(json.dumps({"version": VERSION, "protocol": PROTOCOL, "format": charter.FORMAT,
                           "python": platform.python_version(), "executable": sys.executable,
-                          "os": platform.os_name(), "command": platform.self_command(),
+                          "os": platform.os_name(), "command": client_env.self_command(),
                           "install": installed, "helper_bundle": helper_bundle,
                           "box": cfg.box_name if cfg is not None else None,
                           "box_source": cfg.box_source if cfg is not None else None,

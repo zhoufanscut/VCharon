@@ -10,8 +10,8 @@ import re
 import unittest
 from unittest import mock
 
-from vcharon import platform, sync
-from vcharon.mailbox import watch
+from vcharon import client_env, platform, sync
+from vcharon.mailbox import stream, watch
 
 from tests.util import ChannelCase, read_tree
 
@@ -74,7 +74,7 @@ class LeakSweepTest(ChannelCase):
         self.printed = []
 
     def sync_in_process(self, job, sync_args, pace=None, once=False):
-        """watch.run_sync's result, for a sync run in this process: a child process wouldn't
+        """stream.run_sync's result, for a sync run in this process: a child process wouldn't
         reach the fake ssh. Its stderr is the child's, which the watcher reads."""
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
@@ -82,12 +82,12 @@ class LeakSweepTest(ChannelCase):
         lines = err.getvalue().splitlines()
         self.human += [("child", ("sync", job), line) for line in lines]
         self.printed += lines
-        return watch.parse_failure(code, lines, job)
+        return stream.parse_failure(code, lines, job)
 
     def on(self, box, *argv, code=0):
         """vcharon argv on box: its stdout and stderr."""
         self.use_box(box)
-        with mock.patch.object(watch, "run_sync", self.sync_in_process):
+        with mock.patch.object(stream, "run_sync", self.sync_in_process):
             got, out, err = self.run_cli(*argv)
         self.assertEqual(got, code, out + err)
         lines = (out + err).splitlines()
@@ -174,8 +174,8 @@ class LeakSweepTest(ChannelCase):
         everything = "\n".join(self.printed + logs)
         for word in (SERVER_ID, CLIENT_ID, OTHER_ID):
             self.assertEqual([line for line in everything.splitlines() if word in line], [])
-        self.assertIn("machine  id %s (hashed)" % platform.shown_machine(SERVER_ID), everything)
-        self.assertIn("machine           id %s (hashed)" % platform.shown_machine(CLIENT_ID),
+        self.assertIn("machine  id %s (hashed)" % client_env.shown_machine(SERVER_ID), everything)
+        self.assertIn("machine           id %s (hashed)" % client_env.shown_machine(CLIENT_ID),
                       everything)
 
         def whole(home, line):

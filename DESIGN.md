@@ -192,6 +192,7 @@ src/vcharon/
   state.py         state files                                                        client
   lock.py          file locks for jobs, stage dirs, posts and watchers                both
   ssh.py           the ssh command, start-up, reader threads, watchdog                client
+  ssh_probe.py     ssh -v key probing and accepted-key classification                 client
   bundle.py        the bootstrap line, the loader, the bundle                         client
   remote.py        proxies: RemoteSource, RemoteSink                                  client
   run.py           the engine: steps 5 to 8 for either direction                      client
@@ -199,13 +200,15 @@ src/vcharon/
   proto.py         frames, messages, file streams, error codes                        both
   plan.py          plan types, JSON form, shape checks                                both
   pathrules.py     path rules for each receiving OS                                   both
-  fsops.py         file kinds, OS errors, directory handles, tree walks, other programs both
+  fsops.py         file kinds, OS errors, directory handles, tree walks               both
+  proc.py          running child programs, timeouts, process-group shutdown           both
   stage.py         staging and commit                                                 both
   plugin.py        plugin base classes, registry, options                             both
-  platform.py      OS name, folders, machine and client id, how this install runs     both
+  platform.py      OS name, home/state folders, tilde display, machine id             both
+  client_env.py    client folders, self-invocation, PATH, client id, agent detection  client
   log.py           log files                                                          client
   plugins/         path.py (source), dir.py (sink)                                    both
-  mailbox/         snapshot.py, post.py, read.py, watch.py: mailbox verbs & snapshots client
+  mailbox/         snapshot.py, stop.py, stream.py, post.py, read.py, watch.py        client
   guide/           the agent guide, one .md file per topic                            client
   skill/           SKILL.md, which vcharon skill install writes                       client
 tests/             unittest, standard library only; shared helpers in util.py
@@ -638,7 +641,7 @@ Each may define `doctor(self)`, which only reads. Each object gets `self.ctx`: `
 - A plugin does all its work on its own end and never calls the other end.
 - A sink writes only through `stage.Stager` ([Applying a plan](#applying-a-plan)), which
   enforces "only inside the root, only planned deletes".
-- A plugin runs other programs only through `fsops.run`.
+- A plugin runs other programs only through `proc.run`.
 - Option values are strings, converted by type on each end (bool `yes/no/true/false/1/0`, list
   comma-separated, int digits only); unknown options are refused, so a typo fails loudly. The
   controller checks both sides' options before it starts ssh.
@@ -1899,7 +1902,7 @@ default pace avoids making a local member wait longer for a message than a remot
   watch closes the child's stdin, waits up to 10 s, then ends it, its whole process group on
   POSIX ([Running watchers](#running-watchers)). The child gets `PYTHONIOENCODING=utf-8` and its
   output is read as UTF-8: a Windows code page would garble `—`. `--no-stream` runs one sync per
-  round instead (every 30 s by default), through `fsops.run` in a session of its own, with a
+  round instead (every 30 s by default), through `proc.run` in a session of its own, with a
   900 s timeout.
 - **Last watched.** Each round that read the channel stamps the member's last-watched time at
   the channel's machine, in `seen/<C>/<member>` beside the channel root: a file holding the
@@ -2369,7 +2372,7 @@ So that a run from an agent's background shell behaves like one from a terminal:
   U+FFFD;
 - never prompt (BatchMode, no `input()`), except `vcharon key` and `--update`'s `Update now?
   [y/N]`, which takes no terminal as "no";
-- starting itself as a child (the watcher's sync) uses `platform.self_argv()`: the binary itself,
+- starting itself as a child (the watcher's sync) uses `client_env.self_argv()`: the binary itself,
   or `<python> -P -m vcharon` (`-P`: a `vcharon/` folder in the current folder can't shadow the
   package). A frozen binary's child gets `PYINSTALLER_RESET_ENVIRONMENT=1`, so it unpacks its own
   copy and can outlive its parent.
@@ -2379,8 +2382,8 @@ So that a run from an agent's background shell behaves like one from a terminal:
 Every refusal ends with a `fix:` line: either `fix: <a command to run as printed>` or `fix: <one
 line of text>` for the agent or its user.
 
-- **A command is spelled the way this install runs.** `platform.runnable()` rewrites each
-  `vcharon <command>` in a fix line into `platform.self_command()`:
+- **A command is spelled the way this install runs.** `client_env.runnable()` rewrites each
+  `vcharon <command>` in a fix line into `client_env.self_command()`:
   - a binary: `vcharon` when `shutil.which("vcharon")` is the running binary (real path), else
     the binary's full path;
   - pipx, uv, pip, a source checkout: `vcharon` when `which` finds an entry point of this very
@@ -2394,7 +2397,7 @@ line of text>` for the agent or its user.
   install's `PATH`.
 - **Other installs on PATH**: `doctor`'s `path` row walks `PATH` in order for runnable files
   named `vcharon` (on Windows with a `PATHEXT` extension), each once by its real path. What a
-  typed `vcharon` runs is `platform.typed_vcharon`'s answer, the one `self_command` spells from
+  typed `vcharon` runs is `client_env.typed_vcharon`'s answer, the one `self_command` spells from
   too, so the row and the fix lines agree: `shutil.which`'s, except that on Windows a hit found
   only through the current folder is dropped (Git Bash and PowerShell, where agents type, don't
   search it).
@@ -2483,7 +2486,7 @@ old offsets and fails (with PyInstaller, a `zlib` error).
   POSIX the streaming child runs in a session of its own; one that hasn't ended 10 s after its
   stdin closed gets SIGTERM, which the bootloader passes on, so both end the usual way and the
   unpack folder goes; after 3 s, what is left of its process group gets SIGKILL, sent before the
-  child is reaped, so the group's id can't belong to another process yet. `fsops.run`'s
+  child is reaped, so the group's id can't belong to another process yet. `proc.run`'s
   timeout or Ctrl-C does the same for `--no-stream`'s sync and `--update`'s runs; its other
   callers kill at once. Why: the Python process holds the pipes and the job's locks, so a
   watcher waiting on it would never end and every later round would be busy. Windows has no
@@ -2556,7 +2559,7 @@ it is run: no version check at start-up.
   Not by this process: it is the old version, with the old skill text. A failure there doesn't
   fail the update: a `note:` with the command to run, exit 0. Why: an agent reads the skill
   before the guide, and an old skill can name what the new version changed.
-- **Running the new binary** (`--version`, then `skill install`): through `fsops.run`, at most
+- **Running the new binary** (`--version`, then `skill install`): through `proc.run`, at most
   90 s each, on POSIX in a session of its own with the 3 s grace a `--no-stream` sync gets
   ([Running watchers](#running-watchers)), so a timeout or Ctrl-C ends the bootloader and its
   Python process both and the unpack folder (about 20 MB) goes. Stdin is an empty pipe, and
@@ -2830,7 +2833,7 @@ which and how to adapt. A channel format change is always a minor version at lea
   `VCHARON_TEST_OS_RELEASE`, `VCHARON_TEST_CLOCK_SHIFT`, `VCHARON_TEST_UTC_OFFSET`, and
   `VCHARON_CHANNELS_ROOT` (`VCHARON_TEST_CLOCK_SHIFT` moves the idle times' clock too: a
   folder's change times can't be set back). The machine id is the fake server's: a test of
-  another server sets it, and a test of another client machine patches `platform.client_id`,
+  another server sets it, and a test of another client machine patches `client_env.client_id`,
   since this box's client id is kept in a file once made.
 - Real ssh, optional: with `VCHARON_TEST_SSH=<dest>` set, the session tests run against a real
   server, in a temp folder under its home. The helper's cache still goes to that user's real
@@ -2839,7 +2842,7 @@ which and how to adapt. A channel format change is always a minor version at lea
 - Path rules are pure functions: every OS's rules run on every OS. Windows-only and POSIX-only
   tests are skipped elsewhere.
 - A test that declares another OS (patches `platform.os_name`) gets that OS's path rules
-  (`platform._path`) but keeps the host's temp folders: where what it checks depends on such a
+  (`platform.path_mod`) but keeps the host's temp folders: where what it checks depends on such a
   path, it patches the OS only around the call it is about, or gives that OS's own paths. Why: a
   host path read by another OS's rules isn't absolute there (`C:\…` under `"linux"`) and joins
   with the wrong separator.
@@ -2899,12 +2902,12 @@ which and how to adapt. A channel format change is always a minor version at lea
   `pyproject.toml`, each with its reason there.
 - Never build a shell command string on the client: argument lists only; the bootstrap line is
   the only shell text.
-- Run other programs only through `fsops.run`: an argument list, never `shell=True`, stdin an
+- Run other programs only through `proc.run`: an argument list, never `shell=True`, stdin an
   empty pipe closed at once (not the null device), output captured, a timeout. Data goes in
   arguments or environment variables, never into script text. The exceptions: `vcharon key`'s
-  `ssh-add`, which runs on your terminal (`fsops.run_terminal`) so it can ask for the
+  `ssh-add`, which runs on your terminal (`proc.run_terminal`) so it can ask for the
   passphrase; the session's own ssh; and the streaming watcher's `vcharon sync --repeat` child
-  (`watch._spawn`), whose rounds are read line by line while it runs, which `fsops.run` (output
+  (`stream.spawn`), whose rounds are read line by line while it runs, which `proc.run` (output
   only once the program ends) can't give. It still gets a pipe as stdin, an argument list, a
   new session on POSIX and a bounded end ([Running watchers](#running-watchers)).
 - In the helper, read stdin only through `sys.stdin.buffer` and write frames only to the private
@@ -2919,8 +2922,8 @@ which and how to adapt. A channel format change is always a minor version at lea
   limit, is the exception).
 - Every error the user sees has a code ([Error codes](#error-codes)) and a `fix:` line.
 - No host name, path, user name or raw machine id in any file written to a channel.
-- A machine id reaches a line VCharon prints or logs only through `platform.shown_machine` (a
-  hello, a reply, a saved identity or target through `platform.shown_doc`, at any depth): the
+- A machine id reaches a line VCharon prints or logs only through `client_env.shown_machine` (a
+  hello, a reply, a saved identity or target through `client_env.shown_doc`, at any depth): the
   first 12 hex digits of `sha256("vcharon shown machine:" + id)`. Why: machine-id(5) asks
   that the id be kept private, and agents paste these lines into entries; one hash everywhere
   keeps two outputs of one

@@ -8,7 +8,7 @@ import json
 import os
 import sys
 
-from .. import channels, charter, entries, membership, pathrules, platform
+from .. import channels, charter, client_env, entries, membership, pathrules
 from .. import kind as kinds
 from ..proto import VCharonError, shown_hint
 
@@ -117,7 +117,7 @@ def _say_listing(listing, say, now):
             # the join's own check, as a note: the other channels are still listed
             note = charter.format_note(ch["name"], ch)
             if note is not None:
-                say("    note: %s" % platform.runnable(note))
+                say("    note: %s" % client_env.runnable(note))
     for other in listing["others"]:
         say("  note: %s: %s" % (pathrules.show(other["name"]), other["why"]))
 
@@ -313,7 +313,7 @@ def _idle_plan(server, listing, wanted, days):
 
 def _kept_text(one):
     if one["why"] == KEPT_OWN:
-        return platform.runnable(OWN_TEXT % (one["channel"], membership.name_flags(
+        return client_env.runnable(OWN_TEXT % (one["channel"], membership.name_flags(
             one["channel"], one["name"], _record_or_none(one["channel"], one["name"]))))
     return KEPT_TEXT.get(one["why"], one["why"])
 
@@ -392,7 +392,7 @@ def _remove_idle(args, cfg, log, say):
             if args.days is not None:
                 flags_.append("--days %d" % days)
             flags_ += args.channels
-            say(platform.runnable(REMOVE_NEXT % " ".join(flags_)))
+            say(client_env.runnable(REMOVE_NEXT % " ".join(flags_)))
     if failed is not None:
         raise failed
     return 0

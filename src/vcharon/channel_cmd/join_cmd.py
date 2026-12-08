@@ -17,6 +17,7 @@ from .. import (
     channels,
     charter,
     charter_state,
+    client_env,
     entries,
     fsops,
     membership,
@@ -207,7 +208,7 @@ def _create_held(args, cfg, name, log, say, take):
         server = membership.connect_server(args, cfg, log, stack, _inherit_shared(args, record))
         membership.need_machine(server)
         # before any claim: a client-id file that can't be read or made stops here
-        args.fields["claimer"] = platform.claimer(args.channel)
+        args.fields["claimer"] = client_env.claimer(args.channel)
         _another_server(record, server, channel)
         if (record is not None
                 and membership.find_channel(server.list(), channel, server.where) is None):
@@ -240,7 +241,7 @@ def _create_held(args, cfg, name, log, say, take):
             raise
     _forget_version_note(section)
     say("  claimed %s/%s; you lead it" % (channel, name))
-    say(platform.runnable(TRUST))
+    say(client_env.runnable(TRUST))
     say("  format %d; limits per member folder %s, per entry file %s"
         % (info["format"], charter.limit_text(info["limits"]["max_mb"] * charter.MB,
                                               info["limits"]["max_files"]),
@@ -253,7 +254,7 @@ def _create_held(args, cfg, name, log, say, take):
         # down brought already too; a Ctrl-C skips the save: the user stopped the command
         _first_look(channel, name, section, say, log, created=True)
     if code != 0:
-        say(platform.runnable("vcharon: the sync failed; %s is created: run vcharon sync %s "
+        say(client_env.runnable("vcharon: the sync failed; %s is created: run vcharon sync %s "
                               "--full %s again" % (channel, channel,
                                                    membership.name_flags(channel, name))))
         return code
@@ -275,13 +276,13 @@ def _say_next(channel, name, say, plan=False, first=False, agent=None, lobby=Fal
         # of it, for a home that is a root or a drive) may hold any character
         say("  " + pathrules.printable(note))
     flags_ = membership.name_flags(channel, name)
-    say(platform.runnable((LOBBY_NEXT_WATCH if lobby else NEXT_WATCH) % (channel, flags_)))
+    say(client_env.runnable((LOBBY_NEXT_WATCH if lobby else NEXT_WATCH) % (channel, flags_)))
     if first:
-        say(platform.runnable(LOBBY_FIRST_CHECK if lobby else FIRST_CHECK))
+        say(client_env.runnable(LOBBY_FIRST_CHECK if lobby else FIRST_CHECK))
     if agent == KEEP_TURN_AGENT:
-        say(platform.runnable(KEEP_TURN))
+        say(client_env.runnable(KEEP_TURN))
     if plan:
-        say(platform.runnable(NEXT_PLAN % (channel, flags_)))
+        say(client_env.runnable(NEXT_PLAN % (channel, flags_)))
 
 
 def _write_member(cfg, server, channel, name, leader, section, made, got, ident, fields,
@@ -350,7 +351,7 @@ def member_header(name, ident, fields, cfg):
     this one's word; no host name, path, user name or raw machine id."""
     suffix = "-%s" % ident["project"] + ("-%s" % ident["role"] if ident.get("role") else "")
     box = name[:-len(suffix)] if name.endswith(suffix) and len(name) > len(suffix) else None
-    return [("box", box or cfg.box_name), ("os", platform.os_word()),
+    return [("box", box or cfg.box_name), ("os", client_env.os_word()),
             ("agent", fields["agent"]), ("project", ident["project"]),
             ("claimer", fields["claimer"]), ("vcharon", VERSION)]
 
@@ -394,7 +395,7 @@ def _join_held(args, cfg, name, log, say, take):
         server = membership.connect_server(args, cfg, log, stack, _inherit_shared(args, record))
         membership.need_machine(server)
         # before any claim: a client-id file that can't be read or made stops here
-        args.fields["claimer"] = platform.claimer(args.channel)
+        args.fields["claimer"] = client_env.claimer(args.channel)
         say("vcharon: join %s  as %s on %s" % (channel, name, server.where))
         if args.project_note is not None and args.has_record:
             # a name settled already: where it came from, no undo
@@ -496,7 +497,7 @@ def _join_held(args, cfg, name, log, say, take):
                                                   name, leader))
         if channel == kinds.LOBBY_NAME and kind_ is not kinds.LOBBY:
             say(OLD_LOBBY_NOTE)
-        say(platform.runnable(TRUST))
+        say(client_env.runnable(TRUST))
         # 6. a rejoin pulls back what this box lacks of its own folder first: up from a folder
         # missing files it sent would delete them at the server, and posts would restart at #1
         if rejoin and server.ssh is not None and needs_pull(section, own):
@@ -515,7 +516,7 @@ def _join_held(args, cfg, name, log, say, take):
             # tied to either
             was = (_update_fields(own, name, args.fields, say) or {}).get("agent")
             if not args.rejoin and was and was != args.fields["agent"]:
-                say(platform.runnable(OTHER_AGENT_NOTE % (
+                say(client_env.runnable(OTHER_AGENT_NOTE % (
                     channel, name, was, args.fields["agent"], channel,
                     membership.where_flag(server, join=True),
                     args.ident["project"])))
@@ -530,7 +531,7 @@ def _join_held(args, cfg, name, log, say, take):
             # a Ctrl-C stops everything at once, as in vcharon sync
             return code
         if code != 0:
-            say(platform.runnable("vcharon: the sync failed; you are in %s: run vcharon sync %s "
+            say(client_env.runnable("vcharon: the sync failed; you are in %s: run vcharon sync %s "
                                   "--full %s again" % (channel, channel,
                                                        membership.name_flags(channel, name))))
     # 7. the watcher's snapshot, then the entries it takes as seen: the first start goes on
@@ -553,7 +554,7 @@ def _join_held(args, cfg, name, log, say, take):
                   agent=args.fields["agent"], lobby=kind_ is kinds.LOBBY)
         if not rejoin:
             # a first join only: a rejoin (a new session, the leader's too) had its answer
-            say(platform.runnable(LOBBY_NOTE) if kind_ is kinds.LOBBY else ASK_USER)
+            say(client_env.runnable(LOBBY_NOTE) if kind_ is kinds.LOBBY else ASK_USER)
         say("OK  in %s as %s; your folder is %s" % (channel, name, platform.tilde(own)))
     return code
 
@@ -642,7 +643,7 @@ def _first_look(channel, name, section, say, log, created=False, keep=False):
     except (OSError, VCharonError) as e:
         why = proto.why(e)
         log.warn("couldn't save the watcher's snapshot of %s in %s: %s" % (name, channel, why))
-        say(platform.runnable(SNAPSHOT_NOT_SAVED % (platform.tilde_text(why), channel,
+        say(client_env.runnable(SNAPSHOT_NOT_SAVED % (platform.tilde_text(why), channel,
                                                     membership.name_flags(channel, name))))
         return None
 
@@ -1114,7 +1115,7 @@ def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WOR
                                                (NOT_SHOWN_ALL, left_out["all"])) if n]
             wider = (NOT_SHOWN_WIDER % (last_recent, len(recent), last_recent - len(recent))
                      if last_recent > len(recent) else "")
-            raw(platform.runnable(NOT_SHOWN % (", ".join(counts), wider, channel, last_recent,
+            raw(client_env.runnable(NOT_SHOWN % (", ".join(counts), wider, channel, last_recent,
                                                flags)))
         if left_out["old"]:
             # its read lists from the oldest of all counted on, so it counts both lines'
@@ -1122,13 +1123,13 @@ def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WOR
                           else (NOT_SHOWN, NOT_SHOWN_WIDER))
             wider = (wide % (last_all, len(everyone), last_all - len(everyone))
                      if last_all > len(everyone) else "")
-            raw(platform.runnable(line % (NOT_SHOWN_OLD % left_out["old"], wider, channel,
+            raw(client_env.runnable(line % (NOT_SHOWN_OLD % left_out["old"], wider, channel,
                                           last_all, flags)))
     if old_work:
         [last] = _not_shown(read_items, name, chain, kind_, [old_work], now_time)
         wider = (NOT_SHOWN_WIDER % (last, len(old_work), last - len(old_work))
                  if last > len(old_work) else "")
-        raw(platform.runnable(NOT_SHOWN % (NOT_SHOWN_WORK % len(old_work), wider, channel,
+        raw(client_env.runnable(NOT_SHOWN % (NOT_SHOWN_WORK % len(old_work), wider, channel,
                                            last, membership.name_flags(channel, name))))
     for line in warnings:
         say(line)

@@ -12,7 +12,7 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import config, fsops, platform, ssh
+from vcharon import config, platform, proc, ssh, ssh_probe
 from vcharon.proto import VCharonError
 
 REMOTE = "python3 -I -c 'import sys,base64;exec(base64.b64decode(sys.stdin.buffer.readline()))'"
@@ -227,7 +227,7 @@ class SshAddPrefixTest(unittest.TestCase):
 class ProbeCommandTest(unittest.TestCase):
     def test_v_after_the_prefix(self):
         with mock.patch.object(platform, "os_name", return_value="linux"):
-            argv = ssh.probe_command(settings(), "devbox")
+            argv = ssh_probe.probe_command(settings(), "devbox")
             self.assertEqual(argv[:2], ["/usr/bin/ssh", "-v"])
             self.assertEqual(argv[1:], ["-v"] + ssh.ssh_command(settings(), "devbox",
                                                                  probe=True)[1:])
@@ -236,7 +236,7 @@ class ProbeCommandTest(unittest.TestCase):
             self.assertIn("BatchMode=yes", argv)
             self.assertEqual(argv[-2:], ["devbox", REMOTE])
             with mock.patch.object(ssh, "ssh_prefix", lambda s: ["python3", "fake_ssh.py"]):
-                argv = ssh.probe_command(settings(), "devbox")
+                argv = ssh_probe.probe_command(settings(), "devbox")
             self.assertEqual(argv[:3], ["python3", "fake_ssh.py", "-v"])
             self.assertEqual(argv[-1], REMOTE)
 
@@ -262,14 +262,14 @@ class ParseAcceptedTest(unittest.TestCase):
         ]
         for line, want in cases:
             with self.subTest(line=line):
-                self.assertEqual(tuple(ssh.parse_accepted(line)), want)
+                self.assertEqual(tuple(ssh_probe.parse_accepted(line)), want)
 
     def test_other_lines(self):
         for line in ("debug1: Offering public key: /k RSA SHA256:x", "", "Server accepts key",
                      # the phrase in the middle of a line, as remote stderr could print it
                      "x debug1: Server accepts key: /k RSA SHA256:x",
                      "Server accepts key: /k RSA SHA256:x"):
-            self.assertIsNone(ssh.parse_accepted(line), line)
+            self.assertIsNone(ssh_probe.parse_accepted(line), line)
 
     def test_escapes_are_decoded(self):
         """ssh's log escapes the ident as strnvis(VIS_SAFE | VIS_OCTAL) does."""
@@ -284,7 +284,7 @@ class ParseAcceptedTest(unittest.TestCase):
         for printed, ident in cases:
             with self.subTest(printed=printed):
                 line = "debug1: Server accepts key: %s RSA SHA256:x" % printed
-                self.assertEqual(ssh.parse_accepted(line).ident, ident)
+                self.assertEqual(ssh_probe.parse_accepted(line).ident, ident)
 
 
 class ProbeKeyTest(unittest.TestCase):
@@ -298,20 +298,21 @@ class ProbeKeyTest(unittest.TestCase):
                 f.write("key")
 
     def probe(self, rc, *keys):
-        return ssh.Probe(rc, [], [ssh.AcceptedKey(*k) for k in keys], None)
+        return ssh_probe.Probe(rc, [], [ssh_probe.AcceptedKey(*k) for k in keys], None)
 
     def test_probe_key(self):
         comment = ('"c@h"', "RSA", True)
         a, b = (self.a, "RSA", False), (self.b, "ED25519", True)
-        self.assertIsNone(ssh.probe_key(self.probe(0)))
-        self.assertIsNone(ssh.probe_key(self.probe(255)))
+        self.assertIsNone(ssh_probe.probe_key(self.probe(0)))
+        self.assertIsNone(ssh_probe.probe_key(self.probe(255)))
         # a login: the last accepted key is the one that logged in
-        self.assertEqual(ssh.probe_key(self.probe(0, a, comment)).ident, '"c@h"')
+        self.assertEqual(ssh_probe.probe_key(self.probe(0, a, comment)).ident, '"c@h"')
         # a failure: the first file that isn't the agent's, else the first key
-        self.assertEqual(ssh.probe_key(self.probe(255, comment, b, a)).ident, self.a)
-        self.assertEqual(ssh.probe_key(self.probe(255, comment, b)).ident, '"c@h"')
+        self.assertEqual(ssh_probe.probe_key(self.probe(255, comment, b, a)).ident, self.a)
+        self.assertEqual(ssh_probe.probe_key(self.probe(255, comment, b)).ident, '"c@h"')
         missing = (self.a + "-gone", "RSA", False)
-        self.assertEqual(ssh.probe_key(self.probe(255, missing, comment)).ident, self.a + "-gone")
+        got = ssh_probe.probe_key(self.probe(255, missing, comment))
+        self.assertEqual(got.ident, self.a + "-gone")
 
     def test_escaped_file_is_a_file(self):
         # a key file with a non-ASCII name, as ssh prints it
@@ -321,9 +322,9 @@ class ProbeKeyTest(unittest.TestCase):
         printed = "".join(chr(b) if 32 <= b < 127 and b != 92 else "\\%03o" % b
                           for b in path.encode("utf-8")).replace("\\134", "\\\\")
         self.assertNotEqual(printed, path)
-        key = ssh.parse_accepted("debug1: Server accepts key: %s ED25519 SHA256:x" % printed)
+        key = ssh_probe.parse_accepted("debug1: Server accepts key: %s ED25519 SHA256:x" % printed)
         self.assertEqual(key.ident, path)
-        self.assertEqual(ssh.key_kind(key), "file")
+        self.assertEqual(ssh_probe.key_kind(key), "file")
 
     def test_relative_ident_isnt_a_file(self):
         # a name the server made up can't point at a file in the current directory
@@ -331,33 +332,35 @@ class ProbeKeyTest(unittest.TestCase):
         os.chdir(os.path.dirname(self.a))
         self.addCleanup(os.chdir, old)
         for flag, kind in ((False, "other"), (True, "agent")):
-            key = ssh.AcceptedKey("id_a", "RSA", flag)
-            self.assertEqual(ssh.key_kind(key), kind)
+            key = ssh_probe.AcceptedKey("id_a", "RSA", flag)
+            self.assertEqual(ssh_probe.key_kind(key), kind)
         # after a failure, the relative name isn't taken for the file key
-        accepted = [ssh.AcceptedKey("id_a", "RSA", False), ssh.AcceptedKey(self.a, "RSA", False)]
-        self.assertEqual(ssh.probe_key(ssh.Probe(255, [], accepted, None)).ident, self.a)
+        accepted = [ssh_probe.AcceptedKey("id_a", "RSA", False),
+                    ssh_probe.AcceptedKey(self.a, "RSA", False)]
+        got = ssh_probe.probe_key(ssh_probe.Probe(255, [], accepted, None))
+        self.assertEqual(got.ident, self.a)
 
     def test_key_kind(self):
         kinds = [((self.a, "RSA", False), "file"), ((self.b, "RSA", True), "file+agent"),
                  (('"c@h"', "RSA", True), "agent"), ((self.a + "-gone", "RSA", False), "other")]
         for key, kind in kinds:
-            self.assertEqual(ssh.key_kind(ssh.AcceptedKey(*key)), kind, key)
+            self.assertEqual(ssh_probe.key_kind(ssh_probe.AcceptedKey(*key)), kind, key)
 
 
 class VerboseProbeTest(unittest.TestCase):
-    """verbose_probe with fsops.run replaced: what it parses and classifies."""
+    """verbose_probe with proc.run replaced: what it parses and classifies."""
 
     def probe(self, rc, err):
         calls = []
 
         def run(argv, timeout, new_session=False):
             calls.append((argv, timeout, new_session))
-            return fsops.Ran(rc, b"", err if isinstance(err, bytes) else err.encode("utf-8"))
+            return proc.Ran(rc, b"", err if isinstance(err, bytes) else err.encode("utf-8"))
 
         self.log = mock.Mock()
-        with mock.patch.object(fsops, "run", run), \
+        with mock.patch.object(proc, "run", run), \
                 mock.patch.object(platform, "os_name", return_value="linux"):
-            probe = ssh.verbose_probe(settings(handshake_timeout=17), "devbox", self.log)
+            probe = ssh_probe.verbose_probe(settings(handshake_timeout=17), "devbox", self.log)
         self.calls = calls
         return probe
 
@@ -376,14 +379,14 @@ class VerboseProbeTest(unittest.TestCase):
 
     def test_denied_ignores_debug_lines(self):
         probe = self.probe(255, "debug1: Permission denied, says a debug line\nboom\n")
-        self.assertFalse(ssh.denied(probe))
-        self.assertTrue(ssh.denied(self.probe(255, "x@h: Permission denied (publickey).\n")))
+        self.assertFalse(ssh_probe.denied(probe))
+        self.assertTrue(ssh_probe.denied(self.probe(255, "x@h: Permission denied (publickey).\n")))
 
     def test_denied_needs_ssh_own_exit(self):
         # bash's "Permission denied" for a remote_python it can't run exits 126
         probe = self.probe(126, "debug1: Server accepts key: /k RSA SHA256:x\n"
                                 "bash: line 1: /usr/bin/python3: Permission denied\n")
-        self.assertFalse(ssh.denied(probe))
+        self.assertFalse(ssh_probe.denied(probe))
         self.assertIn("isn't runnable", probe.error.message)
 
     def test_stops_at_authenticated(self):
@@ -400,8 +403,8 @@ class VerboseProbeTest(unittest.TestCase):
         # a line in the ANSI code page doesn't garble a UTF-8 line next to it
         message = "ssh: Could not resolve hostname devbox: 不知道。"
         err = ("debug1: Reading \u00e9\n".encode("utf-8") + message.encode("gbk") + b"\r\n")
-        with mock.patch.object(fsops, "WINDOWS", True), \
-                mock.patch.object(fsops, "CHILD_ENCODINGS", ["gbk"]):
+        with mock.patch.object(proc, "WINDOWS", True), \
+                mock.patch.object(proc, "CHILD_ENCODINGS", ["gbk"]):
             probe = self.probe(255, err)
         self.assertEqual(probe.lines, ["debug1: Reading \u00e9", message])
         self.assertEqual(probe.error.tail, [message])
@@ -410,8 +413,8 @@ class VerboseProbeTest(unittest.TestCase):
         # Win32-OpenSSH escapes the ANSI code page's bytes of the system's text in its log
         line = (b"ssh: Could not resolve hostname h: \\262\\273\\326\\252\\265\\300\\325\\342"
                 b"\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243\r\n")
-        with mock.patch.object(fsops, "WINDOWS", True), \
-                mock.patch.object(fsops, "CHILD_ENCODINGS", ["gbk"]):
+        with mock.patch.object(proc, "WINDOWS", True), \
+                mock.patch.object(proc, "CHILD_ENCODINGS", ["gbk"]):
             probe = self.probe(255, line)
         message = "ssh: Could not resolve hostname h: 不知道这样的主机。"
         self.assertEqual(probe.lines, [message])
@@ -447,8 +450,8 @@ class ReadStderrTest(unittest.TestCase):
 
     def test_windows_code_page(self):
         message = "ssh: Could not resolve hostname devbox: 不知道。"
-        with mock.patch.object(fsops, "WINDOWS", True), \
-                mock.patch.object(fsops, "CHILD_ENCODINGS", ["gbk"]):
+        with mock.patch.object(proc, "WINDOWS", True), \
+                mock.patch.object(proc, "CHILD_ENCODINGS", ["gbk"]):
             session = self.session(message.encode("gbk") + b"\r\n")
             self.assertEqual(ssh.Session._tail_lines(session), [message])
         session.log.info.assert_called_once_with("stderr: " + message)
@@ -477,15 +480,15 @@ class UnvisTest(unittest.TestCase):
 
     def test_own_text_utf8(self):
         # ssh escapes UTF-8's bytes too (measured: OpenSSH 10.0 on Linux, LC_ALL=C.UTF-8)
-        with mock.patch.object(fsops, "WINDOWS", False):
+        with mock.patch.object(proc, "WINDOWS", False):
             self.assertEqual(ssh.own_text(b"h \\344\\270\\215\\345\\217\\257"),
                              "h \u4e0d\u53ef")
             # not UTF-8 and not Windows: replacement characters
             self.assertEqual(ssh.own_text(b"h \\262\\273"), "h \ufffd\ufffd")
 
     def test_own_text_windows_code_page(self):
-        with mock.patch.object(fsops, "WINDOWS", True), \
-                mock.patch.object(fsops, "CHILD_ENCODINGS", ["cp936"]):
+        with mock.patch.object(proc, "WINDOWS", True), \
+                mock.patch.object(proc, "CHILD_ENCODINGS", ["cp936"]):
             self.assertEqual(ssh.own_text(b"\\262\\273\\326\\252\\241\\243"),
                              "\u4e0d\u77e5\u3002")
 

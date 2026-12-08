@@ -18,7 +18,20 @@ import unittest
 from unittest import mock
 
 import vcharon
-from vcharon import bundle, channels, doctor, fsops, install, keys, platform, skill, ssh, state
+from vcharon import (
+    bundle,
+    channels,
+    client_env,
+    doctor,
+    fsops,
+    install,
+    keys,
+    platform,
+    proc,
+    skill,
+    ssh,
+    state,
+)
 from vcharon.proto import VCharonError
 
 from tests import util
@@ -170,7 +183,7 @@ class DoctorTest(DoctorCase):
         home = self.vcharon_home
         with mock.patch.object(platform, "home", return_value=home):
             lines = self.doctor(code=0)
-            cfg = platform.config_path()
+            cfg = client_env.config_path()
         self.assertEqual(self.of(lines, "config")[0][1][:len(cfg)], cfg)
         dirs = self.of(lines, "dirs")[0][1]
         self.assertIn("state %s, " % os.path.join(home, "state"), dirs)
@@ -215,7 +228,7 @@ class DoctorTest(DoctorCase):
         # the version and how this box runs vcharon (the fix lines' spelling) come first
         self.assertEqual(lines.pop(1), "  ok    vcharon    %s, protocol 4, reads channel "
                          "formats up to 2; runs as %s"
-                         % (vcharon.VERSION, platform.self_command()))
+                         % (vcharon.VERSION, client_env.self_command()))
         # how it was installed: what vcharon --update touches
         self.assertEqual(lines.pop(1), "  ok    install    a checkout, %s: vcharon --update "
                          "prints the git commands that update it" % checkout)
@@ -227,16 +240,16 @@ class DoctorTest(DoctorCase):
                          % (platform.python_version(), sys.executable, platform.os_name()))
         self.assertEqual(lines[2], "  ok    config     %s: 2 jobs" % self.config)
         self.assertEqual(lines.pop(3), "  ok    box        %s (default, from the OS)"
-                         % platform.os_word())
+                         % client_env.os_word())
         self.assertEqual(lines[3], "  ok    ssh        OpenSSH_fake 1.0, for vcharon's tests "
-                                   "(%s)" % platform.default_ssh_path())
+                                   "(%s)" % client_env.default_ssh_path())
         self.assertEqual(lines[4], "  ok    ssh-agent  holds 1 key")
         self.assertEqual(lines[5], "  ok    dirs       state %s, logs %s, joined %s, "
                          "channels %s" % (os.path.join(self.vcharon_home, "state"),
                             os.path.join(self.vcharon_home, "logs"),
                             os.path.join(self.vcharon_home, "joined"), channels.root_path()))
         self.assertEqual(lines[6], "  ok    machine    id %s (hashed)"
-                         % platform.shown_machine(TEST_MACHINE_ID))
+                         % client_env.shown_machine(TEST_MACHINE_ID))
         self.assertEqual(lines.pop(7), "  ok    claimer    " + USED % (
             os.path.join(self.vcharon_home, "state", "client-id"),
             "made at the first join, from the machine id"))
@@ -301,10 +314,10 @@ class DoctorTest(DoctorCase):
             "distro": "Debian GNU/Linux 13 (trixie)", "distro_id": "debian",
             "distro_version": "13", "tested": True}])
         self.assertEqual((doc["box"], doc["box_source"], doc["claimer_source"]),
-                         (platform.os_word(), "os", "client-id file (from the machine id)"))
+                         (client_env.os_word(), "os", "client-id file (from the machine id)"))
         self.assertEqual((doc["version"], doc["protocol"], doc["ok"], doc["failed"],
                           doc["warnings"]), (vcharon.VERSION, vcharon.PROTOCOL, True, 0, 0))
-        self.assertEqual(doc["command"], platform.self_command())
+        self.assertEqual(doc["command"], client_env.self_command())
         self.assertEqual(doc["python"], platform.python_version())
         self.assertEqual(doc["executable"], sys.executable)
         self.assertEqual(doc["os"], platform.os_name())
@@ -411,7 +424,7 @@ class DoctorTest(DoctorCase):
         at = lines.index("  warn  ssh-agent  none: %s" % keys.no_agent_why())
         self.assertEqual(lines[at + 1], "                   fix: " + NO_AGENT_FIX)
         self.assertEqual(lines[5], "  ok    config     %s: 0 jobs" % self.config)
-        self.assertEqual(lines[6], "                   note: " + platform.runnable(
+        self.assertEqual(lines[6], "                   note: " + client_env.runnable(
             "no channels joined over ssh; to check a server: vcharon doctor --server ALIAS"))
         self.assertRegex(lines[-1], r"\AOK  nothing failed, 1 warning  \(\d+\.\d s\)\Z")
 
@@ -424,7 +437,7 @@ class DoctorTest(DoctorCase):
         os.environ["FAKE_SSH_ADD_L_RC"] = "1"
         lines = self.doctor("--server", "fake-dest", code=0)
         self.assertEqual(self.of(lines, "ssh-agent"), [("warn", "holds no keys")])
-        self.assertIn("fix: " + platform.runnable("a key with a passphrase works only once "
+        self.assertIn("fix: " + client_env.runnable("a key with a passphrase works only once "
                                                   "it's in the agent: run vcharon key fake-dest"),
                       lines[lines.index("  warn  ssh-agent  holds no keys") + 1])
         os.environ["FAKE_SSH_ADD_L_RC"] = "2"
@@ -445,7 +458,7 @@ class DoctorTest(DoctorCase):
         lines = self.doctor(code=0)
         self.assertEqual(self.of(lines, "ssh-agent"),
                          [("warn", "none: nothing answers at %s" % sock)])
-        self.assertIn("fix: " + platform.runnable(keys.MAC_AGENT_HINT),
+        self.assertIn("fix: " + client_env.runnable(keys.MAC_AGENT_HINT),
                       lines[lines.index("  warn  ssh-agent  none: nothing answers at %s" % sock)
                             + 1])
         self.os_name("windows")
@@ -469,7 +482,7 @@ class DoctorTest(DoctorCase):
     def test_python_on_windows(self):
         self.write_config("")
         self.os_name("windows")
-        self.patch(platform, "is_wow64", return_value=True)
+        self.patch(client_env, "is_wow64", return_value=True)
         lines = self.doctor(code=0)
         # the floor (3.13) covers every OS: no warning of its own on Windows
         self.assertEqual([level for level, text in self.of(lines, "python")], ["ok", "warn"])
@@ -510,7 +523,7 @@ class DoctorTest(DoctorCase):
             return real(*args, dir=dir, **kw)
 
         self.patch(doctor.tempfile, "mkstemp", side_effect=refused)
-        self.patch(platform, "self_command", return_value="vcharon")
+        self.patch(client_env, "self_command", return_value="vcharon")
         # the folders under the home: the dirs lines, their fix included, keep them whole
         self.patch(platform, "home", return_value=self.vcharon_home)
         lines = self.doctor(code=1)
@@ -534,14 +547,14 @@ class DoctorTest(DoctorCase):
         # two subjects: the id, then the client-id file claims come from
         # hashed, never the raw id: agents paste these lines into channel entries
         self.assertEqual(self.of(lines, "machine"),
-                         [("ok", "id %s (hashed)" % platform.shown_machine(TEST_MACHINE_ID))])
+                         [("ok", "id %s (hashed)" % client_env.shown_machine(TEST_MACHINE_ID))])
         self.assertFalse([line for line in lines if TEST_MACHINE_ID in line], lines)
         self.assertEqual(self.of(lines, "claimer"), [
-            ("ok", USED % (platform.client_id_path(),
+            ("ok", USED % (client_env.client_id_path(),
                            "made at the first join, from the machine id"))])
         os.environ["VCHARON_TEST_MACHINE_ID"] = "f" * 32
         self.assertEqual(self.of(self.doctor(code=0), "machine")[0],
-                         ("ok", "id %s (hashed)" % platform.shown_machine("f" * 32)))
+                         ("ok", "id %s (hashed)" % client_env.shown_machine("f" * 32)))
 
     def test_no_machine_id(self):
         # only a warn on Linux: a client of remote jobs needs no id of its own, and claims with
@@ -564,7 +577,7 @@ class DoctorTest(DoctorCase):
                 self.os_name(osn)
                 linux = osn == "linux"
                 lines = self.doctor(code=0 if linux else 1)
-                path = platform.client_id_path()
+                path = client_env.client_id_path()
                 if linux:
                     claim = ("ok", USED % (path, "made at the first join, random"))
                 else:
@@ -594,10 +607,10 @@ class DoctorTest(DoctorCase):
         lines = self.doctor(code=0)
         # the path as the declared OS joins it: on a Windows host, Linux's / before the name
         self.assertEqual(self.of(lines, "box"),
-                         [("ok", "laptop (set in %s)" % platform.config_path())])
-        path = platform.client_id_path()
+                         [("ok", "laptop (set in %s)" % client_env.config_path())])
+        path = client_env.client_id_path()
         self.assertFalse(os.path.exists(path))
-        _cid, origin = platform.client_id()
+        _cid, origin = client_env.client_id()
         self.assertEqual(origin, "random")
         self.assertEqual(self.of(self.doctor(code=0), "claimer")[0],
                          ("ok", USED % (path, "random")))
@@ -743,20 +756,20 @@ class DoctorTest(DoctorCase):
         # ssh starts but its -V fails: a FAIL of its own, with the install fix
         os.environ["FAKE_SSH_V_EXIT"] = "2"
         lines = self.doctor(code=1)
-        why = "%s -V didn't work (exit 2)" % platform.default_ssh_path()
+        why = "%s -V didn't work (exit 2)" % client_env.default_ssh_path()
         self.assertEqual(self.of(lines, "ssh"), [("FAIL", why)])
         at = lines.index("  FAIL  ssh        " + why)
         self.assertEqual(lines[at + 1], "                   fix: " + ssh.START_HINT)
 
     def test_ssh_version_times_out(self):
-        with mock.patch.object(fsops, "run", return_value=fsops.Ran(None, b"", b"")):
+        with mock.patch.object(proc, "run", return_value=proc.Ran(None, b"", b"")):
             lines = self.doctor(code=1)
-        why = "%s -V timed out" % platform.default_ssh_path()
+        why = "%s -V timed out" % client_env.default_ssh_path()
         self.assertEqual(self.of(lines, "ssh"), [("FAIL", why)])
 
     def test_no_jobs_note_uses_runnable(self):
         self.write_config("")
-        with mock.patch.object(platform, "self_command",
+        with mock.patch.object(client_env, "self_command",
                                return_value="/opt/py -m vcharon"):
             lines = self.doctor(code=0)
         self.assertTrue(any("/opt/py -m vcharon doctor --server ALIAS" in line for line in lines),
@@ -905,7 +918,7 @@ class PathTest(DoctorCase):
         if first is ...:
             first = found[0] if found else None
         self.patch(doctor, "vcharons_on_path", return_value=found)
-        self.patch(platform, "runs_this", side_effect=lambda one: one == mine)
+        self.patch(client_env, "runs_this", side_effect=lambda one: one == mine)
         self.patch(install, "detect", return_value=install.Install(kind, self.tmp))
         self.patch(doctor, "path_check", side_effect=lambda rep, k: PATH_CHECK(
             rep, k, which=lambda name: first))
@@ -941,7 +954,7 @@ class PathTest(DoctorCase):
             with self.subTest(kind=kind):
                 checks, rows, doc = self.run_with([old, mine, older], mine, 1, kind)
                 text = ("the vcharon first on PATH is another install, %s (and on PATH: %s); "
-                        "this one runs as %s" % (old, older, platform.self_command()))
+                        "this one runs as %s" % (old, older, client_env.self_command()))
                 self.assertEqual(checks, [{"level": "FAIL", "subject": "path", "text": text,
                                            "fix": doctor.FIRST_HINT, "note": None}])
                 self.assertEqual(rows, [("FAIL", text)])
@@ -949,7 +962,7 @@ class PathTest(DoctorCase):
         # this one not on PATH at all: the same
         checks, _rows, _doc = self.run_with([old], mine, 1)
         self.assertEqual(checks[0]["text"], "the vcharon first on PATH is another install, %s; "
-                         "this one runs as %s" % (old, platform.self_command()))
+                         "this one runs as %s" % (old, client_env.self_command()))
 
     def test_a_checkout_only_warns(self):
         # run by hand as <venv python> -m vcharon: normal for a checkout
@@ -960,7 +973,7 @@ class PathTest(DoctorCase):
                 self.assertEqual(checks, [{
                     "level": "warn", "subject": "path",
                     "text": "the vcharon first on PATH is another install, %s; this checkout "
-                            "runs as %s" % (old, platform.self_command()),
+                            "runs as %s" % (old, client_env.self_command()),
                     "fix": doctor.CHECKOUT_HINT, "note": None}])
                 self.assertTrue(doc["ok"])
 
@@ -971,7 +984,7 @@ class PathTest(DoctorCase):
         here = os.path.join(self.tmp, "here", "vcharon.exe")
         checks, _rows, _doc = self.run_with([mine], mine, 1, first=here)
         self.assertEqual(checks[0]["text"], "the vcharon first on PATH is another install, %s; "
-                         "this one runs as %s" % (here, platform.self_command()))
+                         "this one runs as %s" % (here, client_env.self_command()))
         # which finds none, the scan one: that one is named
         checks, _rows, _doc = self.run_with([old], mine, 1, first=None)
         self.assertTrue(checks[0]["text"].startswith(
@@ -987,8 +1000,8 @@ class PathTest(DoctorCase):
         os.chdir(here)
         self.addCleanup(os.chdir, cwd)
         os.environ.update(PATH=old_dir, PATHEXT=".EXE")
-        self.patch(platform, "runs_this", side_effect=lambda one: one == mine)
-        self.patch(platform, "self_command", return_value="'%s'" % mine)
+        self.patch(client_env, "runs_this", side_effect=lambda one: one == mine)
+        self.patch(client_env, "self_command", return_value="'%s'" % mine)
         self.os_name("windows")
         rep = doctor.Report([].append, doctor.CLIENT_SUBJECTS)
         PATH_CHECK(rep, "binary", which=lambda name: mine)
@@ -1069,7 +1082,7 @@ class SkillTest(DoctorCase):
         self.assertEqual(self.run_cli("skill", "install", "--claude", "--codex", "--agy")[0], 0)
         # what an older vcharon wrote: the marker, another text
         older = self.write("codex", "---\nname: vcharon\n---\n%s\nold text\n" % skill.MARKER)
-        fix = platform.runnable("vcharon skill install --codex")
+        fix = client_env.runnable("vcharon skill install --codex")
         self.assertEqual(self.rows(), [
             ("warn", "%s: written by another version of vcharon" % older, fix)])
         # a warning: doctor still exits 0, the row after path
@@ -1088,7 +1101,7 @@ class SkillTest(DoctorCase):
         older_agy = self.write("agy", "---\nname: vcharon\n---\n%s\nold text\n" % skill.MARKER)
         self.assertEqual(self.rows(), [
             ("warn", "%s: written by another version of vcharon" % older_agy,
-             platform.runnable("vcharon skill install --agy"))])
+             client_env.runnable("vcharon skill install --agy"))])
         self.assertEqual(self.run_cli("skill", "install", "--agy")[0], 0)
         self.assertEqual([r[0] for r in self.rows()], ["ok"])
 
@@ -1152,7 +1165,7 @@ class SharedTest(DoctorCase):
     def test_a_bad_mode_warns_with_the_fix(self):
         self.make(0o755)
         why = "%s, in the shared root, has mode 0755, not 0777" % self.top
-        fix = platform.runnable(channels.SHARED_MODE_FIX % self.top)
+        fix = client_env.runnable(channels.SHARED_MODE_FIX % self.top)
         self.assertEqual(self.rows(), [
             ("warn", "this machine's shared root: " + why, fix),
             ("warn", "fake-dest's shared root: " + why, fix)])
@@ -1290,7 +1303,7 @@ class RowTest(DoctorCase):
         self.assertEqual(dest[-1], ("FAIL", message), lines)
         at = lines.index("  FAIL  fake-dest  " + message)
         # a command in it as this box runs vcharon
-        self.assertEqual(lines[at + 1], "                   fix: " + platform.runnable(fix))
+        self.assertEqual(lines[at + 1], "                   fix: " + client_env.runnable(fix))
         # no session, no echo, no remote side of the jobs
         self.assertFalse(any("echo" in text for level, text in dest), lines)
         self.assertNotIn(("ok", "to.path %s: %s" % (os.path.join(self.home, "inbox"), WRITABLE)),

@@ -67,6 +67,7 @@ import time
 from .. import (
     channels,
     charter,
+    client_env,
     command,
     entries,
     fsops,
@@ -155,7 +156,8 @@ def member_of_tree(own):
     folder). This box's copy of another member's folder holds a MEMBER.md too, so the walk up
     alone would post as that member."""
     tree = os.path.dirname(own)
-    if not platform.same_file(os.path.dirname(tree), os.path.expanduser(platform.joined_dir())):
+    if not client_env.same_file(os.path.dirname(tree),
+                                os.path.expanduser(client_env.joined_dir())):
         return None
     return os.path.basename(tree).partition(".")[2] or None
 
@@ -628,7 +630,7 @@ def send_post(channel, record, flags):
         fix = SEND_LATER_HINT % " ".join([channel] + flags)
     else:
         fix = SEND_BLOCKED_HINT % proto.shown_hint(hint)
-    print(platform.runnable(fix), file=sys.stderr)
+    print(client_env.runnable(fix), file=sys.stderr)
     if log:
         print("  log: %s" % platform.tilde(log), file=sys.stderr)
 

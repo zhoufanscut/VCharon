@@ -19,6 +19,7 @@ from . import (
     channels,
     charter,
     charter_state,
+    client_env,
     config,
     entries,
     fsops,
@@ -202,8 +203,8 @@ SAVE_HINT = "the files were written; fix that, then run again"
 
 def _dumps(obj):
     """A saved or current identity or target, as a state_mismatch message or a reset shows it:
-    its server's machine id hashed (platform.shown_machine), as every output shows one."""
-    return json.dumps(platform.shown_doc(obj), ensure_ascii=False, sort_keys=True)
+    its server's machine id hashed (client_env.shown_machine), as every output shows one."""
+    return json.dumps(client_env.shown_doc(obj), ensure_ascii=False, sort_keys=True)
 
 
 def side_text(job, side, role):
@@ -301,7 +302,7 @@ def _run_job(args, run):
     names = " ".join(job.name for job in jobs)
     todo = []
     for job in jobs:
-        log = Log(os.path.join(platform.log_dir(), job.name + ".log"), console=args.verbose)
+        log = Log(os.path.join(client_env.log_dir(), job.name + ".log"), console=args.verbose)
         log.info("vcharon %s sync %s%s; Python %s (%s) on %s; config %s"
                  % (VERSION, names, flags, platform.python_version(), sys.executable,
                     platform.os_name(), cfg.path))
@@ -1000,7 +1001,7 @@ def _show_state(name, st, why=None):
 def reset(name, verbose, run):
     """vcharon sync C --reset up|down: forgets the job's saved state, under its lock, so its
     next sync plans from nothing (with --full, by content)."""
-    log = run.log = Log(os.path.join(platform.log_dir(), name + ".log"), console=verbose)
+    log = run.log = Log(os.path.join(client_env.log_dir(), name + ".log"), console=verbose)
     lock = state.lock(name)
     try:
         st, why = state.read(name)

@@ -55,7 +55,7 @@ import urllib.request
 import zipfile
 import zlib
 
-from . import VERSION, command, fsops, install, platform, proto, skill
+from . import VERSION, client_env, command, install, platform, proc, proto, skill
 from .command import print_json, say
 from .proto import VCharonError
 
@@ -808,7 +808,7 @@ def child_env():
     saved in <name>_ORIG, and _MEIPASS2 / _PYI_* tell a bootloader where an archive is. Either
     would fail the check of a good release. The user's values come back; what the bootloader
     made up goes; and PYINSTALLER_RESET_ENVIRONMENT makes the new binary unpack its own copy
-    (platform.child_env)."""
+    (client_env.child_env)."""
     env = dict(os.environ)
     for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LIBPATH"):
         original = env.pop(name + "_ORIG", None)
@@ -819,7 +819,7 @@ def child_env():
             env.pop(name, None)
     for name in [k for k in env if k.startswith(("_MEIPASS", "_PYI_"))]:
         del env[name]
-    return platform.child_env(env)
+    return client_env.child_env(env)
 
 
 def smoke_argv(binary):
@@ -834,12 +834,12 @@ def skill_argv(binary, agents):
 
 
 def run_new(argv):
-    """Runs the new binary (argv from smoke_argv or skill_argv) through fsops.run: SMOKE_TIMEOUT,
-    child_env, and on POSIX a session of its own with fsops.TERM_WAIT's grace, so a timeout or
+    """Runs the new binary (argv from smoke_argv or skill_argv) through proc.run: SMOKE_TIMEOUT,
+    child_env, and on POSIX a session of its own with proc.TERM_WAIT's grace, so a timeout or
     a Ctrl-C ends the bootloader's whole group and it removes its unpack folder (DESIGN,
     "Self-update")."""
-    return fsops.run(argv, SMOKE_TIMEOUT, new_session=True, env=child_env(),
-                     term_wait=fsops.TERM_WAIT)
+    return proc.run(argv, SMOKE_TIMEOUT, new_session=True, env=child_env(),
+                    term_wait=proc.TERM_WAIT)
 
 
 def refresh_skills(binary, agents):
@@ -854,7 +854,7 @@ def refresh_skills(binary, agents):
     if ran.rc is None:
         return "it didn't finish within %d s" % SMOKE_TIMEOUT
     if ran.rc != 0:
-        detail = (fsops.child_text(ran.err) or fsops.child_text(ran.out)).strip().splitlines()
+        detail = (proc.child_text(ran.err) or proc.child_text(ran.out)).strip().splitlines()
         return "it exited %d: %s" % (ran.rc, detail[0] if detail else "no output")
     return None
 
@@ -868,12 +868,12 @@ def _smoke_test(binary, expected):
     except OSError as e:
         raise UpdateError("smoke_failed", "the downloaded binary wouldn't run (%s); nothing "
                           "was installed" % e, fix) from e
-    out = fsops.child_text(ran.out)
+    out = proc.child_text(ran.out)
     if ran.rc is None:
         raise UpdateError("smoke_failed", "the downloaded binary didn't answer --version "
                           "within %d s; nothing was installed" % SMOKE_TIMEOUT, fix)
     if ran.rc != 0:
-        detail = (fsops.child_text(ran.err) or out).strip().splitlines()
+        detail = (proc.child_text(ran.err) or out).strip().splitlines()
         raise UpdateError("smoke_failed", "the downloaded binary exited %d on --version (%s); "
                           "nothing was installed"
                           % (ran.rc, detail[0] if detail else "no output"), fix)
@@ -913,7 +913,7 @@ def main(args, run):
 
     def fail(kind, message, fix):
         # --json's fix whole, the printed one as shown (proto.Hint)
-        fix = proto.Hint(platform.runnable(fix), platform.runnable(proto.shown_hint(fix)))
+        fix = proto.Hint(client_env.runnable(fix), client_env.runnable(proto.shown_hint(fix)))
         if as_json:
             print_json(dict(doc, ok=False, error=kind, message=message, fix=str(fix)))
         raise VCharonError("update", message, hint=fix)
@@ -982,7 +982,7 @@ def main(args, run):
     why = refresh_skills(result.path, [a for a, _ in skills]) if skills else None
     skill_fix = None
     if why:
-        skill_fix = platform.runnable(skill.FIX % " ".join("--" + a for a, _ in skills))
+        skill_fix = client_env.runnable(skill.FIX % " ".join("--" + a for a, _ in skills))
     doc["skills"] = {"paths": [t for _, t in skills], "ok": why is None, "fix": skill_fix}
     if as_json:
         return print_json(dict(doc, ok=True))
@@ -1012,7 +1012,7 @@ def _update_check(doc, release, inst, available, rc, as_json, same):
     what = "release or pre-release" if rc else "release"
     if available:
         # a binary's spelling for a binary, as the question's line has it
-        cmd = ("%s --update%s" % (platform.self_command(), " --rc" if rc == "flag" else "")
+        cmd = ("%s --update%s" % (client_env.self_command(), " --rc" if rc == "flag" else "")
                if inst.self_updatable else inst.command_for(release.tag))
         # the install is the user's to decide (the guide's rule), so the line says whose
         say("  %s is newer; your user can install it: %s" % (release.version, cmd))
@@ -1037,7 +1037,7 @@ def _confirm_update(release, yes, as_json, force=False, available=True, older=Fa
     if as_json or not command.stdin_is_terminal():
         if not as_json:
             # a binary's spelling: only a binary gets here
-            cmd = "%s --update%s%s --yes" % (platform.self_command(),
+            cmd = "%s --update%s%s --yes" % (client_env.self_command(),
                                              " --rc" if rc else "",
                                              " --force" if force else "")
             if available:

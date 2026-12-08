@@ -8,6 +8,7 @@ import os
 from .. import (
     channels,
     charter_state,
+    client_env,
     config,
     entries,
     fsops,
@@ -58,7 +59,7 @@ def leave(args, cfg, record, log, say, close):
         # by the record's kind, not the name: a lobby made by an older vcharon is a work
         # channel, closed by its leader. Before the locks and the listing: nothing to check
         flags_ = membership.name_flags(channel, name, record)
-        raise VCharonError("config", platform.runnable(CLOSE_LOBBY_TEXT % (channel, flags_)),
+        raise VCharonError("config", client_env.runnable(CLOSE_LOBBY_TEXT % (channel, flags_)),
                            hint=CLOSE_LOBBY_FIX % (channel, flags_))
     # a lobby's founder leaves as any member does. Who leads is the server's to say (the
     # charters' terms): the record's leader is where to look first
@@ -106,7 +107,7 @@ def _close_work(cfg, record, section, server, found, say, take, taken):
     else:
         say("  closed %s: %d files and folders deleted" % (channel, done["deleted"]))
         if told is False:
-            say(platform.runnable(CLOSE_UNTOLD_NOTE % channel))
+            say(client_env.runnable(CLOSE_UNTOLD_NOTE % channel))
     return taken
 
 
@@ -212,7 +213,7 @@ def _leave_held(args, cfg, record, log, say, close, take, taken):
             code = sync.sync_section(section, full=False, verbose=args.verbose)
             if code != 0:
                 flags_ = membership.name_flags(channel, name, record)
-                say(platform.runnable(
+                say(client_env.runnable(
                     "vcharon: the sync failed, so nothing was removed: run vcharon leave %s %s "
                     "again once vcharon sync %s %s works" % (channel, flags_, channel, flags_)))
                 return code
@@ -285,15 +286,15 @@ def _remove_membership(cfg, record, section, say, watcher):
                 % (platform.tilde(jobs[0].mailbox.local), platform.tilde(computed)))
         for suffix in config.MAILBOX_JOBS:
             job = section + suffix
-            for path in (state.path(job), os.path.join(platform.log_dir(), job + ".log"),
-                         os.path.join(platform.log_dir(), job + ".log.1")):
+            for path in (state.path(job), os.path.join(client_env.log_dir(), job + ".log"),
+                         os.path.join(client_env.log_dir(), job + ".log.1")):
                 drop(path)
             drop(os.path.join(platform.state_dir(), job + ".lock"), lock=True)
         drop(charter_state.left_out_path(section))
         drop(charter_state.seen_path(section))
     drop(charter_state.version_note_path(section))
     drop(snap)
-    # a stop's request left by a stop that was killed (watch.StopRequest)
+    # a stop's request left by a stop that was killed (stop.StopRequest)
     drop(snap + ".stop")
     if post_lock is not None:
         drop(post_lock, lock=True)

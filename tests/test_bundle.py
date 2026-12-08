@@ -194,11 +194,12 @@ class BundleTest(unittest.TestCase):
                 expected[name] = f.read().decode("utf-8").replace("\r\n", "\n")
         self.assertEqual(doc["modules"], expected)
         self.assertEqual(list(doc["modules"]), sorted(expected))
-        for name in ("vcharon", "vcharon.helper", "vcharon.proto", "vcharon.plugins",
-                     "vcharon.plugins.path", "vcharon.plugins.dir"):
+        for name in ("vcharon", "vcharon.helper", "vcharon.proc", "vcharon.proto",
+                     "vcharon.plugins", "vcharon.plugins.path", "vcharon.plugins.dir"):
             self.assertIn(name, doc["modules"])
         # the client's own modules stay home
-        for client_only in ("vcharon.cli", "vcharon.ssh", "vcharon.bundle", "vcharon.mailbox",
+        for client_only in ("vcharon.cli", "vcharon.client_env", "vcharon.ssh",
+                            "vcharon.ssh_probe", "vcharon.bundle", "vcharon.mailbox",
                             "vcharon.guide", "vcharon.skill"):
             self.assertFalse([m for m in doc["modules"]
                               if m == client_only or m.startswith(client_only + ".")])
@@ -238,8 +239,9 @@ class BundleTest(unittest.TestCase):
         reached = imported_by("vcharon.cli")
         self.assertIn("vcharon.ssh", reached)
         self.assertIn("vcharon.guide", reached)
-        # imported only inside functions
+        # imported relatively at the top (`from . import ...`)
         self.assertIn("vcharon.platform", imported_by("vcharon.fsops"))
+        # imported only inside a function
         self.assertIn("vcharon.update", reached)
         self.assertIn("vcharon.helper", helper_closure())
         self.assertIn("vcharon.plugins", helper_closure())

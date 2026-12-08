@@ -17,7 +17,7 @@ default: one long-lived child, `vcharon sync C --repeat <every>`, keeps one
 ssh connection and prints `ROUND <code>` after each round; each ROUND line is one round here.
 When the child exits it is started again after 2, 4, 8, 16, 30, 30… s (back to 2 after a round
 that worked); every way out of the watch closes its stdin, waits up to 10 s, then ends it
-(Stream.stop).
+(stream.Stream.stop).
 Streaming, the wake rules count time: an error of RETRY_KEYS counts once it has held 60 s in a
 row, and --until-change's EXIT error comes after --max-errors × 30 s of failing that woke
 nobody. --no-stream runs `vcharon sync C` each round, every 30 s by default, with the rules in
@@ -103,7 +103,7 @@ Lines; * marks the ones that count for --until-change:
                                    EXIT orphaned when a binary's bootloader process is gone
                                    (killed with SIGKILL): no one is left to read the watcher;
                                    EXIT stopped when vcharon watch C --stop asked it to end
-                                   (StopRequest): don't start it again
+                                   (stop.StopRequest): don't start it again
     EXIT interrupted               the last line after a Ctrl-C (exit 130) or, on POSIX, a
                                    SIGTERM (exit 143), once the sync child is stopped
                                    (command.py); a SIGKILL prints nothing
@@ -143,26 +143,20 @@ round after its scan worked; a remote member's sync child, marked by channels.WA
 through its down plan. At most one metadata write every 30 s, best effort, and never a line
 here: whoami C shows the ages.
 
-vcharon watch C --stop (ask_stop) writes a request file beside the snapshot's lock and waits
-for the lock to come free. The watcher clears a stale one at its start, under the lock, and
-looks for one at the top of each round, after each round and every STOP_POLL s while it waits
-(between rounds; for its streaming child's next round or restart); it then removes it and ends
-through its normal way out with EXIT stopped (exit 17). A --once check only clears it: its one
-round ends soon anyway.
+vcharon watch C --stop (stop.ask_stop) writes a request file beside the snapshot's lock and
+waits for the lock to come free. The watcher clears a stale one at its start, under the lock,
+and looks for one at the top of each round, after each round and every STOP_POLL s while it
+waits (between rounds; for its streaming child's next round or restart); it then removes it and
+ends through its normal way out with EXIT stopped (exit 17). A --once check only clears it: its
+one round ends soon anyway.
 """
 
 from __future__ import annotations
 
-import collections
-import json
 import os
-import queue
 import re
-import signal
 import stat
-import subprocess
 import sys
-import threading
 import time
 
 # Imported here, not in the functions: a long-running watch has every module it needs loaded
@@ -171,6 +165,7 @@ from .. import (
     channels,
     charter,
     charter_state,
+    client_env,
     config,
     entries,
     fsops,
@@ -181,24 +176,12 @@ from .. import (
     proto,
 )
 from .. import kind as kinds
-from ..command import EXIT_PREFIX, RETRYABLE_CODES, TRANSPORT_CODES, exit_line, say
+from ..command import RETRYABLE_CODES, TRANSPORT_CODES, exit_line, say
 from ..lock import Lock
 from ..proto import VCharonError
-from . import snapshot
+from . import snapshot, stop
+from . import stream as stream_mod
 
-# how the sync's fix and log lines start, among its ERROR line's own (command.py's show_error)
-FIX = "  fix: "
-LOG = "  log: "
-# between a fix's text and its log path, in the fix that run_sync returns and the snapshot
-# keeps; status() prints them as two lines
-LOG_SEP = "\n"
-# the fix parse_failure makes for an error that has a log but no fix of its own
-LOG_ONLY_FIX = "the job's log has the rest: "
-# A round's sync has its own timeouts; this only keeps a stuck one from stopping the watch.
-RUN_TIMEOUT = 900
-# A --once check's sync: a foreground agent waits for it between its steps, so a stuck one
-# must not hold the agent for RUN_TIMEOUT (a minute is a guess, not measured over real ssh)
-ONCE_TIMEOUT = 60
 # a remote member's default seconds between rounds: streaming, and with --no-stream
 STREAM_EVERY, RUN_EVERY = 2, 30
 # a local member's
@@ -210,13 +193,6 @@ STREAM_EVERY_MAX = 300
 # with --until-change each --max-errors round is this many seconds of failing that woke nobody.
 STREAM_HOLD = 60
 STREAM_ERROR_ROUND = 30
-# the waits before starting the vcharon sync --repeat child again after it exited; back to the
-# first after a round that worked
-BACKOFF = (2, 4, 8, 16, 30)
-# how long the child may take to end after its stdin closes, before it's killed
-STOP_WAIT = 10
-# the child's line that ends one round: the sync's exit code for it
-_ROUND = re.compile(r"\AROUND (\d+)\Z")
 # Windows and macOS clients ignore case in names, so Windows/ there is the own folder.
 FOLDS = sys.platform in ("win32", "darwin")
 # vcharon's exit code for busy: another run of the job holds its lock (DESIGN, "Lock")
@@ -239,6 +215,8 @@ RETRY_KEYS = frozenset([TRANSPORT]) | (RETRYABLE_CODES - TRANSPORT_CODES)
 # mailbox job's name, S.up or S.down, holds a dot; a code never does.
 _CODE = re.compile(r"\AERROR (?:[A-Za-z0-9][A-Za-z0-9._-]*\.(?:up|down): )?([a-z_]+): ")
 _MORE = re.compile(r" \(and \d+ more; see the log\)")
+# sentinel for an omitted optional record argument (distinguished from None = looked up, absent)
+_UNSET = object()
 # The line after the leader's CLOSED entry to @all (entries.CLOSED_TITLE): the stop and leave
 # commands for this membership, as this box runs vcharon (Nexts). Stop first: leave refuses while
 # the watcher holds the member's lock, and a streaming watcher (a Monitor's) doesn't end on its own.
@@ -258,30 +236,6 @@ LEADER_NEXT_FORMER = "; you are a member now; only %s closes"
 # The titles of the entries join, a rejoin and leave post (in a lobby, to their poster only),
 # which a --presence watcher prints: matched whole and exact, as join and leave write them.
 PRESENCE_TITLES = ("JOIN", "REJOIN", "LEAVE")
-# The fix after the watcher's own "didn't finish within" line: a stuck sync is ended by the
-# watcher, not by the user, and the next try comes by itself; doctor checks the servers
-SYNC_TIMEOUT_FIX = ("the watcher ended it (on POSIX its whole process group); the next round "
-                    "or check syncs again. If it happens again, run vcharon doctor (it checks "
-                    "the servers of your channels)")
-# The fix after "couldn't start vcharon": a start can fail for a while (EAGAIN, EMFILE, ENOMEM)
-# and the watcher tries again by itself (error_key counts it as the connection's, the stream
-# backs off); one that keeps failing may be a gone install: the watcher starts its syncs as this
-# install runs (sync_argv), so a doctor that can't start either means the install is gone
-START_FIX = ("the next round or check tries again by itself (a start can fail while the system "
-             "is short of processes, open files or memory). If it keeps failing, run vcharon "
-             "doctor (it runs this same install): if that can't start either, the install was "
-             "moved or removed; ask your user to install it again")
-# The same two for a --once check (%s: the channel, then its flags): it runs one round and
-# exits, so nothing tries again by itself; the agent checks again, as after a busy one
-ONCE_TIMEOUT_FIX = ("the check ended it (on POSIX its whole process group); nothing tries "
-                    "again by itself: run vcharon watch %s --once %s again after your next "
-                    "step. If it happens again, run vcharon doctor (it checks the servers of "
-                    "your channels)")
-ONCE_START_FIX = ("nothing tries again by itself (a start can fail while the system is short "
-                  "of processes, open files or memory): run vcharon watch %s --once %s again "
-                  "after your next step. If it keeps failing, run vcharon doctor (it runs this "
-                  "same install): if that can't start either, the install was moved or removed; "
-                  "ask your user to install it again")
 # A --once check whose sync found the job busy synced nothing, so "nothing new" would be a guess;
 # a post's own sync is short, so the next check most likely gets through
 ONCE_BUSY = ("ERROR busy: a sync of %s is running (a post's, or one a stopped watcher left): "
@@ -324,14 +278,14 @@ def scan(root, me, fold=False):
         top = list(it)
     stack = [("", None, top)]
     while stack:
-        rel, full, entries = stack.pop()
-        if entries is None:
+        rel, full, found = stack.pop()
+        if found is None:
             try:
                 with os.scandir(full) as it:
-                    entries = list(it)
+                    found = list(it)
             except (FileNotFoundError, NotADirectoryError):
                 continue
-        for entry in entries:
+        for entry in found:
             name = entry.name
             if name.casefold().startswith(pathrules.STAGE_PREFIX):
                 continue
@@ -389,11 +343,11 @@ def warnings(root, me):
         rel, full = stack.pop()
         try:
             with os.scandir(full) as it:
-                entries = list(it)
+                found = list(it)
         except (FileNotFoundError, NotADirectoryError):
             continue
         names = []
-        for entry in entries:
+        for entry in found:
             if entry.name.casefold().startswith(pathrules.STAGE_PREFIX):
                 continue
             try:
@@ -519,11 +473,12 @@ class Nexts:
     all (LEADER_NEXT). The leader is the chain's of the round: a handoff moves it while a
     watcher runs."""
 
-    def __init__(self, channel, me):
+    def __init__(self, channel, me, flags=None):
         self.channel = channel
         self.me = me
-        flags = membership.name_flags(channel, me)
-        self.closed = platform.runnable(CLOSED_NEXT % (channel, flags, channel, flags))
+        if flags is None:
+            flags = membership.name_flags(channel, me)
+        self.closed = client_env.runnable(CLOSED_NEXT % (channel, flags, channel, flags))
         self.flags = flags
 
     def after(self, e, folder, chain):
@@ -538,8 +493,8 @@ class Nexts:
         if (title == entries.HANDOFF_TITLE and "@" + self.me in e.to
                 and folder == chain.leader and e.number > low
                 and entries.entry_header(e).get(entries.HANDOFF_KEY) == self.me):
-            return [platform.runnable(HANDOFF_NEXT % (folder, self.channel, self.channel,
-                                                      self.flags, self.channel, self.flags))]
+            return [client_env.runnable(HANDOFF_NEXT % (folder, self.channel, self.channel,
+                                                        self.flags, self.channel, self.flags))]
         if title == entries.LEADER_TITLE and to_all and folder == chain.leader:
             line = LEADER_NEXT % (folder, self.channel, folder)
             if chain.former(self.me):
@@ -579,14 +534,14 @@ def read_entries(root, paths, marks, me, leader, baseline=False, present=None, c
         held = {e.id for e in found if e.name == folder}
         for i, h in marks.heads.items():
             if h[0] == path and i not in held:
-                h[0] = None
+                marks.clear_head_path(i)
         for e in found:
             head = snapshot.head_hash(e.heading)
             if e.name != folder:
                 key = snapshot.head_hash(folder + "/\0" + e.heading)
                 if key in marks.loose:
                     continue
-                marks.loose.add(key)
+                marks.add_loose(key)
                 if baseline:
                     continue
                 told.others.append(folder)
@@ -631,10 +586,10 @@ def read_entries(root, paths, marks, me, leader, baseline=False, present=None, c
             if not renewed and marks.has(folder, e.number):
                 if known is not None and known[1] != head and not baseline:
                     told.edited.append("WARN entry %s was edited" % e.id)
-                marks.heads[e.id] = [path, head]
+                marks.set_head(e.id, path, head)
                 continue
             marks.add(folder, e.number)
-            marks.heads[e.id] = [path, head]
+            marks.set_head(e.id, path, head)
             if baseline:
                 continue
             where = "%s — %s  (%s)" % (e.id, e.title, path)
@@ -661,110 +616,6 @@ def read_entries(root, paths, marks, me, leader, baseline=False, present=None, c
             else:
                 told.others.append(folder)
     return told
-
-
-# vcharon watch C --stop's request: a file beside the snapshot's lock, in the state dir, never
-# in a channel (StopRequest)
-STOP_SUFFIX = ".stop"
-# how long the stop waits for the lock to come free: a streaming child gets STOP_WAIT after its
-# stdin closes, then TERM_WAIT after a SIGTERM; a --no-stream round's sync under way, or a
-# --once check's, runs to its end first, which may take longer
-STOP_TIMEOUT = 30
-# the stop's line when the lock came free with the request still there: its holder ended on
-# its own, never having read it
-STOP_NOT_TAKEN = ("the lock's holder ended without taking the request (a create, join, leave or "
-                  "close, a --once check, or an older vcharon's watcher)")
-# the stop's fix when the lock is still held after STOP_TIMEOUT; the guide's section it names
-# has each CLI's own way to stop a background command
-STOP_FIX = ("a watcher of an older version doesn't read the request, and one may still be in a "
-            "sync: stop it in its own session (Ctrl-C, or your CLI's way to stop a background "
-            "command), or by the PID if one is shown once you checked it is vcharon's watcher "
-            "(vcharon guide watch, \"Stopping it\"); or run vcharon watch %s --stop %s again")
-
-
-class StopRequest:
-    """A stop asked by vcharon watch C --stop: a file at <snapshot>.stop. A file, not a signal:
-    it reaches a watcher in another PID namespace (Codex's Linux sandbox runs each command in
-    its own), and gives every OS the watcher's EXIT line (DESIGN, "The watcher in a channel").
-    The watcher drops a stale one under its lock at its start (clear), looks for one at the top
-    of each round and while it waits (asked, sleep), and removes it when it sees it."""
-
-    def __init__(self, state):
-        self.path = state + STOP_SUFFIX
-        self.seen = False
-
-    def clear(self):
-        """Removes a request left from before this start (a stop that timed out, or was
-        killed): it must not end this watcher."""
-        try:
-            os.unlink(self.path)
-        except OSError:
-            pass
-
-    def asked(self):
-        """True once a request was seen; the file is removed then. A request that can't be
-        removed (another error than its absence) is looked for again next time."""
-        if not self.seen:
-            try:
-                os.unlink(self.path)
-            except OSError:
-                return False
-            self.seen = True
-        return True
-
-    def sleep(self, seconds):
-        """time.sleep(seconds), cut short by a request: looked for every STOP_POLL s. The
-        default sleep of the watch and of its streaming child's backoff; a test's own sleep
-        leaves only the checks between rounds."""
-        end = time.monotonic() + seconds
-        while not self.asked():
-            left = end - time.monotonic()
-            if left <= 0:
-                return
-            time.sleep(min(left, snapshot.STOP_POLL))
-
-
-def ask_stop(state, timer=time.monotonic, sleep=time.sleep, asked=None):
-    """vcharon watch C --stop on the snapshot path state: None when no watcher holds its lock
-    (nothing written: the check takes the lock and lets go of it at once); else (pid, stopped,
-    taken): the PID the holder wrote into its lock (Lock.holder_pid), or None; whether the lock
-    came free within STOP_TIMEOUT; and whether the holder took the request (a watcher removes it
-    when it sees it), so a lock let go by a holder that ended on its own isn't told as a stop.
-    asked(pid): called once the request is written. The request is
-    removed on every way out, a timed-out one too: a holder that isn't a watcher (a create,
-    join, leave or close, a --once check, an older vcharon's watcher) never takes it, and the
-    next start would only clear it."""
-    lock = state + ".lock"
-    if not snapshot.held(lock):
-        return None
-    pid = Lock.holder_pid(lock)
-    request = state + STOP_SUFFIX
-    try:
-        try:
-            os.close(os.open(request, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-                             0o600))
-        except OSError as e:
-            raise fsops.error(e, request) from None
-        if asked is not None:
-            asked(pid)
-        end = timer() + STOP_TIMEOUT
-        while snapshot.held(lock):
-            if timer() >= end:
-                return pid, False, False
-            sleep(snapshot.STOP_POLL)
-        try:
-            os.unlink(request)
-        except FileNotFoundError:
-            # the watcher took it
-            return pid, True, True
-        except OSError:
-            pass
-        return pid, True, False
-    finally:
-        try:
-            os.unlink(request)
-        except OSError:
-            pass
 
 
 def output_in_tree(tree, streams=None):
@@ -874,8 +725,8 @@ class _Watch:
         self.snap = None
         # the saved time of the last snapshot whose scan worked
         self.saved_at = None
-        # what the last save wrote, its saved time aside (save)
-        self._written = None
+        # whether snapshot state changed since the last save (or restored load)
+        self._dirty = False
 
     def say(self, line):
         self.flush()
@@ -900,12 +751,14 @@ class _Watch:
             for line in diff(base, files):
                 self._print(line)
 
-    def start(self, fresh=False):
+    def start(self, fresh=False, loaded=None):
         """The first snapshot: the saved one, or a scan. True if it came from the saved one,
-        so the first round comes at once."""
+        so the first round comes at once. loaded: an already-read load_snapshot tuple (from
+        need_snapshot under the lock), avoiding a second read on --once."""
         if self.state is not None and not fresh:
-            files, saved, note, warns, error, counted, marks, fix = snapshot.load_snapshot(
-                self.state, self.root, self.me)
+            files, saved, note, warns, error, counted, marks, fix = (
+                loaded if loaded is not None
+                else snapshot.load_snapshot(self.state, self.root, self.me))
             if note is not None:
                 self.say("note: ignoring the saved snapshot %s: %s"
                          % (platform.tilde(self.state), note))
@@ -920,10 +773,10 @@ class _Watch:
                 # its key, if it woke the agent, doesn't again; a saved network blip's second
                 # round in a row still does
                 self.counted = set(counted)
-                # what is on disk now, as save() would build it, so a first round that changes
+                # what is on disk now matches the loaded state, so a first round that changes
                 # nothing doesn't write it again: its saved time stays the watching line's since
                 self.warns = set(warns)
-                self._written = self._doc()
+                self._dirty = False
                 self.say("watching %s, %d files in other folders, since %s%s"
                          % (platform.tilde(self.root), len(files), saved, self.suffix))
                 # shown again, as a reminder; the first round clears what's gone
@@ -942,6 +795,7 @@ class _Watch:
         self.warns = set(warns)
         for text in sorted(self.warns):
             self.say("WARN %s" % text)
+        self._dirty = True
         self.save()
         return False
 
@@ -982,15 +836,23 @@ class _Watch:
     def entries(self, files, paths, baseline=False):
         """Reads the entry files among paths into the marks; returns the round's Told. A file
         that couldn't be read leaves files, so the next round reads it again."""
+        md_paths = [p for p in paths if is_entry_file(p)]
+        if not md_paths and not self.kind.prune_heads:
+            return Told()
         # each folder's highest number seen before this round: the cap of _prune's floor
-        prior = {f: max([s[0]] + list(s[1])) for f, s in self.marks.seen.items()}
-        # each round: a handoff moves the lead while the watcher runs. The own folder's
-        # CHANNEL.md counts too (a former leader's, or the taker's own)
-        told = read_entries(self.root, [p for p in paths if is_entry_file(p)], self.marks,
-                            self.me, charter.chain(self.root, self.leader), baseline, files,
-                            self.closing, self.kind, self.presence)
-        for path in told.unread:
-            files.pop(path, None)
+        prior = ({f: max([s[0]] + list(s[1])) for f, s in self.marks.seen.items()}
+                 if self.kind.prune_heads else None)
+        if md_paths:
+            # each round: a handoff moves the lead while the watcher runs. The own folder's
+            # CHANNEL.md counts too (a former leader's, or the taker's own)
+            need_chain = not baseline and (self.kind.has_leader or self.closing is not None)
+            leader = charter.chain(self.root, self.leader) if need_chain else self.leader
+            told = read_entries(self.root, md_paths, self.marks, self.me, leader, baseline,
+                                files, self.closing, self.kind, self.presence)
+            for path in told.unread:
+                files.pop(path, None)
+        else:
+            told = Told()
         if self.kind.prune_heads:
             self._prune(files, told.unread, prior)
         return told
@@ -1015,7 +877,7 @@ class _Watch:
             if path not in files and path not in unread:
                 # a file that couldn't be read is still there: dropping its heads would have
                 # a renewed folder tell its entries as new once it reads again
-                del self.marks.heads[i]
+                self.marks.drop_head(i)
                 continue
             folder, _, name = path.partition("/")
             if kinds.day_of(name) is None:
@@ -1051,6 +913,7 @@ class _Watch:
         baseline = self.snap is None
         old = self.snap or {}
         changed = [p for p in new if p not in old or old[p] != new[p]]
+        marks_before = self.marks.version
         self._forget_members(new, changed)
         told = self.entries(new, changed, baseline)
         added = ["WARN %s" % text for text in sorted(warns - self.warns)]
@@ -1077,6 +940,9 @@ class _Watch:
             self.say(line)
         for text in sorted(self.warns - warns):
             self.say("WARN cleared: %s" % text)
+        if (self.snap is None or new != self.snap or warns != self.warns
+                or self.marks.version != marks_before):
+            self._dirty = True
         self.snap = new
         self.warns = warns
         return None, None, counted
@@ -1124,6 +990,7 @@ class _Watch:
         start's own error never counts. The fix line is shown with its error, and never
         counts or decides when the error is shown again. Streaming (hold set), "its
         second failed round in a row" is "once it has held hold seconds in a row"."""
+        before = (self.error, self.fix, frozenset(self.counted))
         change = 0
         if error is not None:
             if error != self.error or self.restored:
@@ -1131,7 +998,7 @@ class _Watch:
                 if fix is not None:
                     # the fix's own line, then the log's, kept apart so the fix's command
                     # can be run as printed
-                    text, _, log = fix.partition(LOG_SEP)
+                    text, _, log = fix.partition(stream_mod.LOG_SEP)
                     self.say("  fix: %s" % text)
                     if log:
                         self.say("  log: %s" % platform.tilde(log))
@@ -1159,6 +1026,8 @@ class _Watch:
         self.fix = fix if error is not None else None
         self.closed = error is not None and is_gone(fix)
         self.restored = False
+        if (self.error, self.fix, self.counted) != before:
+            self._dirty = True
         return change
 
     def told(self):
@@ -1177,8 +1046,7 @@ class _Watch:
         that changed it: what it holds is still true for every round since."""
         if self.state is None or self.snap is None:
             return True
-        same = self._doc()
-        if same == self._written and self.save_error is None:
+        if not self._dirty and self.save_error is None:
             return True
         saved = entries.stamp(self.clock()) if scanned or self.saved_at is None else self.saved_at
         try:
@@ -1193,14 +1061,8 @@ class _Watch:
             return False
         self.save_error = None
         self.saved_at = saved
-        self._written = same
+        self._dirty = False
         return True
-
-    def _doc(self):
-        """The snapshot as save would write it, its saved time aside, as compared text."""
-        return json.dumps(snapshot.snapshot_doc(self.root, self.me, self.snap, None, self.warns,
-                                                self.error, self.counted, self.marks, self.fix),
-                          sort_keys=True)
 
     def _error(self, e):
         """(the ERROR line, the fix's text or None) of an error on the scan: the fix for
@@ -1322,8 +1184,19 @@ def _not_restored(w, channel, flags):
     second time): the start took a baseline, so the round can't tell what came before it, and the
     next check would find that baseline. So ONCE_BAD_FIX's line, as snapshot.need_snapshot's
     refusal gives it."""
-    w.say(FIX + platform.runnable(snapshot.ONCE_BAD_FIX % (channel, flags, channel, flags)))
+    w.say(stream_mod.FIX + client_env.runnable(
+        snapshot.ONCE_BAD_FIX % (channel, flags, channel, flags)))
     return _exit_as(w, "error", EXIT_ERROR)
+
+
+def _file_sig(path):
+    """Stat signature used to tell whether a snapshot file changed between the pre-lock check
+    and acquiring the lock."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def _locked(w, state, channel, flags_of):
@@ -1343,24 +1216,34 @@ def _locked(w, state, channel, flags_of):
         w.say("ERROR another watcher is running on this mailbox (%s), or a create, join, "
               "leave or close of this member%s"
               % (platform.tilde(state + ".lock"), " (PID %d)" % pid if pid else ""))
-        w.say(FIX + platform.runnable(LOCKED_FIX % (channel, flags_of())))
+        w.say(stream_mod.FIX + client_env.runnable(LOCKED_FIX % (channel, flags_of())))
     return lk
 
 
 def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time,
               timer=time.monotonic, fresh=False, until_change=False, max_minutes=None,
               max_errors=10, folder_limits=None, updated=None, orphaned=None, once=False,
-              kind_=None, presence=False, note=None, on_start=None):
+              kind_=None, presence=False, note=None, on_start=None, record=None, flags=None):
     """Server mode: a server member's channel as it is on disk; root is the channel's
     folder, as main passes it. rounds: stop after that many (tests). folder_limits: (max
     bytes, max files) of each other member's folder; one over them is held as it was, with a
     WARN line. updated, orphaned: _loop's. once: a --once check (_once), refused (VCharonError)
     with no usable saved snapshot. kind_: the channel's, from the caller's record; None reads
     it as the leader is read (server_kind). presence: --presence's (read_entries). sleep: the
-    wait between rounds, StopRequest.sleep unless a test gives one. Returns the exit code.
-    Refused (VCharonError) unless root/me/ holds MEMBER.md; root gone (a closed channel) is the
-    ERROR and fix lines and EXIT closed, before any lock or snapshot."""
-    gone = gone_fix(root, me)
+    wait between rounds, StopRequest.sleep unless a test gives one. record, flags: optional
+    already-loaded join record and flag string (avoids repeated record reads). Returns the exit
+    code. Refused (VCharonError) unless root/me/ holds MEMBER.md; root gone (a closed channel)
+    is the ERROR and fix lines and EXIT closed, before any lock or snapshot."""
+    channel = os.path.basename(root)
+    record_error = None
+    if record is None and pathrules.writer_problem(channel) is None:
+        try:
+            record = membership.read_record(channel, me)
+        except VCharonError as e:
+            record_error = e
+    if flags is None:
+        flags = membership.name_flags(channel, me, record)
+    gone = gone_fix(root, me, flags=flags)
     try:
         os.scandir(root).close()
     except FileNotFoundError as e:
@@ -1371,35 +1254,35 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
     except OSError:
         # there, but not a folder or not readable: server_leader says what's wrong
         pass
-    leader = server_leader(root, me)
+    leader = server_leader(root, me, record=_UNSET if record_error is not None else record,
+                           flags=flags)
     if kind_ is None:
-        kind_ = server_kind(root, me, leader)
+        kind_ = server_kind(root, me, leader, record=record)
     state = snapshot.snapshot_path(root, me)
-    # only a check prints them (its refusal and fix lines)
-    flags = membership.name_flags(os.path.basename(root), me) if once else None
+    loaded = sig = None
     if once:
-        snapshot.need_snapshot(state, root, me, os.path.basename(root), flags)
+        sig = _file_sig(state)
+        loaded = snapshot.need_snapshot(state, root, me, channel, flags)
     w = _dir_watch(root, me, out, clock, leader, folder_limits, gone=gone, kind_=kind_,
-                   presence=presence, hold_quiet=not (until_change or once))
-    request = StopRequest(state)
+                   presence=presence, hold_quiet=not (until_change or once), flags=flags)
+    request = stop.StopRequest(state)
     if sleep is None:
         sleep = request.sleep
-    lk = _locked(w, state, os.path.basename(root),
-                 lambda: flags or membership.name_flags(os.path.basename(root), me))
+    lk = _locked(w, state, channel, lambda: flags)
     if lk is None:
         return EXIT_LOCKED
     try:
         # under the lock: a request from before this start is stale
         request.clear()
-        if once:
-            # again under the lock, where no writer can change it: one spoilt since the check
-            # above is refused before the start saves a baseline over it
-            snapshot.need_snapshot(state, root, me, os.path.basename(root), flags)
+        if once and _file_sig(state) != sig:
+            # again under the lock when the file changed: one spoilt since the check above is
+            # refused before the start saves a baseline over it
+            loaded = snapshot.need_snapshot(state, root, me, channel, flags)
         if note is not None:
             out("%s %s" % (entries.stamp(clock()), pathrules.printable(note)))
         if on_start is not None:
             on_start()
-        at_once = w.start(fresh)
+        at_once = w.start(fresh, loaded=loaded)
 
         def step():
             error, fix, changes = w.round()
@@ -1412,7 +1295,7 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
 
         if once:
             if not at_once:
-                return _not_restored(w, os.path.basename(root), flags)
+                return _not_restored(w, channel, flags)
             return _once(w, step, updated, orphaned)
         return _loop(w, every, sleep, step, timer, at_once, until_change, max_minutes,
                      max_errors, rounds, updated=updated, orphaned=orphaned,
@@ -1425,19 +1308,19 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
 
 
 def _dir_watch(root, me, out, clock, leader, folder_limits, gone=None, kind_=kinds.WORK,
-               presence=False, hold_quiet=False):
+               presence=False, hold_quiet=False, flags=None):
     """A local member's _Watch, for its watcher and for first_look: one place for the choices
     the saved snapshot depends on (the check, the folder limits, the kind), so join saves the
     snapshot the watcher's start would. A difference there isn't caught when it loads: the
     first round would show a false WARN or held folder, and count it as a change."""
     return _Watch(root, me, out, clock, state=snapshot.snapshot_path(root, me), check=warnings,
                   leader=leader, gone=gone, folder_limits=folder_limits,
-                  closing=_nexts(os.path.basename(root), me, kind_), kind_=kind_,
+                  closing=_nexts(os.path.basename(root), me, kind_, flags=flags), kind_=kind_,
                   presence=presence, hold_quiet=hold_quiet)
 
 
 def _job_watch(job, local, me, leader, channel, out, clock, timer=time.monotonic, hold=None,
-               suffix="", kind_=kinds.WORK, presence=False, hold_quiet=False):
+               suffix="", kind_=kinds.WORK, presence=False, hold_quiet=False, flags=None):
     """A remote member's _Watch, for its watcher and for first_look (_dir_watch says why
     one place): the fold, and the check, which is the members its last pull left out for
     their size, as the sync saved them after its down (a WARN each while it lasts, in both
@@ -1445,7 +1328,7 @@ def _job_watch(job, local, me, leader, channel, out, clock, timer=time.monotonic
     return _Watch(local, me, out, clock, fold=FOLDS, state=snapshot.snapshot_path(local, me, job),
                   leader=leader, timer=timer, hold=hold, suffix=suffix,
                   check=lambda root, me: charter_state.left_out_notes(job),
-                  closing=_nexts(channel, me, kind_), kind_=kind_,
+                  closing=_nexts(channel, me, kind_, flags=flags), kind_=kind_,
                   presence=presence, hold_quiet=hold_quiet)
 
 
@@ -1478,14 +1361,17 @@ def first_look(record, section, created=False, keep=False):
     ran."""
     me = record["name"]
     kind_ = kinds.of(record)
+    flags = membership.name_flags(record["channel"], me, record)
     if record["ssh"] is None:
         root = membership.local_root(record)
         limits = membership.channel_limits(record)
         w = _dir_watch(root, me, _discard, time.time, record["leader"],
-                       (limits["max_mb"] * charter.MB, limits["max_files"]), kind_=kind_)
+                       (limits["max_mb"] * charter.MB, limits["max_files"]), kind_=kind_,
+                       flags=flags)
     else:
         local, me, leader, channel = config.mailbox_of(section)
-        w = _job_watch(section, local, me, leader, channel, _discard, time.time, kind_=kind_)
+        w = _job_watch(section, local, me, leader, channel, _discard, time.time, kind_=kind_,
+                       flags=flags)
     if keep and snapshot.load_snapshot(w.state, w.root, w.me)[0] is not None:
         return None
     warns = w._created() if created else w._baseline()
@@ -1510,422 +1396,7 @@ def stamp_local(root, me, every):
         pass
 
 
-def sync_argv(sync_args, repeat=None):
-    """The child's argv: vcharon sync <sync_args>, started as this vcharon is (self_argv),
-    never through PATH (DESIGN, "Launch rules"); with repeat, --repeat <repeat>. sync_args: the
-    channel, and the --project and --role that find this membership."""
-    argv = platform.self_argv() + ["sync"] + list(sync_args)
-    if repeat is not None:
-        argv += ["--repeat", str(repeat)]
-    return argv
-
-
-def parse_failure(code, lines, job):
-    """(exit code, its error line, that line's fix) of a sync's output lines: the first
-    line that starts with ERROR, else the first that isn't blank; the fix is the text of that
-    ERROR line's "  fix: " line, with its "  log: " path after it, since a fix can point
-    at lines the watcher doesn't show (ssh's other messages); a log with no fix gives one
-    that names the log; else None. No line at all: the exit code, with silent_fix's logs.
-    Both are None for code 0. One parser for a sync's stderr and a streamed round's lines."""
-    if code == 0:
-        return 0, None, None
-    for i, line in enumerate(lines):
-        if line.startswith("ERROR"):
-            fix = log = None
-            # the error's own lines are indented: the connection's last words ("  | ") and
-            # the done line can come between it and its fix (command.py's show_error)
-            for after in lines[i + 1:]:
-                if not after.startswith("  "):
-                    break
-                if after.startswith(FIX) and fix is None:
-                    fix = after[len(FIX):].strip() or None
-                elif after.startswith(LOG) and log is None:
-                    log = after[len(LOG):].strip() or None
-            if log is not None:
-                fix = fix + LOG_SEP + log if fix else LOG_ONLY_FIX + log
-            return code, line.strip(), fix
-    for line in lines:
-        if line.strip():
-            return code, line.strip(), None
-    return code, "ERROR vcharon sync of %s exited with %d" % (job, code), silent_fix(job)
-
-
-def silent_fix(job):
-    """The fix for a sync child that exited without a word (killed from outside: on Windows a
-    process ended that way exits 1): the logs it and its jobs write, which hold what it did
-    up to then."""
-    logs = platform.log_dir()
-    # printed only (the watcher's fix line), with the home as ~
-    return ("look at %s, %s and %s; if it happens again, tell your user"
-            % tuple(platform.tilde(os.path.join(logs, name)) for name in
-                    [job + suffix + ".log" for suffix in config.MAILBOX_JOBS] + ["vcharon.log"]))
-
-
-def run_sync(job, sync_args, pace=None, once=False):
-    """(exit code, its error line, that line's fix) of one sync of the section job, from its
-    stderr (parse_failure). All but the code are None on success. Through fsops.run, in a
-    session of its own: past RUN_TIMEOUT, or on Ctrl-C, its whole process group is ended on
-    POSIX, and in a binary that is the bootloader and the Python process it starts, which would
-    otherwise run on holding the job's locks, so every later round would be busy. SIGTERM
-    first, up to TERM_WAIT before the SIGKILL, so the bootloader removes its unpack folder.
-    Windows kills the bootloader alone; a binary's Python process then ends itself
-    (install.exit_with_parent) (DESIGN, "Running watchers"). pace: the watcher's, for
-    channels.WATCH_ENV. once: a --once check's, capped at ONCE_TIMEOUT, its fixes ONCE_*_FIX; else
-    RUN_TIMEOUT as it is at the call."""
-    timeout = ONCE_TIMEOUT if once else RUN_TIMEOUT
-    again = (sync_args[0], " ".join(sync_args[1:]))
-    env = platform.child_env()
-    if pace is not None:
-        env[channels.WATCH_ENV] = pace
-    try:
-        ran = fsops.run(sync_argv(sync_args), timeout, new_session=True, env=env,
-                        term_wait=TERM_WAIT)
-    except OSError as e:
-        return (1, "ERROR couldn't start vcharon: %s" % (e.strerror or e),
-                platform.runnable(ONCE_START_FIX % again if once else START_FIX))
-    if ran.rc is None:
-        return (1, "ERROR vcharon sync of %s didn't finish within %d s" % (job, timeout),
-                platform.runnable(ONCE_TIMEOUT_FIX % again if once else SYNC_TIMEOUT_FIX))
-    return parse_failure(ran.rc, ran.err.decode("utf-8", "replace").splitlines(), job)
-
-
-# POSIX: the streaming child gets a session of its own, so Stream can end its whole process
-# group (_end)
-GROUP = os.name != "nt"
-# how long a child that didn't end after its stdin closed gets after SIGTERM, before the kill;
-# also a --no-stream round's sync, after its timeout or a Ctrl-C (run_sync)
-TERM_WAIT = fsops.TERM_WAIT
-
-
-def _spawn(argv, env):
-    """The streaming child: stdin, stdout and stderr as pipes, bytes (decoded by the
-    readers); on POSIX the leader of a new session (_end). Not fsops.run, the one way vcharon
-    runs other programs elsewhere: the child's rounds are read line by line while it runs,
-    and fsops.run gives a program's output only once it has ended (DESIGN, "Rules for the
-    code")."""
-    extra = {"start_new_session": True} if GROUP else {}
-    return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, env=env, **extra)
-
-
-def _end(proc, term_wait=TERM_WAIT):
-    """Ends a child that didn't end on its own, and waits for it. In a binary the child is
-    the bootloader, and a kill of it alone leaves the Python process it started running,
-    holding the pipes and the job's locks (DESIGN, "Running watchers"). So on POSIX: SIGTERM
-    first, which the bootloader passes on, so both end the usual way and the unpack folder
-    goes; then, after it ended or term_wait passed, SIGKILL to what is left of the process
-    group, when the child leads one (_spawn's session). The group is killed before the child
-    is reaped: until then its pid, the group's id, can't go to another process. Windows:
-    TerminateProcess ends the bootloader alone, and a binary's Python process ends itself at
-    once (install.exit_with_parent); _close doesn't wait for it."""
-    if GROUP:
-        leads = _leads_group(proc)
-        # os.kill, not proc.terminate, which reaps a child that has just exited
-        if proc.returncode is None:
-            try:
-                os.kill(proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
-        fsops.exited(proc, term_wait)
-        if leads:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            proc.wait()
-            return
-    try:
-        proc.kill()
-    except OSError:
-        pass
-    proc.wait()
-
-
-def _leads_group(proc):
-    """Whether the running child leads its own process group: a child started without a
-    session of its own (a test's) shares this process's group."""
-    try:
-        return proc.returncode is None and os.getpgid(proc.pid) == proc.pid
-    except OSError:
-        return False
-
-
-def _lines_of(stream):
-    """stream's lines, as bytes with their line end, read from its file descriptor: a thread
-    blocked in a buffered reader holds that reader's lock, so closing it would wait for the
-    thread, and the interpreter can abort at exit."""
-    fd = stream.fileno()
-    rest = b""
-    while True:
-        chunk = os.read(fd, 65536)
-        if not chunk:
-            break
-        rest += chunk
-        *done, rest = rest.split(b"\n")
-        for line in done:
-            yield line + b"\n"
-    if rest:
-        yield rest
-
-
-class _ErrTail:
-    """One child's stderr: its last 20 lines, and how many it has had. Each child has its own,
-    so a slow reader of an old child can't leak lines into the next one's."""
-
-    def __init__(self):
-        self.lines = collections.deque(maxlen=20)
-        self.count = 0
-
-    def since(self, mark):
-        """The lines after the first mark of them (as many as are kept)."""
-        n = self.count - mark
-        return list(self.lines)[-n:] if n > 0 else []
-
-
-class Stream:
-    """A streaming watch's child: one long-lived `vcharon sync C --repeat
-    <every>`. A reader thread puts its stdout's lines in a queue, another keeps stderr's last
-    20. Each ROUND <code> line ends one round; when the child exits, it's started again after
-    BACKOFF's wait. spawn, sleep and timer are the tests' to replace."""
-
-    def __init__(self, job, sync_args, every, spawn=_spawn, sleep=time.sleep,
-                 timer=time.monotonic, stop_wait=STOP_WAIT, pace=None, stopped=None):
-        self.job = job
-        # StopRequest.asked of the watcher: looked for while a round is awaited (next_round)
-        self.stopped = stopped
-        # the watcher's pace, for channels.WATCH_ENV
-        self.pace = pace
-        self.argv = sync_argv(sync_args, repeat=every)
-        self.every = every
-        self.spawn = spawn
-        self.sleep = sleep
-        self.timer = timer
-        self.stop_wait = stop_wait
-        self.proc = None
-        # the child's exits since the last round that worked: picks the wait before the next
-        self.exits = 0
-        self._lines = None
-        self._threads = []
-        self._err = _ErrTail()
-        # the current child's stderr lines that came before its last round
-        self._err_mark = 0
-        # the mark of the round before the last, None before the second round
-        self._prev_mark = None
-        # the current child's ROUND lines, and the code of its last one: a child that exits
-        # with it, saying nothing more, exited by design (next_round)
-        self._rounds = 0
-        self._last_code = None
-
-    def _start(self):
-        # vcharon's own prints in UTF-8, on Windows too (the gbk lesson); a binary's child
-        # unpacks its own copy (platform.child_env)
-        env = platform.child_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
-        if self.pace is not None:
-            env[channels.WATCH_ENV] = self.pace
-        proc = self.spawn(self.argv, env)
-        self.proc = proc
-        self._lines = queue.Queue()
-        self._err = _ErrTail()
-        self._err_mark = 0
-        self._prev_mark = None
-        self._rounds = 0
-        self._last_code = None
-        # each reader with the pipe it reads: _close leaves a pipe open while its reader runs
-        self._threads = [(threading.Thread(target=self._read_out, args=(proc.stdout, self._lines),
-                                           name="watch-stdout", daemon=True), proc.stdout),
-                         (threading.Thread(target=self._read_err, args=(proc.stderr, self._err),
-                                           name="watch-stderr", daemon=True), proc.stderr)]
-        for t, _ in self._threads:
-            t.start()
-
-    @staticmethod
-    def _read_out(stream, lines):
-        try:
-            for raw in _lines_of(stream):
-                lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
-        except (OSError, ValueError):
-            pass
-        finally:
-            lines.put(None)
-
-    @staticmethod
-    def _read_err(stream, tail):
-        try:
-            for raw in _lines_of(stream):
-                tail.lines.append(raw.decode("utf-8", "replace").rstrip("\r\n"))
-                tail.count += 1
-        except (OSError, ValueError):
-            pass
-
-    def next_round(self, deadline=None):
-        """(code, error line, fix) of the child's next round, as run_sync gives them, after
-        starting the child if none runs; None when deadline (by timer, --max-minutes) passes
-        before the round: during the wait before a start, or before its ROUND line, when the
-        child is stopped. A child that exits with the code of its last ROUND line, a failed
-        one, saying nothing more on stdout or stderr, is started again without a round of its
-        own: vcharon sync --repeat exits so after a round that left its session unusable, and
-        the round said why. Its own rule decides, not the error's text (DESIGN, "Repeated
-        syncs"). An exit with EXIT_UPDATED is UPDATED: vcharon was replaced. STOPPED: a stop
-        request came during the wait before a start, or before the ROUND line; the child is
-        left running for the watch's way out to stop. Any other exit (a round cut off, an exit
-        before its first round, a crash after a round) is one round, with its error line from
-        stdout or stderr (never the child's own EXIT line)."""
-        pending = []
-        while True:
-            if self.proc is None:
-                if self.exits:
-                    wait = BACKOFF[min(self.exits, len(BACKOFF)) - 1]
-                    left = None if deadline is None else deadline - self.timer()
-                    if left is not None and left < wait:
-                        # --max-minutes ends the watch during the wait
-                        if left > 0:
-                            self.sleep(left)
-                        return None
-                    self.sleep(wait)
-                    if self.stopped is not None and self.stopped():
-                        # asked during the wait: no child to start
-                        return STOPPED
-                try:
-                    self._start()
-                except OSError as e:
-                    self.exits += 1
-                    return (1, "ERROR couldn't start vcharon: %s" % (e.strerror or e),
-                            platform.runnable(START_FIX))
-            line = self._next_line(deadline)
-            if line is _LATE:
-                # --max-minutes: on time, whatever the round under way does (a dying link
-                # can take 45 s, a hung helper idle_timeout)
-                self.stop()
-                return None
-            if line is _STOPPED:
-                # the watch's way out stops the child (watch_job)
-                return STOPPED
-            if line is _STUCK:
-                # no round for too long: the child is stuck; vcharon's own timeouts didn't end it
-                self.stop()
-                self.exits += 1
-                return 1, ("ERROR vcharon sync of %s didn't finish within %d s"
-                           % (self.job, RUN_TIMEOUT)), platform.runnable(SYNC_TIMEOUT_FIX)
-            if line is None:
-                err = self._err
-                code = self._reap()
-                self.exits += 1
-                if code == EXIT_UPDATED:
-                    # vcharon sync --repeat saw vcharon replaced under it
-                    return UPDATED
-                if not self._rounds:
-                    # an exit before the first round: a config error, say, on stderr
-                    return parse_failure(code, pending + err.since(0), self.job)
-                if (pending or err.since(self._err_mark) or not code
-                        or code != self._last_code):
-                    # stderr and stdout are two pipes: lines written after the last ROUND may
-                    # have been read before it was, so with none after its mark, those after
-                    # the round before's; never what came before the first round (a note on
-                    # a skipped channels.d/ file), else the generic line
-                    late = err.since(self._err_mark)
-                    if not late and self._prev_mark is not None:
-                        late = err.since(self._prev_mark)
-                    return parse_failure(code, pending + late, self.job)
-                continue
-            m = _ROUND.match(line)
-            if m is None:
-                # the child's own EXIT updated or orphaned: its exit code tells this watch
-                # what happened, and the line relayed as a round's error would read as this
-                # watcher's last line
-                if not line.startswith(EXIT_PREFIX):
-                    pending.append(line)
-                continue
-            code = int(m.group(1))
-            self._prev_mark = self._err_mark if self._rounds else None
-            self._rounds += 1
-            self._err_mark = self._err.count
-            got = parse_failure(code, pending, self.job)
-            self._last_code = code
-            if code == 0:
-                self.exits = 0
-            return got
-
-    def _next_line(self, deadline=None):
-        """The child's next stdout line; None at its end; _STOPPED once a stop request came
-        (stopped), _LATE once deadline passes, _STUCK after RUN_TIMEOUT and a wait with no line
-        (both by timer). Waits in short steps, so a Ctrl-C gets through on Windows too, and a
-        request is seen within STOP_POLL."""
-        since = self.timer()
-        while True:
-            try:
-                return self._lines.get(timeout=snapshot.STOP_POLL)
-            except queue.Empty:
-                if self.stopped is not None and self.stopped():
-                    return _STOPPED
-                now = self.timer()
-                if deadline is not None and now >= deadline:
-                    return _LATE
-                if now - since >= RUN_TIMEOUT + self.every:
-                    return _STUCK
-
-    def _reap(self):
-        """The ended child's exit code, once its readers have caught up."""
-        proc, self.proc = self.proc, None
-        try:
-            code = proc.wait(self.stop_wait)
-        except subprocess.TimeoutExpired:
-            # stdout ended but the child didn't: a leftover holds nothing we need
-            _end(proc)
-            code = proc.returncode
-        self._close(proc)
-        return code
-
-    def _close(self, proc):
-        """Closes the child's pipes, once their readers are done. A pipe whose reader still
-        runs after the wait stays open, left to the reader (a daemon thread): something the
-        child left behind holds its other end, and closing it under the reader could read a
-        file that reuses its descriptor next."""
-        for t, _ in self._threads:
-            t.join(2)
-        try:
-            if proc.stdin is not None:
-                proc.stdin.close()
-        except OSError:
-            pass
-        for t, stream in self._threads:
-            if stream is None or t.is_alive():
-                continue
-            try:
-                stream.close()
-            except OSError:
-                pass
-
-    def stop(self):
-        """Ends the child, on every way out of the watch: its stdin closed, so it ends after
-        its round under way, then up to stop_wait seconds, then a kill (whose round's held
-        log lines are lost; vcharon's session lines are in the job's log already), of its whole
-        process group on POSIX (_end). A watcher that is killed closes the pipe the same way;
-        the child then ends at its next wait."""
-        proc, self.proc = self.proc, None
-        if proc is None:
-            return
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            proc.wait(self.stop_wait)
-        except subprocess.TimeoutExpired:
-            _end(proc)
-        self._close(proc)
-
-
-# Stream._next_line's answers besides a line and None
-_LATE = object()
-_STUCK = object()
-_STOPPED = object()
-# Stream.next_round's answer for a child that exited because vcharon was updated
-UPDATED = object()
-# and for a stop request that came while it waited (StopRequest)
-STOPPED = object()
-
-
-def server_leader(root, me):
+def server_leader(root, me, record=_UNSET, flags=None):
     """The leader of a local member's channel: its record's (vcharon join --local wrote it),
     else its MEMBER.md's. Refused if root/me/ holds no MEMBER.md: a local member's watch reads
     a channel member's folder only."""
@@ -1939,14 +1410,16 @@ def server_leader(root, me):
             os.lstat(os.path.join(root, me))
         except FileNotFoundError:
             raise VCharonError("not_found", "your folder %s in the channel is gone"
-                               % os.path.join(root, me), gone_fix(root, me)) from None
+                               % os.path.join(root, me),
+                               gone_fix(root, me, flags=flags)) from None
         except OSError:
             pass
         raise VCharonError("channel", "%s isn't there: your folder in the channel holds it, once "
                            "vcharon join --local has written it" % member,
                            "ask the user: your folder in %s lost its %s"
                            % (channel, entries.MEMBER_FILE))
-    record = None if pathrules.writer_problem(channel) else membership.read_record(channel, me)
+    if record is _UNSET:
+        record = None if pathrules.writer_problem(channel) else membership.read_record(channel, me)
     if record is not None:
         return record["leader"]
     try:
@@ -1960,34 +1433,36 @@ def server_leader(root, me):
                        % (member, me, channel), "ask the user")
 
 
-def server_kind(root, me, leader):
+def server_kind(root, me, leader, record=_UNSET):
     """The kind of a local member's channel: its record's, else (no record: server_leader
     read the leader from MEMBER.md) the one the leader's CHANNEL.md says."""
     channel = os.path.basename(root)
-    record = None if pathrules.writer_problem(channel) else membership.read_record(channel, me)
+    if record is _UNSET:
+        record = None if pathrules.writer_problem(channel) else membership.read_record(channel, me)
     if record is not None:
         return kinds.of(record)
     return kinds.of_name(charter.read(os.path.join(root, leader), leader).get("kind"))
 
 
-def gone_fix(root, me):
+def gone_fix(root, me, flags=None):
     """A local member's fix line for a channel folder that's gone: the sync's text for a
     closed channel, with the leave command's flags from me's record (a placeholder without
     one: name_flags never raises), and the command as this box runs vcharon."""
     channel = os.path.basename(root)
-    return platform.runnable(membership.CHANNEL_GONE_HINT
-                             % (channel, membership.name_flags(channel, me)))
+    if flags is None:
+        flags = membership.name_flags(channel, me)
+    return client_env.runnable(membership.CHANNEL_GONE_HINT % (channel, flags))
 
 
-def _nexts(channel, me, kind_):
+def _nexts(channel, me, kind_, flags=None):
     """A work channel's Nexts for me; None in a lobby, where a CLOSED is chat and nobody
     leads."""
-    return Nexts(channel, me) if kind_.closing_line else None
+    return Nexts(channel, me, flags=flags) if kind_.closing_line else None
 
 
 def is_gone(fix):
     """Whether a fix line is the one for a channel that's gone: CHANNEL_GONE_HINT's,
-    told by its start, which neither platform.runnable nor run_sync's log part changes.
+    told by its start, which neither client_env.runnable nor run_sync's log part changes.
     The sync swaps that hint in only for a channel job's not_found on up's sink root or
     down's source root; a local member's scan gives it only for FileNotFoundError on
     the channel's folder."""
@@ -1998,34 +1473,37 @@ def is_gone(fix):
 
 def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
               clock=time.time, timer=time.monotonic, fresh=False, until_change=False,
-              max_minutes=None, max_errors=10, stream=False, spawn=_spawn, stop_wait=STOP_WAIT,
-              updated=None, orphaned=None, once=False, kind_=kinds.WORK, presence=False,
-              note=None, on_start=None):
+              max_minutes=None, max_errors=10, stream=False, spawn=stream_mod.spawn,
+              stop_wait=stream_mod.STOP_WAIT, updated=None, orphaned=None, once=False,
+              kind_=kinds.WORK, presence=False, note=None, on_start=None):
     """A remote member: sync the channel section job, then compare the local tree with the
     round before. Returns the exit code. sync_args: what follows `vcharon sync` for this
     membership. stream: the rounds are those of one long-lived `vcharon sync C --repeat
-    <every>` (Stream; spawn starts it, sleep waits before a restart), in place of a
+    <every>` (stream.Stream; spawn starts it, sleep waits before a restart), in place of a
     run(job, sync_args) every `every` seconds; the wake rules then count time by timer.
     updated: _loop's; a streaming child's exit with EXIT_UPDATED ends the watch the same
     way. orphaned: _loop's. once: a --once check (_once): one sync, never streamed, capped at
-    ONCE_TIMEOUT; refused (VCharonError) with no usable saved snapshot. run: run_sync with the
-    watcher's pace, unless a test gives one. kind_: the channel's, from the caller's record.
+    ONCE_TIMEOUT; refused (VCharonError) with no usable saved snapshot. run: stream.run_sync with
+    the watcher's pace, unless a test gives one. kind_: the channel's, from the caller's record.
     presence: --presence's (read_entries). sleep: the wait between --no-stream's rounds and
     before a streaming child's restart, StopRequest.sleep unless a test gives one."""
     stream = stream and not once
     if run is None:
         def run(job, sync_args):
-            return run_sync(job, sync_args, pace="run %d" % every, once=once)
+            return stream_mod.run_sync(job, sync_args, pace="run %d" % every, once=once)
     local, me, leader, channel = config.mailbox_of(job)
     state = snapshot.snapshot_path(local, me, job)
     flags = " ".join(sync_args[1:])
+    loaded = sig = None
     if once:
-        snapshot.need_snapshot(state, local, me, sync_args[0], flags)
+        sig = _file_sig(state)
+        loaded = snapshot.need_snapshot(state, local, me, sync_args[0], flags)
     w = _job_watch(job, local, me, leader, channel, out, clock, timer=timer,
                    hold=STREAM_HOLD if stream else None,
                    suffix=", syncing every %d s" % every if stream else "", kind_=kind_,
-                   presence=presence, hold_quiet=not (until_change or once))
-    request = StopRequest(state)
+                   presence=presence, hold_quiet=not (until_change or once),
+                   flags=flags or None)
+    request = stop.StopRequest(state)
     if sleep is None:
         sleep = request.sleep
     lk = _locked(w, state, sync_args[0], lambda: flags)
@@ -2035,16 +1513,16 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
     try:
         # under the lock: a request from before this start is stale
         request.clear()
-        if once:
-            # again under the lock, where no writer can change it: one spoilt since the check
-            # above is refused before the start saves a baseline over it
-            snapshot.need_snapshot(state, local, me, sync_args[0], flags)
+        if once and _file_sig(state) != sig:
+            # again under the lock when the file changed: one spoilt since the check above is
+            # refused before the start saves a baseline over it
+            loaded = snapshot.need_snapshot(state, local, me, sync_args[0], flags)
         if note is not None:
             out("%s %s" % (entries.stamp(clock()), pathrules.printable(note)))
         if on_start is not None:
             on_start()
         # before the first run, so what it brings shows as new
-        restored = w.start(fresh)
+        restored = w.start(fresh, loaded=loaded)
         if once and not restored:
             return _not_restored(w, sync_args[0], flags)
         error_seconds = None
@@ -2052,9 +1530,9 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
         # again at the deadline
         start = timer()
         if stream:
-            child = Stream(job, sync_args, every, spawn=spawn, sleep=sleep, timer=timer,
-                           stop_wait=stop_wait, pace="stream %d" % every,
-                           stopped=request.asked)
+            child = stream_mod.Stream(job, sync_args, every, spawn=spawn, sleep=sleep,
+                                      timer=timer, stop_wait=stop_wait, pace="stream %d" % every,
+                                      stopped=request.asked)
             deadline = None if max_minutes is None else start + max_minutes * 60
             error_seconds = max_errors * STREAM_ERROR_ROUND
 
@@ -2070,15 +1548,15 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
             if got is None:
                 # --max-minutes passed before the child's round: no round
                 return 0, None, True
-            if got is UPDATED:
+            if got is stream_mod.UPDATED:
                 w.updated = True
-                return [], None, True
-            if got is STOPPED:
+                return 0, None, True
+            if got is stream_mod.STOPPED:
                 w.stopped = True
-                return [], None, True
+                return 0, None, True
             code, line, fix = got
             if once and code == BUSY:
-                w.busy = [ONCE_BUSY % sync_args[0], FIX + platform.runnable(
+                w.busy = [ONCE_BUSY % sync_args[0], stream_mod.FIX + client_env.runnable(
                     ONCE_BUSY_FIX % (sync_args[0], " ".join(sync_args[1:])))]
             # a failed run may still have brought files, so the scan comes either way; a
             # failed run's error line is the one shown, not the scan's

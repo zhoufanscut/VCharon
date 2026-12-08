@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from vcharon import channels, charter, config, entries, kind, membership, platform, sync
+from vcharon import channels, charter, client_env, config, entries, kind, membership, sync
 from vcharon.channel_cmd import join_cmd
 from vcharon.mailbox import post as post_mod
 from vcharon.mailbox import snapshot, watch
@@ -178,7 +178,7 @@ class JoinTest(LobbyCase):
         self.assertEqual(self.refusal("join", "lobby", "--local"), (
             "ERROR channel: your join record of lobby as mac-web is of an earlier channel: "
             "lobby is gone from this machine",
-            platform.runnable(
+            client_env.runnable(
                 "run vcharon leave lobby --project web (it posts nothing, and removes this "
                 "machine's files of that membership), then join again")))
         self.assertEqual(self.server_tree(), {})
@@ -193,7 +193,7 @@ class JoinTest(LobbyCase):
         self.assertNotIn(join_cmd.ASK_USER, out)
         # the next step and the first-time check name the lobby's page, not member's
         lines = out.splitlines()
-        runnable = platform.runnable
+        runnable = client_env.runnable
         self.assertIn(runnable(join_cmd.LOBBY_NEXT_WATCH % ("lobby", "--project web")), lines)
         self.assertIn(runnable(join_cmd.LOBBY_FIRST_CHECK), lines)
         self.assertNotIn(runnable(join_cmd.NEXT_WATCH % ("lobby", "--project web")), lines)
@@ -218,11 +218,11 @@ class JoinTest(LobbyCase):
         before = self.server_tree()
         self.assertEqual(self.refusal("create", "lobby", "--local", "--project", "x", code=3), (
             "ERROR config: the lobby is made by its first join",
-            platform.runnable("join it: vcharon join lobby --local --project x")))
+            client_env.runnable("join it: vcharon join lobby --local --project x")))
         self.assertEqual(self.server_tree(), before)
 
     def command(self):
-        return platform.self_command()
+        return client_env.self_command()
 
     def test_two_first_joins_at_once(self):
         # linux makes it between mac's listing and mac's claim: mac's claim is refused as
@@ -311,7 +311,7 @@ class JoinTest(LobbyCase):
         self.assertEqual([l for l in out.splitlines() if "took back" in l],
                          ["  took back lobby/mac-web, this machine's folder; in the lobby"])
         # a take-back's next step names the lobby's page too
-        runnable = platform.runnable
+        runnable = client_env.runnable
         lines = out.splitlines()
         self.assertIn(runnable(join_cmd.LOBBY_NEXT_WATCH % ("lobby", "--project web")), lines)
         self.assertNotIn(runnable(join_cmd.NEXT_WATCH % ("lobby", "--project web")), lines)
@@ -344,11 +344,11 @@ class JoinTest(LobbyCase):
         self.ok("join", "lobby", "--local")
         self.join("linux")
         self.assertEqual(self.refusal("close", "lobby", code=3), (
-            platform.runnable(
+            client_env.runnable(
                 "ERROR config: closing the lobby deletes every member's folder: your user's "
                 "decision only; your user closes it with vcharon close lobby --yes --project "
                 "web"),
-            platform.runnable("to leave it: vcharon leave lobby --project web")))
+            client_env.runnable("to leave it: vcharon leave lobby --project web")))
         self.assertTrue(os.path.isdir(os.path.join(self.root, "lobby")))
         out = self.ok("leave", "lobby")
         self.assertIn("OK  left lobby", out)
@@ -405,7 +405,7 @@ class CloseTest(LobbyCase):
         self.assertEqual(line, "ERROR channel: your join record of lobby as mac-web is of an "
                                "earlier channel: lobby on this machine has no folder mac-web "
                                "(the channel was made again, or the folder removed)")
-        self.assertTrue(fix.startswith(platform.runnable("run vcharon leave lobby")),
+        self.assertTrue(fix.startswith(client_env.runnable("run vcharon leave lobby")),
                         fix)
         self.assertEqual(self.files("linux-web")[0], "CHANNEL.md")
 
@@ -1149,7 +1149,7 @@ class JoinPrintTest(LobbyCase):
         # second's from #10, the oldest of all counted, on: #10, #11 (an @all from before the
         # 24 h, neither shown nor counted), #12, #13. Each --last is more than what it counts,
         # so each line says what its entries are
-        self.assertEqual(lines, [platform.runnable(l) for l in (
+        self.assertEqual(lines, [client_env.runnable(l) for l in (
             "  not shown: 1 to all in the last 24 h; to see them (2 entries: the 1 counted and "
             "1 more to you or to all after the oldest counted one): vcharon read lobby --full "
             "--to-me --last 2 --project web",
@@ -1179,7 +1179,7 @@ class JoinPrintTest(LobbyCase):
         lines = self.ok("join", "lobby", "--local").splitlines()
         i = lines.index("no entries for mac-web in the last 24 h")
         # a count of 0 isn't printed; --last is the count, so nothing is said about it
-        self.assertEqual(lines[i + 1], platform.runnable(
+        self.assertEqual(lines[i + 1], client_env.runnable(
             "  not shown: 1 to all in the last 24 h; to see them: vcharon read lobby --full "
             "--to-me --last 1 --project web"))
 
@@ -1216,7 +1216,7 @@ class JoinPrintTest(LobbyCase):
         self.assertNotIn("linux-web#10 ", out)
         lines = [l for l in out.splitlines() if l.startswith(("  not shown: ", "  older: "))]
         # the first line's read: #9, #10, #11; the second's: #8 on
-        self.assertEqual(lines, [platform.runnable(l) for l in (
+        self.assertEqual(lines, [client_env.runnable(l) for l in (
             "  not shown: 1 to you before your leave, 1 to all in the last 24 h; to see them "
             "(3 entries: the 2 counted and 1 more to you or to all after the oldest counted "
             "one): vcharon read lobby --full --to-me --last 3 --project web",
@@ -1259,7 +1259,7 @@ class JoinPrintTest(LobbyCase):
             if counted is not None:
                 wider = (" (%d entries: the %d counted%s and %d more to you or to all after the "
                          "oldest counted one)" % (last, counted, both, last - counted))
-            want.append(platform.runnable(
+            want.append(client_env.runnable(
                 "  %s: %s; to see them%s%s: vcharon read lobby --full --to-me --last %d "
                 "--project web" % (head, counts, too, wider, last)))
         self.assertEqual(lines, want)
@@ -1338,7 +1338,7 @@ class JoinPrintTest(LobbyCase):
             .encode("utf-8")})
         lines = self.ok("join", "lobby", "--local").splitlines()
         i = lines.index("no entries for mac-web since your leave")
-        self.assertEqual(lines[i + 1], platform.runnable(
+        self.assertEqual(lines[i + 1], client_env.runnable(
             "  not shown: 1 to you before your leave, 1 to all in the last 24 h; to see them: "
             "vcharon read lobby --full --to-me --last 2 --project web"))
         self.assertFalse([l for l in lines if l.startswith("  older: ")], lines)

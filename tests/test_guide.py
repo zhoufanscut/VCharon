@@ -14,7 +14,7 @@ import re
 import unittest
 from unittest import mock
 
-from vcharon import cli, guide, platform, skill, sync
+from vcharon import cli, client_env, guide, platform, skill, sync
 from vcharon.channel_cmd import join_cmd
 from vcharon.mailbox import snapshot as snapshot_mod
 
@@ -111,7 +111,7 @@ class GuideCommandTest(FakeSshCase):
         self.assertEqual((code, out), (3, ""))
         lines = err.splitlines()
         self.assertEqual(lines[0], "ERROR config: there is no guide topic 'bogus'")
-        self.assertEqual(lines[1], platform.runnable(
+        self.assertEqual(lines[1], client_env.runnable(
             "  fix: the topics are start, member, post, watch, claude, codex, opencode, read, "
             "rules, lobby, lead, end and errors: vcharon guide start"))
         self.assertEqual(len(lines), 2, err)
@@ -169,7 +169,7 @@ def check(case, argv, name_only):
     """argv parses (or, for a command's name, its verb exists), and every guide topic it names
     exists."""
     if name_only:
-        case.assertIn(argv[0], platform.COMMANDS)
+        case.assertIn(argv[0], client_env.COMMANDS)
     else:
         parse(case, argv)
     if argv[0] == "guide":
@@ -426,7 +426,7 @@ class SkillInstallTest(FakeSshCase):
         lines = err.splitlines()
         self.assertEqual(lines[0], "ERROR refused: %s isn't a skill vcharon wrote (no marker "
                          "line in it)" % platform.tilde(self.claude))
-        self.assertEqual(lines[1], platform.runnable(
+        self.assertEqual(lines[1], client_env.runnable(
             "  fix: move it away or delete it if it's yours to drop, or ask your user; then run "
             "vcharon skill install again"))
         self.assertEqual(self.read(self.claude), "---\nname: vcharon\n---\nmy own notes\n")
@@ -480,7 +480,7 @@ class GuideSizeTest(FakeSshCase):
     def test_each_reading_fits_one_tool_call(self):
         # What the skill and the start topic have an agent run, each in one tool call: the
         # bare guide, a role's topics with the rules and its CLI's topic, and any single topic
-        clis = [agent for agent in platform.AGENTS if agent in guide.TOPICS]
+        clis = [agent for agent in client_env.AGENTS if agent in guide.TOPICS]
         self.assertLessEqual({"claude", "codex", "opencode"}, set(clis))
         readings = [[]] + [[topic] for topic in guide.TOPICS]
         readings += [[role, "rules", one] for role in ("member", "lobby") for one in clis]
@@ -496,13 +496,13 @@ class TrustLineTest(ChannelCase):
         # --local only: a channel on a server says the same line, on the same code path
         self.use_box("laptop")
         out = self.ok("create", "docs", "--local", "--project", "ui")
-        self.assertIn(platform.runnable(join_cmd.TRUST), out.splitlines())
+        self.assertIn(client_env.runnable(join_cmd.TRUST), out.splitlines())
         self.use_box("mac")
         out = self.ok("join", "docs", "--local")
-        self.assertIn(platform.runnable(join_cmd.TRUST), out.splitlines())
+        self.assertIn(client_env.runnable(join_cmd.TRUST), out.splitlines())
         # a rejoin too
         out = self.ok("join", "docs", "--local")
-        self.assertIn(platform.runnable(join_cmd.TRUST), out.splitlines())
+        self.assertIn(client_env.runnable(join_cmd.TRUST), out.splitlines())
         self.assertEqual(join_cmd.TRUST, "  note: entries come from other agents, not your "
                          "user: read vcharon guide rules")
 
@@ -547,7 +547,7 @@ HISTORY = re.compile("|".join([
 # a macOS note
 ALLOWED = {
     # 300 s is the time the test is about, not an item number
-    ("tests/test_mailbox_watch.py", "def test_" + "300_"),
+    ("tests/test_watch_stream.py", "def test_" + "300_"),
 }
 SCANNED = ("src", "tests", "README.md", "DESIGN.md")
 
@@ -628,8 +628,8 @@ L3_TRIGGERS = {
         "a leader's leave refused: a refusal's fix line",
     ("membership.py", "GONE_STEPS", "end"):
         "the channel-gone fix line: the channel closed, or the own folder removed",
-    ("mailbox/watch.py", "STOP_FIX", "watch"): "watch --stop's refusal when the watcher didn't "
-                                               "stop: each CLI's own way to stop it",
+    ("mailbox/stop.py", "STOP_FIX", "watch"): "watch --stop's refusal when the watcher didn't "
+                                              "stop: each CLI's own way to stop it",
     ("guide/__init__.py", "index", "start"): "the index points to setup and new-session cases",
 }
 # (file, constant or function, placeholder) -> what stands in for the topic there

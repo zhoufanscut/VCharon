@@ -16,7 +16,8 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import fsops, platform, proto
+from vcharon import client_env, fsops, platform, proto
+from vcharon import proc as proc_mod
 from vcharon.proto import VCharonError
 
 from tests.util import fd_count, patch_stats, read_tree, unblock_fifo, write_tree
@@ -110,7 +111,7 @@ class ErrorTest(unittest.TestCase):
                     "if your CLI's sandbox blocked it, ask your user to allow vcharon's "
                     "folders (vcharon doctor); else check the owner and permissions of /r"))
                 # spelled the way this install runs, when printed; the path is left alone
-                printed = platform.runnable(got.hint, "/x/py -P -m vcharon")
+                printed = client_env.runnable(got.hint, "/x/py -P -m vcharon")
                 self.assertIn("folders (/x/py -P -m vcharon doctor); else", printed)
                 self.assertTrue(printed.endswith("permissions of /r"))
 
@@ -683,34 +684,34 @@ def _gone(pid, seconds=5):
 
 
 class RunTest(unittest.TestCase):
-    """fsops.run (run_terminal runs for real in test_keys: ssh-add's exit 0 and 1)."""
+    """proc.run (run_terminal runs for real in test_keys: ssh-add's exit 0 and 1)."""
 
     def py(self, code):
         return [sys.executable, "-c", code]
 
     def test_captures_bytes(self):
-        ran = fsops.run(self.py("import sys; sys.stdout.buffer.write(b'out\\xff');"
+        ran = proc_mod.run(self.py("import sys; sys.stdout.buffer.write(b'out\\xff');"
                                 "sys.stderr.buffer.write(b'err\\n'); sys.exit(3)"), timeout=30)
-        self.assertEqual(ran, fsops.Ran(3, b"out\xff", b"err\n"))
+        self.assertEqual(ran, proc_mod.Ran(3, b"out\xff", b"err\n"))
 
     def test_env(self):
         # None inherits; a dict is the whole environment
         code = "import os; print(os.environ.get('VCHARON_TEST_RUN_ENV'))"
         with mock.patch.dict(os.environ, {"VCHARON_TEST_RUN_ENV": "inherited"}):
-            self.assertEqual(fsops.run(self.py(code), timeout=30).out.strip(), b"inherited")
+            self.assertEqual(proc_mod.run(self.py(code), timeout=30).out.strip(), b"inherited")
             env = dict(os.environ, VCHARON_TEST_RUN_ENV="given")
-            self.assertEqual(fsops.run(self.py(code), timeout=30, env=env).out.strip(),
+            self.assertEqual(proc_mod.run(self.py(code), timeout=30, env=env).out.strip(),
                              b"given")
             env.pop("VCHARON_TEST_RUN_ENV")
-            self.assertEqual(fsops.run(self.py(code), timeout=30, env=env).out.strip(), b"None")
+            self.assertEqual(proc_mod.run(self.py(code), timeout=30, env=env).out.strip(), b"None")
 
     def test_stdin_is_at_end_of_file(self):
-        ran = fsops.run(self.py("import sys; print(repr(sys.stdin.read()))"), timeout=30)
+        ran = proc_mod.run(self.py("import sys; print(repr(sys.stdin.read()))"), timeout=30)
         self.assertEqual((ran.rc, ran.out.strip()), (0, b"''"))
 
     def test_timeout_kills(self):
         started = time.monotonic()
-        ran = fsops.run(self.py("import sys, time; print('early', flush=True); "
+        ran = proc_mod.run(self.py("import sys, time; print('early', flush=True); "
                                 "time.sleep(60)"), timeout=1)
         self.assertLess(time.monotonic() - started, 1 + 6)
         self.assertIsNone(ran.rc)
@@ -727,7 +728,7 @@ class RunTest(unittest.TestCase):
                 "open(%r, 'w').write(str(p.pid))\n"
                 "time.sleep(60)\n" % pid_file)
         started = time.monotonic()
-        ran = fsops.run(self.py(code), timeout=2, new_session=True)
+        ran = proc_mod.run(self.py(code), timeout=2, new_session=True)
         self.assertLess(time.monotonic() - started, 2 + 6)
         self.assertIsNone(ran.rc)
         with open(pid_file) as f:
@@ -735,8 +736,9 @@ class RunTest(unittest.TestCase):
         self.assertTrue(_gone(grandchild))
 
     def test_missing_program(self):
+        missing = os.path.join(tempfile.gettempdir(), "vcharon-no-such-program")
         with self.assertRaises(OSError):
-            fsops.run([os.path.join(tempfile.gettempdir(), "vcharon-no-such-program")], timeout=5)
+            proc_mod.run([missing], timeout=5)
 
     @unittest.skipUnless(POSIX, "dup2 on fd 0")
     def test_stdin_isnt_inherited(self):
@@ -752,7 +754,7 @@ class RunTest(unittest.TestCase):
             os.close(w)
 
         self.addCleanup(restore)
-        ran = fsops.run(self.py("import sys; print(len(sys.stdin.buffer.read()))"), timeout=5)
+        ran = proc_mod.run(self.py("import sys; print(len(sys.stdin.buffer.read()))"), timeout=5)
         self.assertEqual((ran.rc, ran.out.strip()), (0, b"0"))
 
     def test_ctrl_c_kills_and_reraises(self):
@@ -776,7 +778,7 @@ class RunTest(unittest.TestCase):
         self.addCleanup(cleanup)
         with (mock.patch.object(subprocess, "Popen", Popen),
               self.assertRaises(KeyboardInterrupt)):
-            fsops.run(self.py("import time; time.sleep(60)"), timeout=30)
+            proc_mod.run(self.py("import time; time.sleep(60)"), timeout=30)
         [proc] = procs
         # killed, not left running
         self.assertIsNotNone(proc.wait(5))
@@ -784,7 +786,7 @@ class RunTest(unittest.TestCase):
     @unittest.skipUnless(POSIX, "sh")
     def test_exited_before_the_timeout(self):
         # the program exited; only a child it left behind held the pipes
-        ran = fsops.run(["/bin/sh", "-c", "sleep 8 & echo done"], timeout=1, new_session=True)
+        ran = proc_mod.run(["/bin/sh", "-c", "sleep 8 & echo done"], timeout=1, new_session=True)
         self.assertEqual((ran.rc, ran.out.strip()), (0, b"done"))
 
     def stuck_proc(self):
@@ -803,10 +805,10 @@ class RunTest(unittest.TestCase):
         for windows in (True, False):
             with self.subTest(windows=windows):
                 proc = self.stuck_proc()
-                with mock.patch.object(fsops, "WINDOWS", windows), \
+                with mock.patch.object(proc_mod, "WINDOWS", windows), \
                         mock.patch.object(subprocess, "Popen", return_value=proc):
-                    ran = fsops.run(["x"], timeout=1)
-                self.assertEqual(ran, fsops.Ran(None, b"o", b"e"))
+                    ran = proc_mod.run(["x"], timeout=1)
+                self.assertEqual(ran, proc_mod.Ran(None, b"o", b"e"))
                 proc.kill.assert_called()
                 for stream in (proc.stdout, proc.stderr):
                     self.assertEqual(stream.close.called, not windows)
@@ -834,7 +836,7 @@ class RunTest(unittest.TestCase):
         for term_wait, ends_itself in ((3, True), (0, False)):
             with self.subTest(term_wait=term_wait):
                 argv, ready, termed = self.termed(self.scratch())
-                ran = fsops.run(argv, timeout=1, new_session=True, term_wait=term_wait)
+                ran = proc_mod.run(argv, timeout=1, new_session=True, term_wait=term_wait)
                 self.assertTrue(os.path.exists(ready))
                 self.assertIsNone(ran.rc)
                 self.assertEqual(os.path.exists(termed), ends_itself)
@@ -844,7 +846,7 @@ class RunTest(unittest.TestCase):
         # a program that ignores SIGTERM is killed after term_wait
         argv, ready, _termed = self.termed(self.scratch(), ignore=True)
         started = time.monotonic()
-        ran = fsops.run(argv, timeout=1, new_session=True, term_wait=1)
+        ran = proc_mod.run(argv, timeout=1, new_session=True, term_wait=1)
         took = time.monotonic() - started
         self.assertTrue(os.path.exists(ready))
         self.assertIsNone(ran.rc)
@@ -859,7 +861,7 @@ class RunTest(unittest.TestCase):
         argv = self.py("import signal, subprocess\n"
                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                        "subprocess.run(%r)\n" % (child,))
-        ran = fsops.run(argv, timeout=1, new_session=True, term_wait=3)
+        ran = proc_mod.run(argv, timeout=1, new_session=True, term_wait=3)
         self.assertTrue(os.path.exists(ready))
         self.assertIsNone(ran.rc)
         self.assertTrue(os.path.exists(termed))
@@ -895,7 +897,7 @@ class RunTest(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             self.ctrl_c_popen(ready, procs, stack)
             with self.assertRaises(KeyboardInterrupt):
-                fsops.run(argv, timeout=30, new_session=True, term_wait=3)
+                proc_mod.run(argv, timeout=30, new_session=True, term_wait=3)
         [proc] = procs
         self.assertEqual(proc.wait(5), 0)
         self.assertTrue(os.path.exists(termed))
@@ -907,10 +909,10 @@ class RunTest(unittest.TestCase):
         procs = []
         with contextlib.ExitStack() as stack:
             self.ctrl_c_popen(ready, procs, stack)
-            stack.enter_context(mock.patch.object(fsops, "exited",
+            stack.enter_context(mock.patch.object(proc_mod, "exited",
                                                   side_effect=KeyboardInterrupt))
             with self.assertRaises(KeyboardInterrupt):
-                fsops.run(argv, timeout=30, new_session=True, term_wait=3)
+                proc_mod.run(argv, timeout=30, new_session=True, term_wait=3)
         [proc] = procs
         self.assertEqual(proc.wait(5), -9)
 
@@ -918,11 +920,11 @@ class RunTest(unittest.TestCase):
         # no process group: the program alone is killed, at once
         proc = self.stuck_proc()
         proc.returncode = None
-        with mock.patch.object(fsops, "WINDOWS", True), \
+        with mock.patch.object(proc_mod, "WINDOWS", True), \
                 mock.patch.object(subprocess, "Popen", return_value=proc), \
-                mock.patch.object(fsops, "exited") as exited, \
+                mock.patch.object(proc_mod, "exited") as exited, \
                 mock.patch.object(os, "killpg", create=True) as killpg:
-            fsops.run(["x"], timeout=1, new_session=True, term_wait=3)
+            proc_mod.run(["x"], timeout=1, new_session=True, term_wait=3)
         proc.kill.assert_called()
         killpg.assert_not_called()
         exited.assert_not_called()
@@ -932,7 +934,7 @@ class RunTest(unittest.TestCase):
 class TermWaitBootloaderTest(unittest.TestCase):
     """run's term_wait against a stand-in for a binary's bootloader: it makes an unpack folder,
     starts a child in its group and, on SIGTERM, waits for the child, takes CLEANUP seconds and
-    removes the folder. Ctrl-C comes as a real SIGINT to a process running fsops.run."""
+    removes the folder. Ctrl-C comes as a real SIGINT to a process running proc.run."""
 
     CLEANUP = 1.0
     TERM_WAIT = 4
@@ -984,7 +986,7 @@ class TermWaitBootloaderTest(unittest.TestCase):
     def test_timeout_waits_for_the_cleanup_not_the_whole_grace(self):
         # the SIGKILL comes once the leader has exited: after its cleanup, well before term_wait
         started = time.monotonic()
-        ran = fsops.run(self.bootloader(), timeout=1, new_session=True,
+        ran = proc_mod.run(self.bootloader(), timeout=1, new_session=True,
                         term_wait=self.TERM_WAIT)
         took = time.monotonic() - started
         self.assertIsNone(ran.rc)
@@ -994,11 +996,11 @@ class TermWaitBootloaderTest(unittest.TestCase):
         self.assertLess(took, 1 + self.TERM_WAIT - 1)
 
     def runner(self, argv):
-        """A process running fsops.run(argv) with term_wait, which a real SIGINT can reach:
+        """A process running proc_mod.run(argv) with term_wait, which a real SIGINT can reach:
         started from Python, so SIGINT isn't ignored as in a shell's background job."""
         code = ("import sys\n"
-                "from vcharon import fsops\n"
-                "fsops.run(%r, timeout=60, new_session=True, term_wait=%r)\n"
+                "from vcharon import proc\n"
+                "proc.run(%r, timeout=60, new_session=True, term_wait=%r)\n"
                 % (argv, self.TERM_WAIT))
         proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, start_new_session=True)
@@ -1047,13 +1049,13 @@ class ChildTextTest(unittest.TestCase):
     """child_text and child_encodings, with the OS and its code page faked: runs on every OS."""
 
     def encodings(self, ansi):
-        with mock.patch.object(fsops, "_ansi_cp", ansi):
-            return fsops.child_encodings()
+        with mock.patch.object(proc_mod, "_ansi_cp", ansi):
+            return proc_mod.child_encodings()
 
     def text(self, data, windows, encodings):
-        with mock.patch.object(fsops, "WINDOWS", windows), \
-                mock.patch.object(fsops, "CHILD_ENCODINGS", encodings):
-            return fsops.child_text(data)
+        with mock.patch.object(proc_mod, "WINDOWS", windows), \
+                mock.patch.object(proc_mod, "CHILD_ENCODINGS", encodings):
+            return proc_mod.child_text(data)
 
     def test_gbk_on_windows(self):
         found = self.encodings(lambda: "cp936")
@@ -1086,9 +1088,9 @@ class ChildTextTest(unittest.TestCase):
 
     def test_ansi_cp(self):
         with mock.patch("locale.getencoding", return_value="cp936"):
-            self.assertEqual(fsops._ansi_cp(), "cp936")
+            self.assertEqual(proc_mod._ansi_cp(), "cp936")
         with mock.patch("locale.getencoding", side_effect=OSError("no")):
-            self.assertIsNone(fsops._ansi_cp())
+            self.assertIsNone(proc_mod._ansi_cp())
 
 
 class AtomicWriteTest(unittest.TestCase):

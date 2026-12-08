@@ -7,7 +7,7 @@ import contextlib
 import os
 import time
 
-from .. import channels, charter, entries, fsops, membership, pathrules, platform
+from .. import channels, charter, client_env, entries, fsops, membership, pathrules
 from .. import kind as kinds
 from ..mailbox import post as post_mod
 from ..proto import VCharonError
@@ -186,7 +186,7 @@ def _take(args, cfg, record, log, say):
         return _take_steps(args, cfg, record, log, say, mode, taken)
     except BaseException:
         if taken:
-            say(platform.runnable(LEAD_UNFINISHED % (channel, taken[0], channel,
+            say(client_env.runnable(LEAD_UNFINISHED % (channel, taken[0], channel,
                                                      membership.name_flags(channel, name,
                                                                            record))))
         raise
@@ -262,7 +262,7 @@ def _take_steps(args, cfg, record, log, say, mode, taken):
         if record["ssh"] is not None:
             # the server has the charter already: the lead is taken; the entries wait
             post_mod.send_post(channel, record, membership.member_flags(record))
-    say(platform.runnable(LEAD_NEXT % (channel, term, channel,
+    say(client_env.runnable(LEAD_NEXT % (channel, term, channel,
                                        membership.name_flags(channel, name))))
     say("OK  you lead %s (term %d)" % (channel, term))
     return 0

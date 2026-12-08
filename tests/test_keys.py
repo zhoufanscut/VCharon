@@ -10,7 +10,7 @@ import sys
 import unittest
 from unittest import mock
 
-from vcharon import keys, platform
+from vcharon import client_env, keys, platform, proc
 
 from tests.util import FAKE_SSH, FAKE_SSH_ADD, FakeSshCase, start_failure_text
 
@@ -98,7 +98,7 @@ class KeyTest(KeyCase):
     def test_usage(self):
         _out, err = self.key_cli(code=3)
         self.assertEqual(err[:2], ["ERROR config: give a destination, or --key FILE",
-                                   "  fix: " + platform.runnable(keys.KEY_EXAMPLE)])
+                                   "  fix: " + client_env.runnable(keys.KEY_EXAMPLE)])
         missing = os.path.join(self.tmp, "nope")
         _out, err = self.key_cli("--key", missing, code=3)
         self.assertEqual(err[:2], ["ERROR config: %s isn't a file" % missing,
@@ -148,7 +148,7 @@ class KeyTest(KeyCase):
         self.os_name("darwin")
         self.locked()
         self.agent(2)
-        fix = "  fix: " + platform.runnable("open a new Terminal window, then run vcharon key "
+        fix = "  fix: " + client_env.runnable("open a new Terminal window, then run vcharon key "
                                             "again")
         out, err = self.key_cli("fake-dest", code=3)
         self.assertEqual(err[:2], ["ERROR config: there's no ssh agent here: SSH_AUTH_SOCK is "
@@ -193,7 +193,7 @@ class KeyTest(KeyCase):
         self.agent(2)
         out, err = self.key_cli("fake-dest", code=3)
         self.assertEqual(err[:2], ["ERROR config: there's no ssh agent here: SSH_AUTH_SOCK is "
-                                   "unset", "  fix: " + platform.runnable(EVAL)])
+                                   "unset", "  fix: " + client_env.runnable(EVAL)])
         self.assertIn("  ssh-agent  none: SSH_AUTH_SOCK is unset", out)
         sock = os.path.join(self.tmp, "agent.sock")
         os.environ["SSH_AUTH_SOCK"] = sock
@@ -262,7 +262,7 @@ class KeyTest(KeyCase):
         self.agent(1)
         self.locked()
         error = FileNotFoundError(2, "No such file or directory")
-        with mock.patch.object(keys.fsops, "run_terminal", side_effect=error):
+        with mock.patch.object(proc, "run_terminal", side_effect=error):
             _out, err = self.key_cli("fake-dest", code=3)
         self.assertTrue(err[0].startswith("ERROR config: couldn't start "), err)
         self.assertTrue(err[0].endswith(": No such file or directory"), err)
@@ -369,7 +369,7 @@ class KeyTest(KeyCase):
         os.environ["FAKE_SSH_ADD_RC"] = "1"
         out, err = self.key_cli("fake-dest", code=3)
         self.assertEqual(err[:2], ["ERROR config: ssh-add didn't add %s (exit 1)" % self.key,
-                                   "  fix: " + platform.runnable("check the passphrase, then "
+                                   "  fix: " + client_env.runnable("check the passphrase, then "
                                                                  "run vcharon key again")])
         self.assertFalse(any(line.startswith("  test") for line in out))
 

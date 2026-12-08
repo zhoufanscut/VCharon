@@ -10,7 +10,7 @@ import sys
 import threading
 import traceback
 
-from . import config, install, platform, proto
+from . import client_env, config, install, platform, proto
 from .log import Log
 from .proto import VCharonError
 
@@ -188,12 +188,12 @@ class Run:
     def watch_code(self, say):
         """Starts the watchdog of a long-running command (watch, sync --repeat); say prints
         its EXIT updated and EXIT orphaned lines. Returns the watchdog."""
-        # Before the start the watchdog marks: how fix lines spell vcharon (platform.runnable)
+        # Before the start the watchdog marks: how fix lines spell vcharon (client_env.runnable)
         # reads sysconfig's data when an entry point named vcharon is on PATH, and Python
         # imports that data at its first use (_sysconfigdata_*; _osx_support on macOS). A
         # long-running command imports nothing after its start (DESIGN, "Running watchers");
         # sysconfig keeps what it read, so later fix lines import nothing.
-        platform.self_command()
+        client_env.self_command()
         self.watchdog = install.Watchdog(parent=self.parent)
         self.updated_line = lambda: say(exit_line("updated", install.EXIT_UPDATED))
         self.orphaned_line = lambda: say(exit_line("orphaned", install.EXIT_ORPHANED))
@@ -221,7 +221,7 @@ class Run:
     def log_line(self, level, msg, create=False):
         if self.log is None and create:
             with contextlib.suppress(Exception):
-                self.log = Log(os.path.join(platform.log_dir(), "vcharon.log"))
+                self.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"))
         if self.log is not None:
             self.log.write(level, msg)
 
@@ -253,7 +253,7 @@ class Run:
         if hint:
             # as this box runs vcharon; the log keeps the plain text, read later by a
             # person, maybe on another box
-            lines.append("  fix: %s" % platform.runnable(proto.shown_hint(hint)))
+            lines.append("  fix: %s" % client_env.runnable(proto.shown_hint(hint)))
         if self.log is not None:
             lines.append("  log: %s" % platform.tilde(self.log.path))
         if self.out is not None:
@@ -274,7 +274,7 @@ def load_config():
     first line a remote member's watcher takes for the round's error."""
     cfg = config.load()
     if cfg.skipped:
-        log = Log(os.path.join(platform.log_dir(), "vcharon.log"))
+        log = Log(os.path.join(client_env.log_dir(), "vcharon.log"))
         for skip in cfg.skipped:
             log.info(skip.line)
     return cfg

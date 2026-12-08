@@ -10,7 +10,7 @@ import posixpath
 import re
 import stat
 
-from . import channels, charter, fsops, pathrules, platform, plugin, proto, ssh
+from . import channels, charter, client_env, fsops, pathrules, platform, plugin, proto, ssh
 from .proto import VCharonError
 from .run import Side
 
@@ -25,7 +25,7 @@ MIN_IDLE = 3 * proto.TICK_EVERY
 
 @dataclasses.dataclass
 class Settings:
-    ssh_path: str = dataclasses.field(default_factory=platform.default_ssh_path)
+    ssh_path: str = dataclasses.field(default_factory=client_env.default_ssh_path)
     remote_python: str = "python3"
     connect_timeout: int = 10
     handshake_timeout: int = 30
@@ -113,7 +113,7 @@ class Config:
     def box_name(self):
         """The box in members' names: [vcharon] box, else this OS's word (mac, win,
         linux)."""
-        return self.box or platform.os_word()
+        return self.box or client_env.os_word()
 
     @property
     def box_source(self):
@@ -183,9 +183,9 @@ def job_name_problem(name):
 
 
 def load():
-    """Reads the config file (platform.config_path(), under VCHARON_HOME if set), which may be
+    """Reads the config file (client_env.config_path(), under VCHARON_HOME if set), which may be
     missing."""
-    path = platform.config_path()
+    path = client_env.config_path()
     hint = platform.prose_hint("fix %s", path)
     try:
         with open(path, "rb") as f:
@@ -341,7 +341,7 @@ def setup_file(box=None):
     a broken one is the user's to fix, never rewritten. Returns True if it wrote."""
     if box is not None:
         check_box(box)
-    path = platform.config_path()
+    path = client_env.config_path()
     hint = platform.prose_hint("fix %s", path)
     load()
     try:
@@ -354,7 +354,7 @@ def setup_file(box=None):
     except OSError as e:
         raise VCharonError("config", "couldn't read %s: %s" % (path, e.strerror or e), hint=hint)
     if raw is None:
-        text = "[vcharon]\n%s\n" % (BOX_COMMENT % platform.os_word() if box is None
+        text = "[vcharon]\n%s\n" % (BOX_COMMENT % client_env.os_word() if box is None
                                      else "box = %s" % box)
         bom = b""
     elif box is None:

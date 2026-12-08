@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -29,13 +30,13 @@ import vcharon
 from vcharon import (
     charter,
     cli,
+    client_env,
     command,
     config,
     doctor,
     entries,
     lock,
     membership,
-    platform,
     run,
     skill,
     ssh,
@@ -43,7 +44,7 @@ from vcharon import (
     sync,
 )
 from vcharon.log import Log
-from vcharon.mailbox import snapshot, watch
+from vcharon.mailbox import snapshot, stream, watch
 from vcharon.proto import VCharonError
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -123,7 +124,7 @@ class FakeSshCase(unittest.TestCase):
         self.log_path = os.path.join(self.tmp, "test.log")
         self.log = Log(self.log_path)
         # nor the agent this suite runs under: MEMBER.md's agent: is a test's to set
-        agent_vars = {var for _, var in platform.AGENT_ENV}
+        agent_vars = {var for _, var in client_env.AGENT_ENV}
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("FAKE_SSH_") and k not in agent_vars}
         # the fake server is Debian 13, whatever this box runs: no distro warning
@@ -972,6 +973,121 @@ class WatchCase(unittest.TestCase):
                                   "role": None, **record_format()})
         return list(SYNC)
 
+    def run_dir(self, *steps, rounds=None, **kw):
+        """watch_dir, a step per sleep, rounds=len(steps) by default. A start from a usable saved
+        snapshot runs its first round at once: a restart's steps need rounds=len(steps) + 1. Any
+        other start (none saved, fresh, one that can't be used) sleeps first: for one round there
+        with nothing to do, pass a lambda: None step (rounds=1 and no steps reaches never)."""
+        lines = []
+        code = watch.watch_dir(self.tree, "debian", 10, out=lines.append,
+                               sleep=Rounds(*steps) if steps else never,
+                               rounds=len(steps) if rounds is None else rounds, **kw)
+        return code, self.said(lines)
+
+    def saved_error(self, error, saved="then", counted=None):
+        """A client snapshot saved by a watcher that showed error last, and woke for it."""
+        path = self.state(me="windows", job="mb.windows")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        doc = {"version": 2, "root": self.tree, "me": "windows", "saved": saved, "files": {},
+               "warnings": [], "seen": {}, "heads": {}, "loose": []}
+        if error is not None:
+            doc["error"] = error
+            doc["counted"] = [watch.error_key(error)] if counted is None else counted
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        return path
+
+
+# exit 12's line: a watcher, or a create, join, leave or close of the member, holds the lock
+LOCKED = ("ERROR another watcher is running on this mailbox (%s.lock), or a create, join, "
+          "leave or close of this member")
+# its end when the holder wrote its PID: a watcher or take_lock in the test's own process
+HELD_HERE = " (PID %d)" % os.getpid()
+# the fix line after it, with the stop command for the channel and the membership's flags
+LOCKED_FIX = ("  fix: the PID, if shown, holds the lock: this membership's watcher, or its "
+              "create, join, leave or close. Your watcher you still see: keep using it. A "
+              "command of yours: let it end. Not yours: ask your user. Your watcher you lost: "
+              "stop it, then start yours: vcharon watch %s --stop %s")
+# the flags name_flags gives debian with no join record
+NO_RECORD = "<the --project and --role that make debian>"
+
+
+def locked(state, end="", flags=NO_RECORD, channel="mb"):
+    """Exit 12's two lines, without their time: the ERROR line (end: its PID part) and the fix
+    line, its command as this box runs vcharon."""
+    return [LOCKED % state + end, client_env.runnable(LOCKED_FIX % (channel, flags))]
+
+
+def silent_fix(job="mb.windows"):
+    """The fix of a sync child that exited with no line: its jobs' logs and vcharon.log."""
+    logs = client_env.log_dir()
+    return "look at %s, %s and %s; if it happens again, tell your user" % (
+        os.path.join(logs, job + ".up.log"), os.path.join(logs, job + ".down.log"),
+        os.path.join(logs, "vcharon.log"))
+
+
+def watching(tree, n, tail=""):
+    """The watcher's first line: n counts the files outside the member's own folder."""
+    return "watching %s, %d files in other folders%s" % (tree, n, tail)
+
+
+def no_site_env():
+    """The environment of a child run with -S (no site, so no .pth file read, as in a binary;
+    site.py decodes .pth files with utf-8-sig, which would hide a lazy
+    import of that codec from the import checks): the package found through PYTHONPATH, in
+    place of the editable install's .pth.
+    The environment's own scripts folder first on PATH: with an entry point named vcharon there
+    (pip install -e . makes one), a fix line's spelling reads sysconfig's data, as on CI."""
+    return dict(os.environ, PYTHONPATH=os.path.dirname(PACKAGE_DIR),
+                PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
+
+
+def gone(pid, wait=10):
+    """Whether the process pid ends within wait seconds; on Linux a zombie (dead, not yet
+    reaped by its new parent) counts as ended."""
+    until = time.monotonic() + wait
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        if sys.platform.startswith("linux"):
+            try:
+                with open("/proc/%d/stat" % pid, encoding="utf-8") as f:
+                    if f.read().rpartition(")")[2].split()[0] == "Z":
+                        return True
+            except (FileNotFoundError, ProcessLookupError):
+                # gone between the kill and the read: the read raises ESRCH
+                return True
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.1)
+
+
+def end_pid(pid):
+    """Ends a process this test left behind, if it still runs."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def in_thread(case, fn):
+    """fn() in a daemon thread: (the thread, the list its result goes into)."""
+    got = []
+    t = threading.Thread(target=lambda: got.append(fn()), daemon=True)
+    t.start()
+    case.addCleanup(t.join, 60)
+    return t, got
+
+
+def until_held(case, lock_path, wait=30):
+    """Waits until another holder (a watcher in a thread) has the lock file."""
+    until = time.monotonic() + wait
+    while not snapshot.held(lock_path):
+        case.assertLess(time.monotonic(), until, "the watcher never took its lock")
+        time.sleep(0.02)
+
 
 # a channel section, in channels.d/ next to vcharon.ini: the member windows of the channel
 # mb, led by debian
@@ -1051,8 +1167,8 @@ class StreamCase(WatchCase):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            stream.close()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close()
 
     def watch(self, *children, clock=None, steps=None, **kw):
         """watch_job, syncing every 2 s, over the children: (exit code, the lines without
@@ -1065,10 +1181,10 @@ class StreamCase(WatchCase):
         clock = clock or Clock()
         timer = kw.pop("timer", clock)
         lines = []
-        real = watch.Stream.next_round
+        real = stream.Stream.next_round
 
-        def next_round(stream, deadline=None):
-            got = real(stream, deadline)
+        def next_round(child, deadline=None):
+            got = real(child, deadline)
             if steps:
                 clock.t += steps.pop(0)
             return got
@@ -1078,7 +1194,7 @@ class StreamCase(WatchCase):
             clock.t += seconds
 
         kw.setdefault("max_minutes", 25)
-        with mock.patch.object(watch.Stream, "next_round", next_round):
+        with mock.patch.object(stream.Stream, "next_round", next_round):
             code = watch.watch_job("mb.windows", self.sync_args, 2, out=lines.append, sleep=sleep,
                                    clock=clock, timer=timer, stream=True, spawn=self.spawn,
                                    **kw)
@@ -1110,7 +1226,7 @@ def commands(text):
 def parse(case, argv):
     """argv (after `vcharon`) parses with the command line's own parser. --update isn't one of
     runnable()'s commands (DESIGN, "Fix lines"), but it parses."""
-    case.assertIn(argv[0], platform.COMMANDS + ("--update",))
+    case.assertIn(argv[0], client_env.COMMANDS + ("--update",))
     # a command ends before any mark: none sticks to its last value
     case.assertNotRegex(argv[-1], r"[,;:.)]\Z")
     try:
