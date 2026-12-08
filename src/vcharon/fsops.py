@@ -171,10 +171,10 @@ def atomic_write(path, data, *, fsync=True, mode=None, prefix=".tmp-", suffix=".
                 os.fsync(f.fileno())
             if mode is not None and not WINDOWS and hasattr(os, "fchmod"):
                 os.fchmod(f.fileno(), mode)
-        if mode is not None and (WINDOWS or not hasattr(os, "fchmod")):
-            os.chmod(tmp, mode)
         if mtime is not None:
             os.utime(tmp, (mtime, mtime))
+        if mode is not None and (WINDOWS or not hasattr(os, "fchmod")):
+            os.chmod(tmp, mode)
         if replace is not None:
             replace(tmp, path)
         elif WINDOWS:
@@ -236,7 +236,8 @@ def resolve_root(path):
     realpath resolves links in user space, where Linux's protected_symlinks never applies, so
     another user's /tmp/drop -> ~/.ssh would redirect the run."""
     if WINDOWS:
-        return os.path.realpath(path)
+        return pathrules.win_display(
+            os.path.realpath(pathrules.win_long_path(os.path.abspath(path))))
     # not abspath: it would drop "link/.." as text, where realpath and the kernel go up from
     # the link's target
     if not path.startswith("/"):

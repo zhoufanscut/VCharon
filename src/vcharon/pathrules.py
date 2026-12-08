@@ -263,7 +263,7 @@ def win_long_path(root, parts=()):
     """Every absolute path (DESIGN, "Path rules") vcharon hands to Windows starts with \\\\?\\
     (\\\\?\\UNC\\ for a share). parts have passed the Windows rules and are joined as they are."""
     if root.startswith("\\\\?\\"):
-        path = root
+        path = root.replace("/", "\\")
     else:
         norm = ntpath.normpath(root)
         if norm.startswith("\\\\"):

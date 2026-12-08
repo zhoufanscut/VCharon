@@ -293,8 +293,12 @@ class PathSource:
                                                     % _escaped(abs_path)], NAME_HINT)
         # The name comes from the path as given. Only the top is ever followed.
         name = os.path.basename(abs_path)
-        real = os.path.realpath(abs_path)
-        os_real = pathrules.win_long_path(real) if fsops.WINDOWS else real
+        if fsops.WINDOWS:
+            os_real = pathrules.win_long_path(
+                os.path.realpath(pathrules.win_long_path(abs_path)))
+            real = pathrules.win_display(os_real)
+        else:
+            real = os_real = os.path.realpath(abs_path)
         try:
             st = os.stat(os_real)
         except OSError as e:

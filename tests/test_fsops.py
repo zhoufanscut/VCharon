@@ -16,7 +16,7 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import client_env, fsops, platform, proto
+from vcharon import client_env, fsops, pathrules, platform, proto
 from vcharon import proc as proc_mod
 from vcharon.proto import VCharonError
 
@@ -343,6 +343,43 @@ class ResolveRootTest(unittest.TestCase):
         with self.assertRaises(VCharonError) as cm:
             fsops.resolve_root(os.path.join(self.tmp, "a"))
         self.assertEqual(cm.exception.code, "unsafe_path")
+
+
+class WindowsResolveRootTest(unittest.TestCase):
+    def test_realpath_uses_long_path_and_returns_display(self):
+        cases = [
+            ("C:\\" + "\\".join("d%02d-%s" % (i, "x" * 60) for i in range(5)),
+             "C:\\" + "\\".join("d%02d-%s" % (i, "x" * 60) for i in range(5)),
+             "\\\\?\\C:\\target\\" + "y" * 260,
+             "C:\\target\\" + "y" * 260),
+            ("\\\\srv\\share\\" + "x" * 260,
+             "\\\\srv\\share\\" + "x" * 260,
+             "\\\\?\\UNC\\srv\\share\\target\\" + "y" * 260,
+             "\\\\srv\\share\\target\\" + "y" * 260),
+            ("sub\\dir",
+             "C:\\cwd\\sub\\dir",
+             "\\\\?\\C:\\cwd\\sub\\dir",
+             "C:\\cwd\\sub\\dir"),
+        ]
+        for given, abs_given, resolved_os, want in cases:
+            seen_abs, seen_real = [], []
+
+            def fake_abspath(p, result=abs_given, out=seen_abs):
+                out.append(p)
+                return result
+
+            def fake_realpath(p, target=resolved_os, out=seen_real):
+                out.append(p)
+                return target
+
+            with self.subTest(given=given[:20]), \
+                    mock.patch.object(fsops, "WINDOWS", True), \
+                    mock.patch.object(os.path, "abspath", side_effect=fake_abspath), \
+                    mock.patch.object(os.path, "realpath", side_effect=fake_realpath):
+                got = fsops.resolve_root(given)
+            self.assertEqual(seen_abs, [given])
+            self.assertEqual(seen_real, [pathrules.win_long_path(abs_given)])
+            self.assertEqual(got, want)
 
 
 class HandleCases:
@@ -1171,6 +1208,33 @@ class AtomicWriteTest(unittest.TestCase):
         self.assertEqual(chmods[0][1], 0o444)
         self.assertTrue(chmods[1][1] & stat.S_IWRITE)
         self.assertEqual(os.listdir(self.tmp), ["keep.txt"])
+
+    def test_windows_sets_mtime_before_mode(self):
+        target = os.path.join(self.tmp, "ro.txt")
+        order = []
+        real_utime, real_chmod = os.utime, os.chmod
+
+        def track_utime(p, times):
+            order.append("utime")
+            real_utime(p, times)
+
+        def track_chmod(p, m):
+            order.append(("chmod", m))
+            real_chmod(p, m)
+
+        with mock.patch.object(fsops, "WINDOWS", True), \
+                mock.patch.object(fsops.os, "utime", track_utime), \
+                mock.patch.object(fsops.os, "chmod", track_chmod):
+            fsops.atomic_write(target, b"ok", mode=0o444, mtime=1700000000)
+        self.addCleanup(os.chmod, target, 0o644)
+        self.assertEqual(order, ["utime", ("chmod", 0o444)])
+
+    def test_proc_exited_noop_on_windows(self):
+        fake = types.SimpleNamespace(returncode=None, pid=1)
+        with mock.patch.object(proc_mod, "WINDOWS", True), \
+                mock.patch.object(proc_mod.os, "waitid", create=True) as waitid:
+            proc_mod.exited(fake, 1)
+        waitid.assert_not_called()
 
 
 class ReadBoundedTest(unittest.TestCase):

@@ -177,7 +177,7 @@ servers `devbox`, `server.example.com`; projects `myapp`, `api`, `web`.
 | what | where | published |
 |---|---|---|
 | how it works now: the rules, each with a one-line reason | `DESIGN.md`, edited in place when something changes; no dates, no milestone names, no "as built" notes; not the wording of messages (the code and tests hold it; the lines DESIGN.md lists under "Stable" are the exception), not measurements or where a fact came from (CHANGELOG) | yes |
-| a piece of work being planned: steps, open questions, review notes | a local plan file (listed in `.git/info/exclude`), deleted when the work ships; **never committed** | no |
+| a piece of work being planned: steps, open questions, review notes | a local plan file (`PLAN.md`, listed in `.gitignore`), deleted when the work ships; **never committed** | no |
 | what shipped in each version, and what was checked on which OS, marked measured or inferred | `CHANGELOG.md` | yes |
 | why one change was made | its commit message | yes |
 | a lesson from a mistake | only the rule it produced, in DESIGN.md or the guide, with a one-line reason; the story goes | – |

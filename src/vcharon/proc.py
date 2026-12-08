@@ -49,6 +49,8 @@ def leads_group(proc):
 
 def exited(proc, timeout):
     """Waits up to timeout seconds for the child to exit, without reaping it."""
+    if WINDOWS:
+        return
     until = time.monotonic() + timeout
     while proc.returncode is None:
         try:

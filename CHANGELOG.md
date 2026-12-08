@@ -13,15 +13,17 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   from 60 s) for the downloaded binary's `--version` check; `install.sh` strips leading `V` as
   well as `v` from release tags and accepts `./vcharon` tar members as well as `vcharon`;
   `install.ps1` sweeps stale `.vcharon-install-*` temp folders once an hour old (matching
-  `update.STALE_AFTER`) while `vcharon.exe` is in place, preserving active installs and recovery
-  folders left after a half-done swap. `SKILL.md` lists Antigravity alongside Claude Code, Codex
-  and OpenCode and notes that CLI-specific guide topics apply when the CLI has one.
+  `update.STALE_AFTER`) while `vcharon.exe` is in place as a best-effort pass (preserving active
+  installs and recovery folders left after a half-done swap), guards HTTP error and release-tag
+  reads under PowerShell StrictMode, and waits after killing a timed-out `--version` check before
+  removing its temp folder. `SKILL.md` lists Antigravity alongside Claude Code, Codex and OpenCode
+  and notes that CLI-specific guide topics apply when the CLI has one.
 - Wire protocol bumped to 5 (`doctor` / `doctor --json` report `protocol: 5`): replaced the generic
   plugin registry and stringified option round-trips with typed `SourceConfig`/`SinkConfig`
   payloads (`source.doctor` / `sink.doctor`, `source.plan`, `sink.check`). Existing `vcharon.ini`,
   `channels.d/*.ini`, and saved `state/*.json` fingerprints remain compatible with zero resets.
-  On Windows, `vcharon doctor` and source planning now resolve `from.path` and `to.path` with
-  `\\?\` long-path prefixes when checking directories over 260 characters.
+  On Windows, `vcharon doctor`, source planning, and root symlink resolution now apply `\\?\`
+  long-path prefixes when handling directories over 260 characters.
 - `vcharon sync C --allow-deletes` lifts the 500 `max_deletes` safety cap for that single run's
   `up` and `down` without editing `channels.d/*.ini` or invalidating saved state (refused with
   `--repeat` and `--reset`). A channel sync hitting `too_many_deletes` now prints a `fix:` line

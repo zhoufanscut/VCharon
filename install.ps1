@@ -32,9 +32,13 @@
     # connection). PowerShell 5.1 throws a WebException and 7 an HttpResponseException; both
     # carry a Response whose StatusCode is an HttpStatusCode.
     function Get-HttpStatus($failure) {
-        $response = $failure.Exception.Response
-        if ($null -eq $response) { return 0 }
-        try { return [int]$response.StatusCode } catch { return 0 }
+        try {
+            $response = $failure.Exception.Response
+            if ($null -eq $response) { return 0 }
+            return [int]$response.StatusCode
+        } catch {
+            return 0
+        }
     }
 
     # Move-Item, tried 5 times 0.5 s apart: antivirus often holds a new file for a moment.
@@ -84,20 +88,25 @@
     # vcharon --update's STALE_AFTER. Runs only while $dest exists, so a recovery work folder
     # kept after a half-done swap is never deleted.
     function Remove-StaleWork($dir, $dest) {
-        if (-not (Test-Path -LiteralPath $dest)) { return }
-        $cutoff = [System.DateTime]::UtcNow.AddSeconds(-$StaleAfterSeconds)
-        $items = @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)
-        foreach ($one in $items) {
-            if ($null -eq $one) { continue }
-            if (-not $one.Name.StartsWith('.vcharon-install-',
-                    [System.StringComparison]::Ordinal)) {
-                continue
+        try {
+            if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { return }
+            $cutoff = [System.DateTime]::UtcNow.AddSeconds(-$StaleAfterSeconds)
+            $items = @(Get-ChildItem -LiteralPath $dir -Directory -Force `
+                -ErrorAction SilentlyContinue)
+            foreach ($one in $items) {
+                if ($null -eq $one) { continue }
+                if (-not $one.Name.StartsWith('.vcharon-install-',
+                        [System.StringComparison]::Ordinal)) {
+                    continue
+                }
+                if ($one.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                if ((Get-LastTouchedUtc $one.FullName) -le $cutoff) {
+                    Remove-Item -LiteralPath $one.FullName -Recurse -Force `
+                        -ErrorAction SilentlyContinue
+                }
             }
-            if ($one.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
-            if ((Get-LastTouchedUtc $one.FullName) -le $cutoff) {
-                Remove-Item -LiteralPath $one.FullName -Recurse -Force `
-                    -ErrorAction SilentlyContinue
-            }
+        } catch {
+            # best effort: stale temp-folder cleanup never fails an install
         }
     }
 
@@ -136,7 +145,12 @@
         Write-Host "Fetching the latest release from $ApiUrl ..."
         $release = Invoke-RestMethod -Uri $ApiUrl -UseBasicParsing `
             -Headers @{ 'User-Agent' = 'vcharon-install' }
-        $tag = [string]$release.tag_name
+        $tagProp = if ($null -ne $release) {
+            $release.PSObject.Properties['tag_name']
+        } else {
+            $null
+        }
+        $tag = if ($null -ne $tagProp) { [string]$tagProp.Value } else { '' }
         if (-not $tag) { throw 'could not read the latest release''s tag' }
         $version = $tag -replace '^[vV]', ''
         $url = "$DownloadRoot/$tag/$Asset"
@@ -239,6 +253,7 @@
                             }
                     } catch { }
                     try { $proc.Kill() } catch { }
+                    try { $proc.WaitForExit(5000) | Out-Null } catch { }
                     $got = "(no answer in $($VersionTimeoutMs / 1000) s)"
                 }
             } catch { $got = '' }

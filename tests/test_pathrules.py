@@ -196,6 +196,7 @@ class WindowsPathTest(unittest.TestCase):
             (("C:\\", ()), "\\\\?\\C:\\"),
             (("\\\\srv\\share\\x", ("a",)), "\\\\?\\UNC\\srv\\share\\x\\a"),
             (("\\\\?\\C:\\x", ("a",)), "\\\\?\\C:\\x\\a"),
+            (("\\\\?\\C:/x/y", ("a",)), "\\\\?\\C:\\x\\y\\a"),
             (("C:/work/sub/../x", ()), "\\\\?\\C:\\work\\x"),
         ]
         for args, want in cases:

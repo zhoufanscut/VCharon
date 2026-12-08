@@ -957,7 +957,7 @@ class WatchCase(unittest.TestCase):
 
     def post(self, folder, n, title, to="@debian", name=None, file="RESULTS.md",
              when="2026-10-01 09:00", root=None):
-        """Appends one entry, as mailbox_post.py writes it, by name (folder's member unless
+        """Appends one entry, as mailbox/post.py writes it, by name (folder's member unless
         given) to folder/file."""
         path = os.path.join(self.tree if root is None else root, folder, *file.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1192,7 +1192,7 @@ class StreamCase(WatchCase):
         self.slept = []
 
     def entry(self, folder, n, title, to="@windows", file="RESULTS.md"):
-        """("append", path, text): an entry, as mailbox_post.py writes it, for a child to add."""
+        """("append", path, text): an entry, as mailbox/post.py writes it, for a child to add."""
         path = os.path.join(self.tree, folder, file)
         # the folder now, the file only when the child appends: the start sees no file
         os.makedirs(os.path.dirname(path), exist_ok=True)

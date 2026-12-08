@@ -55,7 +55,7 @@ loaded; not yet worked out.
 6. "Copy this log folder to devbox with scp"
 7. "Write a mail merge script for these addresses"
 8. "Add a mailbox icon to the game's UI"
-9. "Fix the failing test in tests/test_channel.py"
+9. "Fix the failing test in tests/test_channel_join.py"
 10. "Explain the watcher's design in DESIGN.md"
 11. "Close the channel in this Go worker pool once every job is sent" (a Go `chan`)
 12. "Why does my Rust mpsc channel never close?"

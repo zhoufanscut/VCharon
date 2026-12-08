@@ -1005,6 +1005,41 @@ class PathDoctorTest(unittest.TestCase):
         self.assertEqual(p.identity["path"], long_dir)
         self.assertEqual(p.identity["kind"], "dir")
 
+    def test_windows_plan_realpath_uses_long_path(self):
+        long_link = "C:\\" + "\\".join("d%02d-%s" % (i, "x" * 60) for i in range(5))
+        plain_target = "C:\\real\\" + "y" * 260
+        long_target = pathrules.win_long_path(plain_target)
+        real_stat = os.stat(self.tmp)
+        for resolved in (long_target, plain_target):
+            seen_real, seen_stat, seen_dir = [], [], []
+
+            def fake_realpath(p, target=resolved, out=seen_real):
+                out.append(p)
+                return target
+
+            def fake_stat(p, out=seen_stat):
+                out.append(p)
+                return real_stat
+
+            def fake_plan_dir(real, name, abs_path, full, out=seen_dir):
+                out.append((real, abs_path))
+                return [], {}, []
+
+            src = source.PathSource(plan.Ctx("local", home="C:\\home", osn="windows"),
+                                    source.SourceConfig(path=long_link))
+            self.addCleanup(src.close)
+            with self.subTest(resolved=resolved[:10]), \
+                    mock.patch.object(fsops, "WINDOWS", True), \
+                    mock.patch.object(os.path, "abspath", lambda p: p), \
+                    mock.patch.object(os.path, "realpath", side_effect=fake_realpath), \
+                    mock.patch.object(os, "stat", side_effect=fake_stat), \
+                    mock.patch.object(source.PathSource, "_plan_dir", side_effect=fake_plan_dir):
+                p = src.plan(None)
+            self.assertEqual(seen_real, [pathrules.win_long_path(long_link)])
+            self.assertEqual(seen_stat, [long_target])
+            self.assertEqual(seen_dir, [(plain_target, long_link)])
+            self.assertEqual(p.identity["path"], long_link)
+
 
 if __name__ == "__main__":
     unittest.main()
