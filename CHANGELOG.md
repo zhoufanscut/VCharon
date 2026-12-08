@@ -7,7 +7,10 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
-## Unreleased
+## 0.10.0rc1 — 2026-12-08
+
+The first release candidate for 0.10.0, a GitHub pre-release: `vcharon --update --rc` on 0.9.3
+offers it; a plain `--update` on 0.9.3 doesn't.
 
 - Installers aligned with `vcharon --update`: `install.sh` and `install.ps1` now allow 90 s (up
   from 60 s) for the downloaded binary's `--version` check; `install.sh` strips leading `V` as
@@ -69,7 +72,6 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
     totals; local lobby joins apply over-limit read skips consistently; invalid `create`/`join`
     flags fail before printing the other-membership note; and SSH session shutdown and malformed
     reply handling avoid hangs and follow-up RPCs on desynchronized sessions.
-
 - `vcharon skill install` adds `--agy` for Antigravity's global skill path
   (`~/.gemini/config/skills/vcharon/SKILL.md`), tracked by `doctor`, stale-skill notes and
   `--update` alongside Claude Code and Codex. With no agent flag, `vcharon skill install` now
@@ -77,6 +79,16 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   folders; pass `--claude`, `--codex` or `--agy` to create an agent's folder. Stale-skill notes
   with three stale copies join paths as `<p1>, <p2> and <p3>`. To adapt: pass `--claude`,
   `--codex` or `--agy` when creating a skill folder that does not exist yet.
+
+Checked: the unit suite on Linux (measured, Python 3.13.5: 1901 tests — 1864 OK, 37 skipped,
+run via `tests/parallel.py` plus the 3 orphan-reaping tests after the version change, and run
+serially as CI on the pre-fix tree before the 2-file test-harness adjustment) and Ruff. CI
+before the version change passed on Linux, macOS and Windows with Python 3.13 and 3.14, Ruff,
+and its real-SSH job on Linux (measured).
+
+Not run on this build: local PyInstaller binary build and smoke test (verified on Linux, macOS
+and Windows by `release.yml`), and the interactive multi-OS + SSH live agent round (planned on
+0.10.0rc1 before 0.10.0).
 
 ## 0.9.3 — 2026-11-11
 
