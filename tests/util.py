@@ -30,6 +30,7 @@ from vcharon import (
     channel_cmd,
     charter,
     cli,
+    command,
     config,
     doctor,
     entries,
@@ -217,18 +218,18 @@ class FakeSshCase(unittest.TestCase):
             else:
                 names.append(arg)
         out, err = io.StringIO(), io.StringIO()
-        run = cli._Run()
+        run = command.Run()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli._guarded(lambda: sync.run_jobs(names, run=run, **kw), run)
+            code = command.guarded(lambda: sync.run_jobs(names, run=run, **kw), run)
         return code, out.getvalue(), err.getvalue()
 
     def reset_job(self, name, verbose=False):
         """vcharon sync C --reset's work for the job name, in this process: (exit code, stdout,
         stderr)."""
         out, err = io.StringIO(), io.StringIO()
-        run = cli._Run()
+        run = command.Run()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli._guarded(lambda: sync._reset(name, verbose, run), run)
+            code = command.guarded(lambda: sync._reset(name, verbose, run), run)
         return code, out.getvalue(), err.getvalue()
 
     def write_record(self, channel, name, leader, ssh="fake-dest", remote="vcharon_mailbox",

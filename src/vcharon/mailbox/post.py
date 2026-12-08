@@ -72,10 +72,7 @@ RESULTS_FILE = "RESULTS.md"
 STEPS_FILE = "STEPS.md"
 
 
-_OSES = (("darwin", "macOS"), ("windows", "Windows"))
-
-
-def _twins_in(folder, name, fold):
+def _twins_in(folder, name):
     """(whether name is in folder, the other names in it that are name on macOS or Windows,
     the OS names that fold them together). A folder that can't be listed has none: the write
     then fails or works on its own."""
@@ -83,16 +80,16 @@ def _twins_in(folder, name, fold):
         names = os.listdir(folder)
     except OSError:
         return False, [], ""
-    others = []
+    others = set()
     osns = set()
-    for other in sorted(names):
-        if other == name:
-            continue
-        hit = [osn for osn, _ in _OSES if fold(other, osn) == fold(name, osn)]
-        if hit:
-            others.append(other)
-            osns.update(hit)
-    return name in names, others, " and ".join(shown for osn, shown in _OSES if osn in osns)
+    for group, who in pathrules.case_twins(set(names) | {name}):
+        if name in group:
+            others.update(o for o in group if o != name)
+            for osn, shown in pathrules.FOLDING_OSES:
+                if shown in who:
+                    osns.add(osn)
+    on = " and ".join(shown for osn, shown in pathrules.FOLDING_OSES if osn in osns)
+    return name in names, sorted(others), on
 
 
 def _listed(names):
@@ -103,9 +100,8 @@ def twin(path):
     """("refuse", line), ("note", line) or None, for path's name and its folder's name
     against the other names next to them, as macOS or Windows compare names (vcharon's
     pathrules.fold): a client there would refuse the tree (DESIGN, "Path rules" collisions)."""
-    fold = pathrules.fold
     folder, name = os.path.split(os.path.abspath(path))
-    there, others, on = _twins_in(folder, name, fold)
+    there, others, on = _twins_in(folder, name)
     if others:
         if there or len(others) > 1:
             # the twins exist already: pointing at one of them would leave the other in place
@@ -116,7 +112,7 @@ def twin(path):
     parent, dname = os.path.split(folder)
     if not dname:
         return None
-    there, others, on = _twins_in(parent, dname, fold)
+    there, others, on = _twins_in(parent, dname)
     if not others:
         return None
     shown = sorted([dname + "/"] + [o + "/" for o in others])
@@ -139,17 +135,10 @@ def twin(path):
 def leader_of(own):
     """The leader MEMBER.md in the own folder names (its leader: line), or None."""
     try:
-        found = entries.parse_file(os.path.join(own, entries.MEMBER_FILE))
+        text = entries.read_text(os.path.join(own, entries.MEMBER_FILE))
     except OSError:
         return None
-    for key, value in (found[0].header if found else []):
-        if key == "leader":
-            return value
-    return None
-
-
-def _same(a, b):
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    return entries.header_of(text, os.path.basename(os.path.normpath(own)), 1).get("leader")
 
 
 def member_of_tree(own):
@@ -158,7 +147,7 @@ def member_of_tree(own):
     folder). This box's copy of another member's folder holds a MEMBER.md too, so the walk up
     alone would post as that member."""
     tree = os.path.dirname(own)
-    if not _same(os.path.dirname(tree), os.path.expanduser(platform.joined_dir())):
+    if not platform.same_file(os.path.dirname(tree), os.path.expanduser(platform.joined_dir())):
         return None
     return os.path.basename(tree).partition(".")[2] or None
 

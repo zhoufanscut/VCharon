@@ -276,5 +276,23 @@ class LockTest(EntriesCase):
         self.assertEqual(found, ["MEMBER.md", "RESULTS.md"])
 
 
+class EntryHeaderTest(unittest.TestCase):
+    def test_first_value_wins_and_header_of_matches_id(self):
+        text = (
+            "## 2026-10-01 09:00:00 \u2014 mac-a#1 \u2014 member\n"
+            "to: @lead\n"
+            "leader: lead-first\n"
+            "leader: lead-second\n"
+            "box: mac\n"
+            "\n"
+            "body\n"
+        )
+        parsed = entries.parse(text)
+        self.assertEqual(entries.entry_header(parsed[0]), {"leader": "lead-first", "box": "mac"})
+        self.assertEqual(entries.header_of(text, "mac-a", 1),
+                         {"leader": "lead-first", "box": "mac"})
+        self.assertEqual(entries.header_of(text, "mac-a", 2), {})
+
+
 if __name__ == "__main__":
     unittest.main()

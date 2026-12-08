@@ -17,7 +17,7 @@ import types
 import unittest
 from unittest import mock
 
-from vcharon import channel_cmd, cli, entries, platform, plugin
+from vcharon import channel_cmd, cli, command, entries, fsops, platform, plugin
 from vcharon.mailbox import post as post_mod
 from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
@@ -323,7 +323,7 @@ class PostTest(PostCase):
 
     def test_no_body_on_a_terminal(self):
         # never a wait for a body typed on the terminal
-        with mock.patch.object(cli, "_stdin_is_terminal", return_value=True):
+        with mock.patch.object(command, "stdin_is_terminal", return_value=True):
             code, out, err = self.post(body=None)
         self.assertEqual((code, out), (3, ""))
         self.assertEqual(err.splitlines()[:2], [
@@ -332,7 +332,7 @@ class PostTest(PostCase):
             "(<<'EOF')"])
         self.assertFalse(os.path.exists(self.file))
         # --body is fine there
-        with mock.patch.object(cli, "_stdin_is_terminal", return_value=True):
+        with mock.patch.object(command, "stdin_is_terminal", return_value=True):
             self.assertEqual(self.post()[0], 0)
 
     def test_twins_are_refused(self):
@@ -480,7 +480,8 @@ class PostTest(PostCase):
 
         with mock.patch.object(entries, "REPLACE_PAUSE", 0), \
                 mock.patch.object(entries, "fsops", types.SimpleNamespace(
-                    WINDOWS=True, in_shared=lambda path: False)), \
+                    WINDOWS=True, in_shared=lambda path: False,
+                    atomic_write=fsops.atomic_write)), \
                 mock.patch.object(entries.os, "replace", replace):
             code, _out, err = self.post("--title", "second", body="c")
         self.assertEqual(code, 0, err)

@@ -35,9 +35,8 @@ from . import (
     state,
 )
 from . import run as engine
-from .command import _guarded, _Run, _say, load_config
+from .command import Run, guarded, load_config, say
 from .log import HeldLog, Log
-from .mailbox import watch as watch_mod
 from .plugins import path as path_plugin
 from .proto import VCharonError
 
@@ -46,12 +45,14 @@ LIST_MAX = 50
 
 
 def run_jobs(names, full=False, dry_run=False, repeat=None, allow_deletes=False,
-             verbose=False, run=None, held=None):
+             verbose=False, run=None, held=None, quiet=False):
     """The jobs named, as vcharon sync runs a section's two (_run_job); its exit code. Errors
-    are raised, for the caller's _guarded. held: a _Held that takes the console lines."""
+    are raised, for the caller's guarded. held: a _Held that takes the console lines. quiet:
+    suppresses console lines (for run_quiet)."""
     args = argparse.Namespace(job=list(names), full=full, dry_run=dry_run, repeat=repeat,
-                              allow_deletes=allow_deletes, verbose=verbose, held=held)
-    return _run_job(args, run if run is not None else _Run())
+                              allow_deletes=allow_deletes, verbose=verbose, held=held,
+                              quiet=quiet)
+    return _run_job(args, run if run is not None else Run())
 
 
 class _Held:
@@ -67,37 +68,40 @@ class _Held:
 
     def say(self, line):
         if self.lines is None:
-            _say(line)
+            say(line)
         else:
             self.lines.append(line)
 
     def release(self):
         lines, self.lines = self.lines or [], None
         for line in lines:
-            _say(line)
+            say(line)
 
     def summary(self, seconds):
         """The one line, then the sync's notes, which say what the counts don't (a member
         left out for its size)."""
         sides = ["%s %d written%s" % (side, written, ", %d deleted" % deleted if deleted else "")
                  for side, written, deleted in self.done]
-        _say("  synced: %s  (%.1f s)" % ("; ".join(sides), seconds))
+        say("  synced: %s  (%.1f s)" % ("; ".join(sides), seconds))
         for line in self.lines or []:
             if line.startswith("  note "):
-                _say(line)
+                say(line)
         self.lines = None
 
 
 def _console(args):
-    """How a sync's lines reach the console: as they come, or into join's or create's _Held."""
-    return _say if args.held is None else args.held.say
+    """How a sync's lines reach the console: suppressed when quiet, as they come, or into
+    join's or create's _Held."""
+    if getattr(args, "quiet", False):
+        return lambda line: None
+    return say if args.held is None else args.held.say
 
 
 def sync_section(section, full=False, verbose=False, brief=False):
     """A sync of the channel section, in this process, as vcharon sync would show it: join's
     and create's first sync, leave's last one. Its exit code. brief (join's and create's, but
     not with -v): one line on success, all of it on a failure."""
-    run = _Run()
+    run = Run()
     held = _Held() if brief and not verbose else None
     started = time.monotonic()
 
@@ -105,18 +109,31 @@ def sync_section(section, full=False, verbose=False, brief=False):
         try:
             return run_jobs([section], full=full, verbose=verbose, run=run, held=held)
         except BaseException:
-            # before _guarded's error block, in the order vcharon sync prints them
+            # before guarded's error block, in the order vcharon sync prints them
             if held is not None:
                 held.release()
             raise
 
-    code = _guarded(sync, run)
+    code = guarded(sync, run)
     if held is not None:
         if code == 0:
             held.summary(time.monotonic() - started)
         else:
             held.release()
     return code
+
+
+def run_quiet(job):
+    """Runs one job in this process without writing to stdout or stderr; returns
+    (exit_code, error_code, message, hint, log_path), with the last four None on success."""
+    run = Run()
+    run.out = []
+    code = guarded(lambda: run_jobs([job], run=run, quiet=True), run)
+    if code == 0:
+        return 0, None, None, None, None
+    if run.last_error is not None:
+        return (code,) + run.last_error
+    return code, None, None, None, None
 
 
 PULL_HINT = ("the vcharon on the server may be broken, or the server compromised; nothing was "
@@ -174,10 +191,6 @@ def pull_guard(path):
 size_text = charter.size_text
 
 
-def _counted(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
-
-
 def _listing(say, items):
     for item in items[:LIST_MAX]:
         say("          %s" % item)
@@ -194,8 +207,8 @@ def _summary(say, p, checked, dry_run, job=False, full=False):
     if job and not p.entries:
         say("  nothing to do")
     else:
-        line = "  put     %s, %s (%s)" % (_counted(len(files), "file"),
-                                          _counted(len(puts) - len(files), "dir"),
+        line = "  put     %s, %s (%s)" % (proto.counted(len(files), "file"),
+                                          proto.counted(len(puts) - len(files), "dir"),
                                           size_text(sum(e.size for e in files)))
         if full:
             line += ", %d already there" % len(checked.have)
@@ -279,8 +292,8 @@ class _JobRun:
     job: config.Job
     log: Log
     shown: tuple          # the source's and the sink's side_text
-    # its error block's side of _Run: its log, its done line, its first error line
-    errors: _Run = dataclasses.field(default_factory=_Run)
+    # its error block's side of Run: its log, its done line, its first error line
+    errors: Run = dataclasses.field(default_factory=Run)
     started: float = 0.0
     # "ok", "failed" or "skipped" once it has ended, with its exit code
     status: str = None
@@ -347,8 +360,9 @@ def _run_job(args, run):
         shown = (side_text(job, job.source, "source"), side_text(job, job.sink, "sink"))
         log.info("job %s: from %s %s, to %s %s"
                  % (job.name, job.from_text, shown[0], job.to_text, shown[1]))
-        errors = _Run()
+        errors = Run()
         errors.log = log
+        errors.out = run.out
         # With several jobs, a job's console ERROR line names it; one job's is as ever.
         if len(jobs) > 1:
             errors.job_name = job.name
@@ -356,7 +370,7 @@ def _run_job(args, run):
     if args.held is not None:
         # join's and create's held lines show nothing until the sync ends: a sync that hangs
         # or is killed must not look like a silent command
-        _say("  syncing with %s …" % jobs[0].ssh)
+        say("  syncing with %s …" % jobs[0].ssh)
     if args.repeat is not None:
         return _repeat(args, run, todo)
     locks = []
@@ -378,7 +392,7 @@ def _run_job(args, run):
         with contextlib.ExitStack() as stack:
             for i, jr in enumerate(todo):
                 if conn.broke is not None:
-                    _skip(args, jr, conn)
+                    _skip(jr, conn, _console(args))
                     continue
                 run.log = jr.log
                 jr.started = mark
@@ -387,6 +401,10 @@ def _run_job(args, run):
     finally:
         for lock in locks:
             lock.release()
+    for jr in todo:
+        if jr.errors.last_error is not None:
+            run.last_error = jr.errors.last_error
+            break
     code = next((jr.code for jr in todo if jr.code), 0)
     if len(todo) == 1:
         return code
@@ -402,14 +420,31 @@ def _run_job(args, run):
     return code
 
 
-def _skip(args, jr, conn):
+def _skip(jr, conn, say):
     """A job whose connection broke under an earlier job: one line, and the exit code of the
     failure that broke it."""
     line = "vcharon: %s  skipped: the connection to %s broke" % (jr.name, jr.job.ssh)
-    _console(args)(line)
+    say(line)
     jr.log.info(line)
     jr.status = "skipped"
     jr.code = conn.broke.exit_code if isinstance(conn.broke, VCharonError) else 1
+
+
+def _note_broke(conn, err):
+    if conn.session is not None and not _still_usable(conn.session, err):
+        conn.broke = err
+
+
+def _record_failure(jr, err, trace):
+    jr.status = "failed"
+    if isinstance(err, VCharonError):
+        jr.errors.show_error(err)
+        jr.code = err.exit_code
+    else:
+        jr.errors.log_line("error", trace)
+        jr.errors.show_error(VCharonError("internal", "%s: %s" % (type(err).__name__, err)),
+                             logged=True)
+        jr.code = 1
 
 
 # --- vcharon sync --repeat ---
@@ -483,14 +518,14 @@ def _repeat(args, run, todo):
     every round; rounds until stdin ends (exit 0, after the round under way) or a round's
     error breaks the connection (exit with that round's code). Between rounds it waits
     SECONDS from the end of a round."""
-    if watch_mod.WATCH_ENV in os.environ:
+    if channels.WATCH_ENV in os.environ:
         # a watcher's own streaming child: the watcher stops it (stdin, then SIGTERM) and
         # tells a SIGTERM from outside by its silent exit (DESIGN, "The watcher in a
         # channel"), so neither signal prints an EXIT line here
-        return _repeat_rounds(args, run, todo, _say)
-    say = run.noting_exit(_say)
-    with run.stoppable(say):
         return _repeat_rounds(args, run, todo, say)
+    out = run.noting_exit(say)
+    with run.stoppable(out):
+        return _repeat_rounds(args, run, todo, out)
 
 
 def _repeat_rounds(args, run, todo, say):
@@ -551,7 +586,7 @@ def _round(args, todo, conn, stack):
     idle = True
     for jr in todo:
         jr.log = HeldLog(jr.real_log)
-        jr.errors = _Run()
+        jr.errors = Run()
         jr.errors.log = jr.log
         jr.errors.out = out
         # named, as with several jobs: the watcher's error keys read the name
@@ -579,11 +614,7 @@ def _repeat_one(args, jr, conn, stack):
     a failed one's error block goes to the round's lines. Returns whether its plan had
     entries."""
     if conn.broke is not None:
-        line = "vcharon: %s  skipped: the connection to %s broke" % (jr.name, jr.job.ssh)
-        jr.errors.out.append(line)
-        jr.log.info(line)
-        jr.status = "skipped"
-        jr.code = conn.broke.exit_code if isinstance(conn.broke, VCharonError) else 1
+        _skip(jr, conn, jr.errors.out.append)
         return False
     try:
         lock = state.lock(jr.name)
@@ -603,24 +634,15 @@ def _repeat_one(args, jr, conn, stack):
     try:
         eng, done = _run_one(args, jr, conn, stack)
     except BrokenPipeError:
-        # stdout's reader is gone: no job's error, the whole command's (_guarded)
+        # stdout's reader is gone: no job's error, the whole command's (guarded)
         raise
     except Exception as e:
         if (not isinstance(e, VCharonError) and conn.watchdog is not None
                 and conn.watchdog.after_crash()):
-            # maybe a read of the swapped binary: _guarded's EXIT updated, not a round's error
+            # maybe a read of the swapped binary: guarded's EXIT updated, not a round's error
             raise
-        if conn.session is not None and not _still_usable(conn.session, e):
-            conn.broke = e
-        jr.status = "failed"
-        if isinstance(e, VCharonError):
-            jr.errors.show_error(e)
-            jr.code = e.exit_code
-        else:
-            jr.errors.log_line("error", traceback.format_exc())
-            jr.errors.show_error(VCharonError("internal", "%s: %s" % (type(e).__name__, e)),
-                                 logged=True)
-            jr.code = 1
+        _note_broke(conn, e)
+        _record_failure(jr, e, traceback.format_exc())
         return True
     finally:
         lock.release()
@@ -647,27 +669,18 @@ def _one_job(args, jr, conn, stack, last):
     try:
         eng, done = _run_one(args, jr, conn, stack)
     except BrokenPipeError:
-        # stdout's reader is gone: no job's error, the whole command's (_guarded)
+        # stdout's reader is gone: no job's error, the whole command's (guarded)
         raise
     except Exception as e:  # noqa: BLE001
         error, trace = e, traceback.format_exc()
-        if conn.session is not None and not _still_usable(conn.session, e):
-            conn.broke = e
+        _note_broke(conn, e)
     if last or conn.broke is not None:
         # Says bye (when the helper is in step) and stops ssh.
         stack.close()
     if error is not None:
-        jr.status = "failed"
         if args.held is not None:
             args.held.release()
-        if isinstance(error, VCharonError):
-            jr.errors.show_error(error)
-            jr.code = error.exit_code
-        else:
-            jr.errors.log_line("error", trace)
-            jr.errors.show_error(VCharonError("internal", "%s: %s" % (type(error).__name__, error)),
-                                 logged=True)
-            jr.code = 1
+        _record_failure(jr, error, trace)
         return
 
     console = _console(args)
@@ -839,12 +852,12 @@ def _run_one(args, jr, conn, stack):
     if saved is not None and saved.fingerprint != fingerprint:
         raise VCharonError("state_mismatch", state.config_changed(job), hint)
 
-    # --repeat prints only a round's errors and its ROUND line; the log keeps the rest
-    quiet = args.repeat is not None
+    # --repeat and quiet runs print nothing for progress; the log keeps the rest
+    silent = args.repeat is not None or getattr(args, "quiet", False)
     console = _console(args)
 
-    def say(line):
-        if not quiet:
+    def _emit(line):
+        if not silent:
             console(line)
         log.info(line)
 
@@ -853,19 +866,19 @@ def _run_one(args, jr, conn, stack):
                                   ("allow deletes", allow_deletes)) if on]
     # a local side's home as ~; a remote side is the server's path, which the client's home
     # doesn't name (a mailbox's is spelled from ~ already)
-    say("vcharon: %s  %s -> %s%s" % (name, platform.tilde(shown[0]), platform.tilde(shown[1]),
-                                     "  (%s)" % ", ".join(mode) if mode else ""))
+    _emit("vcharon: %s  %s -> %s%s" % (name, platform.tilde(shown[0]), platform.tilde(shown[1]),
+                                       "  (%s)" % ", ".join(mode) if mode else ""))
     # the sink binding, once the check has passed
     bound = []
     session = _session(conn, stack, jr)
     machine = conn.machine
     # Every job has a remote end, and its state is tied to that server (DESIGN, "hello"), which
     # must be Linux.
-    state.need_linux({"os": conn.os}, job.ssh, state.LINUX_HINT % job.ssh)
+    ssh.need_linux({"os": conn.os}, job.ssh, ssh.LINUX_HINT % job.ssh)
     if not machine:
         raise VCharonError("state_mismatch", "the server %s has no machine id, so vcharon can't "
                            "tie the state of %s to it" % (job.ssh, name),
-                           state.NO_MACHINE_HINT)
+                           ssh.NO_MACHINE_HINT)
 
     def after_plan(p):
         if saved is not None and p.identity != saved.identity:
@@ -884,7 +897,7 @@ def _run_one(args, jr, conn, stack):
                                "target: %s, now %s"
                                % (name, _dumps(saved.sink), _dumps(binding)), hint)
         bound.append(binding)
-        _summary(say, p, checked, args.dry_run, job=True, full=args.full)
+        _summary(_emit, p, checked, args.dry_run, job=True, full=args.full)
 
     down = job.mailbox is not None and name == job.mailbox.section + ".down"
     section = job.mailbox.section if down else None
@@ -913,7 +926,7 @@ def _run_one(args, jr, conn, stack):
         raise
     new = (state.State(fingerprint, eng.plan.identity, bound[0], eng.plan.state, state.now())
            if done is not None else None)
-    if new is not None and quiet and _same_state(saved, new):
+    if new is not None and args.repeat is not None and _same_state(saved, new):
         # --repeat: a round that changed nothing writes nothing, or every round would fsync
         # two files
         new = None
@@ -947,10 +960,10 @@ def _run_one(args, jr, conn, stack):
 
 def _watch_args(down):
     """A channel down's more source.plan args: {"watch": the pace} when a watcher started this
-    sync (watch_mod.WATCH_ENV in its environment), so the server stamps the member's last
+    sync (channels.WATCH_ENV in its environment), so the server stamps the member's last
     watched time; else None. Only a watcher's pull counts: a by-hand sync or a join's pull
     would make a member look watched."""
-    pace = os.environ.get(watch_mod.WATCH_ENV) if down else None
+    pace = os.environ.get(channels.WATCH_ENV) if down else None
     if pace is None or channels.parse_pace(pace) is None:
         return None
     return {"watch": pace}
@@ -1030,12 +1043,10 @@ def _show_state(name, st, why=None):
     print("  source    %s" % ("none" if st.identity is None
                               else platform.tilde_text(_dumps(st.identity))))
     print("  target    %s" % platform.tilde_text(_dumps(st.sink)))
-    source = st.source
-    if isinstance(source, dict) and set(source) == {"sent"} and isinstance(source["sent"], dict):
-        values = list(source["sent"].values())
-        files = sum(1 for v in values if isinstance(v, list))
-        dirs = sum(1 for v in values if v == "d")
-        print("  sent      %s, %s" % (_counted(files, "file"), _counted(dirs, "dir")))
+    counts = state.sent_counts(st)
+    if counts is not None:
+        print("  sent      %s, %s" % (proto.counted(counts[0], "file"),
+                                      proto.counted(counts[1], "dir")))
 
 
 def _reset(name, verbose, run):

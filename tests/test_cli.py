@@ -23,6 +23,7 @@ from vcharon import (
     VERSION,
     bundle,
     cli,
+    command,
     doctor,
     fsops,
     install,
@@ -313,8 +314,8 @@ class CliTest(FakeSshCase):
         self.assertEqual(code, 0)
         verbs = ("key", "doctor", "ping", "list", "create", "join", "leave", "close", "whoami",
                  "post", "read", "watch", "sync")
-        for command in verbs:
-            self.assertIn("\n    %s " % command, out)
+        for verb in verbs:
+            self.assertIn("\n    %s " % verb, out)
         # the exit codes, and one screen
         self.assertIn(cli.EXIT_CODES, out)
         self.assertLessEqual(len(out.splitlines()), 50)
@@ -435,7 +436,7 @@ class ShowErrorTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         log_path = os.path.join(tmp, "logs", "vcharon.log")
         lock = os.path.join(tmp, "state", "x.lock")
-        run = cli._Run()
+        run = command.Run()
         run.out = []
         run.log = Log(log_path)
         err = VCharonError("permission", "%s: Permission denied" % lock, "check %s" % lock)
@@ -461,7 +462,7 @@ class ShowErrorTest(unittest.TestCase):
         log_path = os.path.join(tmp, "logs", "vcharon.log")
         state_dir = os.path.join(tmp, "state")
         short = "~" + state_dir[len(tmp):]
-        run = cli._Run()
+        run = command.Run()
         run.out = []
         run.log = Log(log_path)
         with mock.patch.object(platform, "home", return_value=tmp):
@@ -1321,7 +1322,7 @@ class MultiJobTest(FakeSshCase):
                          ["ERROR %s: state_mismatch: the server fake-dest has no machine id, so "
                           "vcharon can't tie the state of %s to it" % (name, name)
                           for name in "ab"])
-        self.assertIn("  fix: " + platform.runnable(state.NO_MACHINE_HINT), err.splitlines())
+        self.assertIn("  fix: " + platform.runnable(ssh.NO_MACHINE_HINT), err.splitlines())
         self.assertFalse(os.path.exists(state.path("a")))
         self.assertFalse(os.path.exists(state.path("b")))
         self.assertEqual((self.inbox("a"), self.inbox("b")), ({}, {}))

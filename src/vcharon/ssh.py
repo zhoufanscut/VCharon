@@ -25,6 +25,14 @@ QUEUE_BYTES = 16 << 20
 WRITE_CHUNK = 256 << 10
 # How much of the server shell's output before the marker goes to the log.
 JUNK_KEEP = 4096
+# The ceiling for every timeout setting: a day, which no wait needs. Past 2147483 s a wait's
+# milliseconds overflow (communicate() raises OverflowError), and ssh refuses a ConnectTimeout
+# of 2^31 s or more without naming the setting.
+MAX_TIMEOUT = 86400
+# for a server with no machine id, which no job's state can be tied to (DESIGN, "hello")
+NO_MACHINE_HINT = "give the server one (systemd-machine-id-setup, as root)"
+# for a remote end that isn't Linux, with its alias
+LINUX_HINT = "point %s at a Linux server"
 
 _NETWORK = ("Connection refused", "timed out", "Could not resolve", "No route to host",
             "Network is unreachable")
@@ -45,6 +53,22 @@ def check_dest(dest):
     if any(c.isspace() or ord(c) < 32 or 127 <= ord(c) < 160 for c in dest):
         raise VCharonError("config", "the destination %r has whitespace or control characters"
                            % dest, hint=hint)
+
+
+def not_linux(hello, where):
+    """The refusal of a remote end whose helper doesn't run on Linux, or None
+    for a Linux one. A Mac or Windows box has a machine id too, so every place that checks the
+    remote machine id checks this first."""
+    osn = hello.get("os")
+    if osn == "linux":
+        return None
+    return "%s runs %s: only a Linux server is supported as a remote end" % (where, osn)
+
+
+def need_linux(hello, where, hint):
+    message = not_linux(hello, where)
+    if message is not None:
+        raise VCharonError("state_mismatch", message, hint)
 
 
 def ssh_prefix(settings):
@@ -812,8 +836,6 @@ class Session:
 
     def _end_error(self):
         s = self.settings
-        # config imports this module, so it can't be imported at the top
-        from .config import MAX_TIMEOUT
         # at the cap, raising the setting would be refused, so don't advise it
         if self._killed == "idle":
             return VCharonError("timeout", "nothing moved for %d s" % s.idle_timeout,

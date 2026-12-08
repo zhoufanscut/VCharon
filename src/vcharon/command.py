@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import signal
 import sys
@@ -11,15 +12,51 @@ import traceback
 
 from . import config, install, platform, proto
 from .log import Log
-from .mailbox import watch as watch_mod
 from .proto import VCharonError
 
-# a Ctrl-C's exit code, and a SIGTERM's in watch and sync --repeat (_Run.stoppable): the
+# a Ctrl-C's exit code, and a SIGTERM's in watch and sync --repeat (Run.stoppable): the
 # shell's 128 + the signal's number
 EXIT_INTERRUPTED = 130
 EXIT_TERMINATED = 143
+# how every EXIT line starts (exit_line)
+EXIT_PREFIX = "EXIT "
+# Connection failures: a watcher groups these under one key and holds off waking on a blip;
+# post's send treats them and vanished/aborted as transient, waiting for the next sync.
+TRANSPORT_CODES = frozenset(("connect", "timeout", "lost"))
+RETRYABLE_CODES = TRANSPORT_CODES | frozenset(("vanished", "aborted"))
 
-def _guarded(fn, run):
+
+def exit_line(kind, code):
+    """The watcher's last line, `EXIT <kind> (exit <code>)`, and sync --repeat's EXIT updated
+    and orphaned: the code is the process's own, since an agent's tool may report another
+    (DESIGN, "The watcher in a channel"). Readers match on the `EXIT <kind>` start."""
+    return "%s%s (exit %d)" % (EXIT_PREFIX, kind, code)
+
+
+def utf8_output():
+    """Every line in UTF-8, whatever the console's code page (a Windows client's may be 936):
+    a name the code page can't hold must not stop the watch."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def print_json(doc):
+    print(json.dumps(doc, ensure_ascii=False))
+    sys.stdout.flush()
+    return 0
+
+
+def stdin_is_terminal():
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def guarded(fn, run):
     """fn()'s exit code; an error it raises is shown, as every command shows one, and gives
     its exit code."""
     try:
@@ -36,7 +73,7 @@ def _guarded(fn, run):
         return 1
     except KeyboardInterrupt:
         # The session has killed ssh on its way out; a watch has stopped its sync child. A
-        # SIGTERM to watch or sync --repeat arrives as this too (_Run.stoppable), with 143.
+        # SIGTERM to watch or sync --repeat arrives as this too (Run.stoppable), with 143.
         code = run.stop_code or EXIT_INTERRUPTED
         run.log_line("error", "interrupted" if code == EXIT_INTERRUPTED
                      else "stopped by SIGTERM")
@@ -45,7 +82,7 @@ def _guarded(fn, run):
             # their last line, as for every other way they end; not after one they printed
             # already (a stop that came while the watch stopped its child after EXIT change)
             try:
-                run.stop_say(watch_mod.exit_line("interrupted", code))
+                run.stop_say(exit_line("interrupted", code))
             except (OSError, ValueError):
                 # a reader that is gone (a closed pipe) gets none; the line left in stdout's
                 # buffer must not fail Python's own flush at exit, which would change the code
@@ -80,7 +117,7 @@ def _stdout_to_devnull():
         os.close(devnull)
 
 
-class _Run:
+class Run:
     """What the error path needs to know about the run so far."""
 
     def __init__(self):
@@ -94,6 +131,8 @@ class _Run:
         # where the error block goes: stderr, or with vcharon sync --repeat the round's lines,
         # which go to stdout
         self.out = None
+        # (code, message, hint, log_path) of the last error shown; None until one is
+        self.last_error = None
         # a long-running command's check that its code didn't change (install.Watchdog), and
         # how it says EXIT updated; None for the others
         self.watchdog = None
@@ -111,17 +150,17 @@ class _Run:
     def noting_exit(self, out, skip=0):
         """out, noting in exit_said each line that is an EXIT line once its first skip
         characters (a watcher's time and its space) are left out."""
-        def say(line):
-            if line[skip:].startswith(watch_mod.EXIT_PREFIX):
+        def _say(line):
+            if line[skip:].startswith(EXIT_PREFIX):
                 self.exit_said = True
             out(line)
-        return say
+        return _say
 
     @contextlib.contextmanager
     def stoppable(self, say):
         """While watch or sync --repeat runs: a Ctrl-C or, on POSIX, a SIGTERM ends it with
         EXIT interrupted, printed by say once the KeyboardInterrupt has unwound the command
-        (its sync child stopped, its lock released) (_guarded): exit 130 for a Ctrl-C, 143 for
+        (its sync child stopped, its lock released) (guarded): exit 130 for a Ctrl-C, 143 for
         a SIGTERM. So an agent whose tool stops the watcher sees its last line, and output
         that just ends means a kill nothing can catch (DESIGN, "The watcher in a channel").
         The SIGTERM handler is this process's only while the command runs; Windows has no
@@ -135,7 +174,7 @@ class _Run:
             yield
         finally:
             # after a SIGTERM, SIG_IGN stays: a second one must not cut short the EXIT line
-            # (_guarded) or the exit after it
+            # (guarded) or the exit after it
             if installed and self.stop_code is None:
                 signal.signal(signal.SIGTERM, signal.SIG_DFL if before is None else before)
 
@@ -156,8 +195,8 @@ class _Run:
         # sysconfig keeps what it read, so later fix lines import nothing.
         platform.self_command()
         self.watchdog = install.Watchdog(parent=self.parent)
-        self.updated_line = lambda: say(watch_mod.exit_line("updated", install.EXIT_UPDATED))
-        self.orphaned_line = lambda: say(watch_mod.exit_line("orphaned", install.EXIT_ORPHANED))
+        self.updated_line = lambda: say(exit_line("updated", install.EXIT_UPDATED))
+        self.orphaned_line = lambda: say(exit_line("orphaned", install.EXIT_ORPHANED))
         return self.watchdog
 
     def orphaned(self, what):
@@ -190,6 +229,8 @@ class _Run:
         hint = err.hint
         if not hint and err.code == "internal":
             hint = "this is a bug in vcharon; see the log"
+        self.last_error = (err.code, err.message, hint or None,
+                           self.log.path if self.log is not None else None)
         if not logged:
             self.log_line("error", "%s: %s" % (err.code, err.message))
             if hint:
@@ -222,7 +263,7 @@ class _Run:
         sys.stderr.flush()
 
 
-def _say(line):
+def say(line):
     print(line)
     # Show progress before the next slow step, even when stdout is a pipe.
     sys.stdout.flush()

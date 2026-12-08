@@ -1054,6 +1054,7 @@ HINT_VALUES = {
     ('cli.py', 'READ_MISSING_SYNC_HINT', 0): ('game', FLAGS, 'game', FLAGS),
     ('cli.py', 'SEND_LATER_HINT', 0): ('game ' + FLAGS,),
     ('cli.py', 'TOP_HELP', 0): (),
+    ('cli.py', '_send_post.summary', 0): None,  # error message
     ('cli.py', '_setup', 0): (),
     ('cli.py', '_sync', 0): ('game', FLAGS),
     ('config.py', 'BOX_COMMENT', 0): ('linux',),

@@ -29,6 +29,7 @@ from . import (
     pathrules,
     platform,
     plugin,
+    proto,
     skill,
     ssh,
     state,
@@ -494,46 +495,18 @@ def channel_limits(record):
     return charter.check(channel, record, limits_hint=rejoin)
 
 
-def _write_atomic(path, data, temp):
-    """data to path through the temp file temp in the same folder, flushed, then os.replace:
-    a crash leaves the old file or the new one. An OSError is the file system's (a folder
-    that can't be written, a full disk): raised as fsops.error's code and fix, not as a bug."""
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(temp, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        if fsops.WINDOWS:
-            fsops.retry_in_use(os.replace, temp, path, codes=fsops.HELD_CODES)
-        else:
-            os.replace(temp, path)
-    except OSError as e:
-        _remove(temp)
-        raise fsops.error(e, path) from e
-    except BaseException:
-        _remove(temp)
-        raise
-
-
 def write_record(doc):
     path = record_path(doc["channel"], doc["name"])
     keys = RECORD_KEYS + tuple(k for k in (RECORD_KIND, RECORD_SHARED) if k in doc)
     data = json.dumps({k: doc[k] for k in keys},
                       ensure_ascii=False,
                       indent=1).encode("utf-8") + b"\n"
+    folder = records_dir()
     try:
-        fd, temp = tempfile.mkstemp(dir=_made(records_dir()), prefix=".", suffix=".tmp")
-        os.close(fd)
+        os.makedirs(folder, exist_ok=True)
     except OSError as e:
-        # the records folder itself: name it, not the temp file's random name
-        raise fsops.error(e, records_dir()) from e
-    _write_atomic(path, data, temp)
-
-
-def _made(folder):
-    os.makedirs(folder, exist_ok=True)
-    return folder
+        raise fsops.error(e, folder) from e
+    fsops.atomic_write(path, data, prefix=".", wrap_error=True)
 
 
 def _forget_version_note(section):
@@ -603,14 +576,14 @@ def write_section(cfg, section, alias, name, leader, remote_text, limits, kind_=
     path = section_path(cfg, section)
     for key, value in _section_overrides(path, section):
         text += "%s = %s\n" % (key, value)
+    folder = os.path.dirname(path)
     try:
-        folder = _made(os.path.dirname(path))
-        # leading dot: no reader takes it for a section; unique name avoids concurrent collisions
-        fd, temp = tempfile.mkstemp(dir=folder, prefix=".%s." % section, suffix=".ini.tmp")
-        os.close(fd)
+        os.makedirs(folder, exist_ok=True)
     except OSError as e:
-        raise fsops.error(e, os.path.dirname(path)) from e
-    _write_atomic(path, text.encode("utf-8"), temp)
+        raise fsops.error(e, folder) from e
+    # leading dot: no reader takes it for a section
+    fsops.atomic_write(path, text.encode("utf-8"), prefix=".%s." % section,
+                       suffix=".ini.tmp", wrap_error=True)
 
 
 # --- locks ---
@@ -940,10 +913,10 @@ def _where_flag(server, join=False):
 def _need_machine(server):
     if server.ssh is not None:
         # a Mac or Windows root takes local members only
-        state.need_linux({"os": server.os}, server.where, "only a Linux server takes remote "
-                         "members: check the alias")
+        ssh.need_linux({"os": server.os}, server.where, "only a Linux server takes remote "
+                       "members: check the alias")
     if not server.machine:
-        hint = state.NO_MACHINE_HINT
+        hint = ssh.NO_MACHINE_HINT
         if server.ssh is None:
             # this machine: a Mac or Windows box has a hint of its own
             hint = platform.no_machine_hint() or hint
@@ -2083,7 +2056,7 @@ def _first_look(channel, name, section, say, log, created=False, keep=False):
         return watch.first_look(read_record(channel, name), section, created=created,
                                 keep=keep)
     except (OSError, VCharonError) as e:
-        why = (e.strerror or str(e)) if isinstance(e, OSError) else e.message
+        why = proto.why(e)
         log.warn("couldn't save the watcher's snapshot of %s in %s: %s" % (name, channel, why))
         say(platform.runnable(SNAPSHOT_NOT_SAVED % (platform.tilde_text(why), channel,
                                                     name_flags(channel, name))))
@@ -2165,7 +2138,7 @@ def _update_fields(own, name, fields, say, wait=entries.LOCK_WAIT):
     first = [e for e in found if e.name == name and e.number == 1]
     if not first:
         return None
-    header = dict(first[0].header)
+    header = entries.entry_header(first[0])
     wanted = [("agent", fields["agent"])] if fields["agent_given"] else []
     for key, value in wanted + [("vcharon", VERSION)]:
         was = header.get(key)
@@ -2579,27 +2552,10 @@ def _leave_held(args, cfg, record, log, say, close, take, taken):
     name = record["name"]
     kind_ = kinds.of(record)
     section = "%s.%s" % (channel, name)
-    job = cfg.named(section)
-    settings = job[0].settings if job else cfg.settings
     with contextlib.ExitStack() as stack:
-        if record["ssh"] is None:
-            server = _Local(log, _is_shared(record))
-        else:
-            ssh.check_dest(record["ssh"])
-            session = stack.enter_context(ssh.Session(settings, record["ssh"], log))
-            server = _Remote(session, record["ssh"], session.open(), log, _is_shared(record))
+        server = _record_server(cfg, record, log, stack)
         say("vcharon: %s %s  as %s on %s" % ("close" if close else "leave", channel, name,
                                              server.where))
-        # the record's server, compared before any call: leave too, or another server's
-        # missing channel would pass for a gone one
-        _need_machine(server)
-        if server.machine != record["machine"]:
-            raise channels.refused("%s isn't the server %s is on (its machine id is %s, "
-                                   "the record's %s, both hashed)"
-                                   % (server.where, channel,
-                                      platform.shown_machine(server.machine),
-                                      platform.shown_machine(record["machine"])),
-                                   "check the alias")
         # the leader by the charters' terms, as the server lists it: a handoff moves it, and
         # only the taker's record follows (the record's leader stays where nothing is listed)
         found = _find(server.list(), channel, server.where)
@@ -2970,7 +2926,7 @@ def _has_entry(own, name, title, term):
             continue
         for e in found:
             if (e.name == name and e.title.strip() == title
-                    and dict(reversed(e.header)).get("term") == str(term)):
+                    and entries.entry_header(e).get("term") == str(term)):
                 return True
     return False
 

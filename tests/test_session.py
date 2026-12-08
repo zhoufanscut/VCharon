@@ -50,7 +50,7 @@ import io
 import time
 from vcharon import proto
 
-_real.TICK_EVERY = 0.2
+proto.TICK_EVERY = 0.2
 
 def echo(h, call_id, args):
     buf = io.BytesIO()
@@ -414,7 +414,7 @@ class SessionTest(FakeSshCase):
 
     def test_timeout_hint_at_the_cap(self):
         # a setting already at the cap can't be raised, so the hint doesn't say to
-        from vcharon.config import MAX_TIMEOUT
+        from vcharon.ssh import MAX_TIMEOUT
         s = self.session(idle_timeout=MAX_TIMEOUT, run_timeout=MAX_TIMEOUT)
         s._killed = "idle"
         self.assertEqual(s._end_error().hint, "check the network")

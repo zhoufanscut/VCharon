@@ -9,10 +9,8 @@ import os
 import posixpath
 import re
 import stat
-import tempfile
 
-from . import channels, charter, fsops, pathrules, platform, ssh
-from .helper import TICK_EVERY
+from . import channels, charter, fsops, pathrules, platform, plugin, proto, ssh
 from .proto import VCharonError
 from .run import Side
 
@@ -22,11 +20,7 @@ from .run import Side
 codecs.lookup("utf-8-sig")
 
 # A busy helper ticks at most every TICK_EVERY seconds; a shorter idle limit would kill it.
-MIN_IDLE = 3 * TICK_EVERY
-# The ceiling for every timeout setting: a day, which no wait needs. Past 2147483 s a wait's
-# milliseconds overflow (communicate() raises OverflowError), and ssh refuses a ConnectTimeout
-# of 2^31 s or more without naming the setting.
-MAX_TIMEOUT = 86400
+MIN_IDLE = 3 * proto.TICK_EVERY
 
 
 @dataclasses.dataclass
@@ -391,46 +385,33 @@ def _write_file(path, data, mode):
     folder = os.path.dirname(path)
     try:
         os.makedirs(folder, exist_ok=True)
-        fd, temp = tempfile.mkstemp(dir=folder, prefix=".vcharon-", suffix=".tmp")
     except OSError as e:
         raise fsops.error(e, folder)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        # mkstemp's 0600; an existing file keeps its own
-        if mode is not None:
-            os.chmod(temp, mode)
-        if fsops.WINDOWS and mode is not None and not mode & stat.S_IWRITE:
-            os.chmod(path, mode | stat.S_IWRITE)
+    replace = None
+    if fsops.WINDOWS and mode is not None and not mode & stat.S_IWRITE:
+        def replace(src, dst):
+            os.chmod(dst, mode | stat.S_IWRITE)
             try:
-                fsops.retry_in_use(os.replace, temp, path, codes=fsops.HELD_CODES)
+                fsops.retry_in_use(os.replace, src, dst, codes=fsops.HELD_CODES)
             except BaseException:
                 try:
-                    os.chmod(path, mode)
+                    os.chmod(dst, mode)
                 except OSError:
                     pass
                 raise
-        else:
-            fsops.retry_in_use(os.replace, temp, path, codes=fsops.HELD_CODES)
-    except BaseException as e:
-        try:
-            os.remove(temp)
-        except OSError:
-            pass
-        if isinstance(e, OSError):
-            raise fsops.error(e, path)
-        raise
+    # mkstemp's 0600; an existing file keeps its own
+    fsops.atomic_write(path, data, mode=mode, prefix=".vcharon-", replace=replace,
+                       wrap_error=True)
 
 
 def _seconds(value):
     """A timeout setting's number, or -1 when it isn't plain digits. Past the cap's length it is
-    MAX_TIMEOUT + 1 without int(), which refuses text of more than 4300 digits with a ValueError."""
+    ssh.MAX_TIMEOUT + 1 without int(), which refuses text of more than 4300 digits with a
+    ValueError."""
     if not _DIGITS.match(value):
         return -1
-    if len(value.lstrip("0")) > len(str(MAX_TIMEOUT)):
-        return MAX_TIMEOUT + 1
+    if len(value.lstrip("0")) > len(str(ssh.MAX_TIMEOUT)):
+        return ssh.MAX_TIMEOUT + 1
     return int(value)
 
 
@@ -456,20 +437,20 @@ def _setting(settings, key, value, where, hint):
             raise VCharonError("config", "%s: can't start with '-'" % where, hint=hint)
         settings.remote_python = value
     elif key in ("connect_timeout", "handshake_timeout"):
-        if not 1 <= _seconds(value) <= MAX_TIMEOUT:
+        if not 1 <= _seconds(value) <= ssh.MAX_TIMEOUT:
             raise VCharonError("config", "%s: must be a whole number of seconds, 1 to %d"
-                               % (where, MAX_TIMEOUT), hint=hint)
+                               % (where, ssh.MAX_TIMEOUT), hint=hint)
         setattr(settings, key, int(value))
     elif key == "idle_timeout":
-        if not MIN_IDLE <= _seconds(value) <= MAX_TIMEOUT:
+        if not MIN_IDLE <= _seconds(value) <= ssh.MAX_TIMEOUT:
             raise VCharonError("config", "%s: must be a whole number of seconds, %d to %d "
                                "(at least three times the helper's %d s tick interval)"
-                               % (where, MIN_IDLE, MAX_TIMEOUT, TICK_EVERY), hint=hint)
+                               % (where, MIN_IDLE, ssh.MAX_TIMEOUT, proto.TICK_EVERY), hint=hint)
         settings.idle_timeout = int(value)
     elif key == "run_timeout":
-        if not 0 <= _seconds(value) <= MAX_TIMEOUT:
+        if not 0 <= _seconds(value) <= ssh.MAX_TIMEOUT:
             raise VCharonError("config", "%s: must be a whole number of seconds, 0 to %d (0 is "
-                               "no limit)" % (where, MAX_TIMEOUT), hint=hint)
+                               "no limit)" % (where, ssh.MAX_TIMEOUT), hint=hint)
         settings.run_timeout = int(value)
     elif key == "compress":
         if value.lower() not in _BOOLS:
@@ -690,3 +671,22 @@ def _read_mailbox(parser, section, name, hint, base):
                Side("local", "dir", sink),
                settings, "remote:path", "local:dir", box)
     return [up, down]
+
+
+def mailbox_of(job, cfg=None):
+    """(local tree, me, leader, channel) of the channel section job, read through vcharon's own
+    config code."""
+    if cfg is None:
+        cfg = load()
+    if job not in cfg.mailboxes:
+        skip = cfg.skipped_for(job)
+        if skip is not None:
+            # a broken channels.d/ file: its own error, as the sync's
+            raise skip.error
+        raise VCharonError("config", "%s has no channel section [%s]"
+                           % (channels_dir(cfg.path), job),
+                           hint="join the channel again, with the --project and --role you "
+                           "joined with: it writes the section")
+    box = cfg.jobs[cfg.mailboxes[job][0]].mailbox
+    return (plugin.Ctx("local").resolve(box.local, "mailbox.local"), box.me, box.leader,
+            box.channel)

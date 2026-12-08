@@ -13,9 +13,6 @@ import traceback
 from . import PROTOCOL, VERSION, channels, fsops, plan, platform, plugin, proto, stage
 from .proto import VCharonError
 
-# A busy helper sends a tick at most this often, so it never looks idle (DESIGN, "Threads, timeouts,
-# shutdown").
-TICK_EVERY = 10
 # echo's upload limit (DESIGN, "Calls")
 ECHO_MAX = 16 << 20
 
@@ -169,7 +166,7 @@ class Helper:
 
     def tick(self):
         now = time.monotonic()
-        if self._last_tick is None or now - self._last_tick >= TICK_EVERY:
+        if self._last_tick is None or now - self._last_tick >= proto.TICK_EVERY:
             self._last_tick = now
             self.conn.send_json(proto.TICK)
 
@@ -358,7 +355,7 @@ def _seen(h, args):
         # the root in the home, or the shared root
         root = channels.root_of(folder)
     except Exception as e:  # noqa: BLE001
-        return {"seen_error": "finding the channel root: %s" % _why(e)}
+        return {"seen_error": "finding the channel root: %s" % proto.why(e)}
     if root is None:
         return {}
     channel = os.path.basename(folder)
@@ -367,11 +364,11 @@ def _seen(h, args):
         try:
             channels.stamp_seen(root, channel, me, args["watch"])
         except Exception as e:  # noqa: BLE001
-            out["seen_error"] = "stamping %s: %s" % (me, _why(e))
+            out["seen_error"] = "stamping %s: %s" % (me, proto.why(e))
     try:
         seen = channels.list_seen(root, channel)
     except Exception as e:  # noqa: BLE001
-        out["seen_error"] = "listing the stamps: %s" % _why(e)
+        out["seen_error"] = "listing the stamps: %s" % proto.why(e)
         return out
     # With the members and paces of the last seen this session sent, only the ages can have
     # moved: those go when the client asks, its copy being due (DESIGN, "Calls").
@@ -380,14 +377,6 @@ def _seen(h, args):
         h.seen_sent[folder] = paces
         out["seen"] = seen
     return out
-
-
-def _why(e):
-    if isinstance(e, VCharonError):
-        return e.message
-    if isinstance(e, OSError):
-        return e.strerror or str(e)
-    return "%s: %s" % (type(e).__name__, e)
 
 
 def source_send(h, call_id, args):
@@ -528,13 +517,9 @@ def channel_remove(h, call_id, args):
                                   lobby=args.get("lobby", False)))
 
 
-def _is_int(value):
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def channel_prune(h, call_id, args):
     _check_args("channel.prune", args, _root(args, {"channel": _is_str, "name": _is_str,
-                                                    "days": _is_int, "budget": _is_int}))
+                                                    "days": proto.is_id, "budget": proto.is_id}))
     h.ok(call_id, channels.prune(_root_of(args), args["channel"], args["name"],
                                  args["days"], args["budget"], h.tick))
 
@@ -546,7 +531,7 @@ def channel_has_left(h, call_id, args):
 
 def channel_lead(h, call_id, args):
     _check_args("channel.lead", args, _root(args, {"channel": _is_str, "name": _is_str,
-                                                   "number": _is_int, "mode": _is_str,
+                                                   "number": proto.is_id, "mode": _is_str,
                                                    "time": _is_str}))
     h.ok(call_id, channels.lead(_root_of(args), args["channel"], args["name"],
                                 args["number"], args["mode"], args["time"], h.tick))

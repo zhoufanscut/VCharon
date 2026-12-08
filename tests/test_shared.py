@@ -13,7 +13,6 @@ import unittest
 from unittest import mock
 
 from vcharon import channel_cmd, channels, fsops, helper, platform
-from vcharon.mailbox import watch
 from vcharon.proto import VCharonError
 
 from tests.util import OTHER_CLIENT, ChannelCase, hold, read_tree
@@ -66,7 +65,7 @@ class SharedRootTest(SharedCase):
         # a remote member's watcher's sync (its environment carries the pace): the helper
         # stamps it beside the shared root
         self.use_box("mac")
-        with mock.patch.dict(os.environ, {watch.WATCH_ENV: "stream 2"}):
+        with mock.patch.dict(os.environ, {channels.WATCH_ENV: "stream 2"}):
             self.ok("sync", "game")
         modes = self.modes()
         # every kind of thing was made: folders, entry files, a stamp, a term marker

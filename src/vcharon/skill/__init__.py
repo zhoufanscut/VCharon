@@ -145,12 +145,12 @@ def install(agents, say, *, create=True):
             say("  unchanged %s" % platform.tilde(target))
             continue
         folder = os.path.dirname(target)
+        umask = os.umask(0)
+        os.umask(umask)
         try:
             os.makedirs(folder, exist_ok=True)
-            tmp = target + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="") as f:
-                f.write(body)
-            os.replace(tmp, target)
+            fsops.atomic_write(target, body.encode("utf-8"), mode=0o666 & ~umask,
+                               prefix="." + os.path.basename(target) + ".")
         except OSError as e:
             raise fsops.error(e, target)
         say("  %s %s" % ("wrote" if state == "missing" else "updated", platform.tilde(target)))

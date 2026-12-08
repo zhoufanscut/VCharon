@@ -185,10 +185,6 @@ def _value(e):
     return [e.size, e.mtime, e.executable]
 
 
-def _counted(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
-
-
 def _open_to_read(path):
     """Opens path to read and closes it at once. O_NONBLOCK on POSIX: a FIFO swapped in after
     doctor's stat can't hang the open."""
@@ -586,7 +582,7 @@ class Source(plugin.Source):
             if n and not self.options["allow_empty"]:
                 # An unmounted disk usually looks like an empty directory.
                 raise VCharonError("empty_source", "%s is empty, but earlier runs sent %s from it"
-                                   % (abs_path, _counted(n, "path")), EMPTY_HINT)
+                                   % (abs_path, proto.counted(n, "path")), EMPTY_HINT)
         puts = [i for i, e in enumerate(walked) if full or base.get(e.path) != _value(e)]
         deletes = []
         if prune:

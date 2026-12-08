@@ -257,7 +257,7 @@ def command_for(executable, folder, osn, which, venv=None):
     found = which(name) if name else None
     if venv is None:
         venv = sys.prefix != sys.base_prefix
-    if found and (_same_path(found, executable) if venv else _same_file(found, executable)):
+    if found and (_same_path(found, executable) if venv else same_file(found, executable)):
         python = name
     parts = [python] + ([folder] if folder else [])
     return _quoted(parts, osn)
@@ -280,7 +280,7 @@ def _same_path(a, b):
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
-def _same_file(a, b):
+def same_file(a, b):
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
@@ -341,7 +341,7 @@ def runs_this_package(found, scripts_dirs=None):
     if os.name == "nt":
         return True
     python = shebang_python(found)
-    return python is not None and _same_file(python, sys.executable)
+    return python is not None and same_file(python, sys.executable)
 
 
 # what Windows takes for PATHEXT when it isn't set
@@ -421,7 +421,7 @@ def runs_this(found):
     """Whether the vcharon command at found runs this very install: the binary itself, or an
     entry point of this environment (runs_this_package)."""
     if is_frozen():
-        return _same_file(found, sys.executable)
+        return same_file(found, sys.executable)
     return runs_this_package(found)
 
 

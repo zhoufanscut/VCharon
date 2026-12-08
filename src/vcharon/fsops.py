@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import pathrules
@@ -149,6 +150,88 @@ def retry_in_use(fn, *args, codes=(32,)):
                 raise
         tries += 1
         time.sleep(RETRY_DELAY)
+
+
+def atomic_write(path, data, *, fsync=True, mode=None, prefix=".tmp-", suffix=".tmp",
+                 mtime=None, replace=None, wrap_error=False):
+    """Writes data to path through a temp file in its folder, then replaces path in one step
+    (retried on Windows when another process holds the file). Raises OSError on failure
+    (or VCharonError via error() when wrap_error=True, naming the parent folder if the temp
+    file couldn't be created and path otherwise), removing the temp file. The caller creates
+    path's parent directory when needed."""
+    parent = os.path.dirname(os.path.abspath(path))
+    try:
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=prefix, suffix=suffix)
+    except OSError as e:
+        if wrap_error:
+            raise error(e, parent) from e
+        raise
+    try:
+        try:
+            f = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            f.write(data)
+            if fsync:
+                f.flush()
+                os.fsync(f.fileno())
+            if mode is not None and not WINDOWS and hasattr(os, "fchmod"):
+                os.fchmod(f.fileno(), mode)
+        if mode is not None and (WINDOWS or not hasattr(os, "fchmod")):
+            os.chmod(tmp, mode)
+        if mtime is not None:
+            os.utime(tmp, (mtime, mtime))
+        if replace is not None:
+            replace(tmp, path)
+        elif WINDOWS:
+            retry_in_use(os.replace, tmp, path, codes=HELD_CODES)
+        else:
+            os.replace(tmp, path)
+    except BaseException as e:
+        if WINDOWS and mode is not None and not mode & stat.S_IWRITE:
+            try:
+                os.chmod(tmp, mode | stat.S_IWRITE)
+            except OSError:
+                pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if wrap_error and isinstance(e, OSError):
+            raise error(e, path) from e
+        raise
+
+
+def read_bounded(path, limit, *, reject_over=False):
+    """Reads up to limit bytes from the regular file at path without following symlinks
+    (lstat + O_NOFOLLOW + fstat S_ISREG, non-blocking so a FIFO can't hang). Returns None
+    when path is missing, not a regular file, or unreadable; with reject_over=True, also
+    returns None when the file holds more than limit bytes."""
+    try:
+        if kind(os.lstat(path)) != FILE:
+            return None
+        fd = os.open(path, _READ_FLAGS)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            want = limit + 1 if reject_over else limit
+            chunks = []
+            got = 0
+            while got < want:
+                chunk = os.read(fd, want - got)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                got += len(chunk)
+            if reject_over and got > limit:
+                return None
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
 
 
 # realpath's limit on symlinks met while resolving a path

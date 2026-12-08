@@ -140,6 +140,11 @@ def writer_problem(name):
     return None
 
 
+# OSes whose default file systems fold case (or Unicode canonical forms on macOS): two names
+# folding together on either break clients there.
+FOLDING_OSES = (("darwin", "macOS"), ("windows", "Windows"))
+
+
 def fold(text, osn):
     """The form under which the receiver's file system takes two names as the same."""
     if osn == "windows":
@@ -148,6 +153,22 @@ def fold(text, osn):
         # Unicode's canonical caseless match; a little stricter than NFD, then casefold.
         return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
     return text
+
+
+def case_twins(names):
+    """Groups of names that collide on macOS or Windows: [(sorted_group, os_text)], where
+    os_text is 'macOS', 'Windows' or 'macOS and Windows'."""
+    groups = {}
+    for name in names:
+        for osn, _ in FOLDING_OSES:
+            groups.setdefault((osn, fold(name, osn)), []).append(name)
+    ons = {}
+    for (osn, _), group in groups.items():
+        uniq = tuple(sorted(set(group)))
+        if len(uniq) > 1:
+            ons.setdefault(uniq, set()).add(osn)
+    return [(group, " and ".join(shown for osn, shown in FOLDING_OSES if osn in osns))
+            for group, osns in ons.items()]
 
 
 def refusal(code, problems, hint):

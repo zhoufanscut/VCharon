@@ -207,13 +207,13 @@ def read_frame(read_exact):
     return kind, payload
 
 
-def _no_constant(name):
+def no_json_constant(name):
     raise ValueError("%s isn't valid JSON" % name)
 
 
 def _loads(payload, what):
     try:
-        return json.loads(bytes(payload).decode("utf-8"), parse_constant=_no_constant)
+        return json.loads(bytes(payload).decode("utf-8"), parse_constant=no_json_constant)
     except (ValueError, RecursionError) as e:
         raise VCharonError("protocol", "%s isn't valid JSON: %s" % (what, e))
 
@@ -256,11 +256,30 @@ def log_msg(level, msg):
 
 
 TICK = {"t": "tick"}
+# A busy helper sends a tick at most this often, so it never looks idle (DESIGN, "Threads, timeouts,
+# shutdown").
+TICK_EVERY = 10
 
 
 def is_id(value):
-    """True for a call id or a file index: an int, and not a bool."""
+    """True for a JSON integer (a call id, file index, count or timestamp): an int, not a bool."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def counted(n, word, plural=None):
+    """'1 file' or '3 files' (with plural when irregular, such as 'entries')."""
+    if n == 1:
+        return "1 %s" % word
+    return "%d %s" % (n, plural if plural is not None else word + "s")
+
+
+def why(e):
+    """A short human-readable reason for an exception."""
+    if isinstance(e, VCharonError):
+        return e.message
+    if isinstance(e, OSError):
+        return e.strerror or str(e)
+    return "%s: %s" % (type(e).__name__, e)
 
 
 # File streams (DESIGN, "Messages and file streams"). A conn has send_json, send_data, send_file_end

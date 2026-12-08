@@ -98,6 +98,17 @@ class FoldTest(unittest.TestCase):
         self.assertNotEqual(pathrules.fold("A", "linux"), pathrules.fold("a", "linux"))
         self.assertNotEqual(pathrules.fold(nfc, "linux"), pathrules.fold(nfd, "linux"))
 
+    def test_case_twins(self):
+        nfc = unicodedata.normalize("NFC", "caf\u00e9")
+        nfd = unicodedata.normalize("NFD", nfc)
+        self.assertEqual(pathrules.case_twins(["a.md", "b.md", "a.md"]), [])
+        self.assertEqual(pathrules.case_twins(["a.md", "A.md"]),
+                         [(("A.md", "a.md"), "macOS and Windows")])
+        self.assertEqual(pathrules.case_twins([nfc, nfd]),
+                         [(tuple(sorted((nfc, nfd))), "macOS")])
+        self.assertEqual(pathrules.case_twins(["\u00df", "ss"]),
+                         [(("ss", "\u00df"), "macOS and Windows")])
+
 
 class CheckPlanTest(unittest.TestCase):
     def check(self, entries, osn):

@@ -2443,13 +2443,14 @@ after a swap, an old process importing a module for the first time reads the new
 old offsets and fails (with PyInstaller, a `zlib` error).
 
 - So the long-running commands import every module they can need at start, in every install
-  mode: importing `cli.py` loads every module of the package, the plugins too; the few
-  imports inside functions, there to break an import cycle, only look up a module already
-  loaded. Standard-library modules loaded at first use are loaded at start too: the codecs
-  `pathrules` and `config` use, on Windows `winreg` and the ANSI code page's codec, and the
-  sysconfig data that spelling `vcharon` as fix lines do reads. `update.py` is the one module
-  imported later, by `--update` alone, which imports nothing after its swap. Tests run a watcher
-  and `sync --repeat` in a child and check that no module was imported after the start.
+  mode: importing `cli.py` loads every client module of the package, the plugins too (`helper.py`
+  runs only on the server); the few imports inside functions, there to break an import cycle,
+  only look up a module already loaded. Standard-library modules loaded at first use are loaded at
+  start too: the codecs `pathrules` and `config` use, on Windows `winreg` and the ANSI code page's
+  codec, and the sysconfig data that spelling `vcharon` as fix lines do reads. `update.py` is the
+  one client module imported later, by `--update` alone, which imports nothing after its swap.
+  Tests run a watcher and `sync --repeat` in a child and check that no module was imported after
+  the start.
 - At the top of each round, before any other work, `watch` and `sync --repeat` compare the
   code's file with the one they started with: a binary's own file, else the package's
   `__init__.py` (pipx and pip rewrite it), by size, mtime and file id. Changed or gone: `EXIT

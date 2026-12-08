@@ -942,7 +942,7 @@ class CreateJoinTest(ChannelCase):
         for p in (seen_copy, server_stamp):
             if os.path.exists(p):
                 os.remove(p)
-        with mock.patch.dict(os.environ, {watch.WATCH_ENV: "run 30"}):
+        with mock.patch.dict(os.environ, {channels.WATCH_ENV: "run 30"}):
             code, _out, err = self.run_cli("sync", "game", "--dry-run")
         self.assertEqual((code, err), (0, ""))
         self.assertFalse(os.path.exists(seen_copy))
@@ -2822,14 +2822,11 @@ class PostSendTest(ChannelCase):
         # an error with no fix of its own but a log: the later-send fix, and the log on its own
         # line, never the log's pointer as a condition for sending
         log = os.path.join(self.tmp, "game.mac-web.up.log")
-
-        def failed(_fn, _run):
-            print("ERROR aborted: the run stopped\n  log: " + log, file=sys.stderr)
-            return 1
-
         record = {"channel": "game", "name": "mac-web", "ssh": "fake-dest"}
         err = io.StringIO()
-        with mock.patch("vcharon.cli._guarded", failed), contextlib.redirect_stderr(err):
+        with mock.patch("vcharon.sync.run_quiet",
+                        return_value=(1, "aborted", "the run stopped", None, log)), \
+                contextlib.redirect_stderr(err):
             cli._send_post("game", record, ["--project", "web"])
         self.assertEqual(err.getvalue().splitlines(), [
             "WARN not sent to fake-dest: aborted: the run stopped",
@@ -4495,7 +4492,7 @@ class SeenTest(ChannelCase):
         # a copy written since then (by another sync): not yet
         charter_state.save_seen(section, {"a": [0, "stream 2"]}, time.time())
         self.assertIsNone(sync._down_args(True, session, section))
-        with mock.patch.dict(os.environ, {watch.WATCH_ENV: "stream 2"}):
+        with mock.patch.dict(os.environ, {channels.WATCH_ENV: "stream 2"}):
             self.assertEqual(sync._down_args(True, session, section), {"watch": "stream 2"})
         # once it is as old
         old = time.time() - charter_state.SEEN_SAVE_EVERY
@@ -4511,13 +4508,13 @@ class SeenTest(ChannelCase):
         with open(charter_state.seen_path("game.mac-web"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"members": {}})
         # a watcher's child: its environment carries the pace
-        with mock.patch.dict(os.environ, {watch.WATCH_ENV: "stream 2"}):
+        with mock.patch.dict(os.environ, {channels.WATCH_ENV: "stream 2"}):
             self.assertEqual(self.run_cli("sync", "game")[0], 0)
         with open(self.seen("game", "mac-web"), "rb") as f:
             self.assertEqual(f.read(), b"stream 2\n")
         # a pace in another shape is no watcher's: nothing stamped
-        os.environ[watch.WATCH_ENV] = "fast"
-        self.addCleanup(os.environ.pop, watch.WATCH_ENV, None)
+        os.environ[channels.WATCH_ENV] = "fast"
+        self.addCleanup(os.environ.pop, channels.WATCH_ENV, None)
         self.use_box("laptop")
         self.assertEqual(self.run_cli("sync", "game", "--project", "ui")[0], 0)
         self.assertEqual(os.listdir(self.seen("game")), ["mac-web"])
@@ -4546,7 +4543,7 @@ class SeenTest(ChannelCase):
         os.makedirs(os.path.dirname(self.seen()), exist_ok=True)
         with open(self.seen(), "wb") as f:
             f.write(b"a file")
-        with mock.patch.dict(os.environ, {watch.WATCH_ENV: "stream 2"}):
+        with mock.patch.dict(os.environ, {channels.WATCH_ENV: "stream 2"}):
             code, out, err = self.run_cli("sync", "game")
         self.assertEqual((code, err), (0, ""), out)
         with open(os.path.join(os.environ["VCHARON_HOME"], "logs", "game.mac-web.down.log"),
@@ -4589,7 +4586,7 @@ class QuietRoundsTest(ChannelCase):
                 mock.patch.object(run.Engine, "_log_plan", log_plan), \
                 mock.patch.object(sync, "_watch_stdin", lambda ended: None), \
                 mock.patch.object(sync, "_wait_or_end", Between(*actions)), \
-                mock.patch.dict(os.environ, {watch.WATCH_ENV: "stream 2"}):
+                mock.patch.dict(os.environ, {channels.WATCH_ENV: "stream 2"}):
             code, out, err = self.run_cli("sync", "game", "--repeat", "1")
         self.assertEqual(code, 0, out + err)
         return out.split(), plans
@@ -4683,7 +4680,7 @@ class SeenRoundsTest(ChannelCase):
                 "from vcharon import cli, ssh\n"
                 "ssh.ssh_prefix = lambda settings: [sys.executable, %r]\n"
                 "sys.exit(cli.main(sys.argv[1:]))\n" % (VCHARON_DIR, FAKE_SSH))
-        env = dict(os.environ, **{watch.WATCH_ENV: "stream 2"})
+        env = dict(os.environ, **{channels.WATCH_ENV: "stream 2"})
         child = subprocess.Popen([sys.executable, "-c", code, "sync", "game", "--repeat", "1"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, env=env)
@@ -4788,7 +4785,7 @@ class SeenWatchProcessTest(ChannelCase):
             f.write("ssh_path = %s\n" % wrapper)
         out_path = os.path.join(self.tmp, "watch.out")
         env = dict(os.environ, PYTHONPATH=VCHARON_DIR)
-        env.pop(watch.WATCH_ENV, None)
+        env.pop(channels.WATCH_ENV, None)
         with open(out_path, "wb") as out:
             proc = subprocess.Popen([sys.executable, "-m", "vcharon", "watch", "game", *flags],
                                     stdin=subprocess.DEVNULL, stdout=out,
@@ -4855,7 +4852,7 @@ class StoppedWatchProcessTest(ChannelCase):
         self.lead(where=("--local",))
         self.ok("join", "game", "--local", "--project", "web")
         env = dict(os.environ, PYTHONPATH=VCHARON_DIR)
-        env.pop(watch.WATCH_ENV, None)
+        env.pop(channels.WATCH_ENV, None)
         for signum, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
             with self.subTest(signal=signum):
                 proc = subprocess.Popen([sys.executable, "-m", "vcharon", "watch", "game",
@@ -4931,7 +4928,7 @@ class OnceProcessTest(ChannelCase):
 
     def env(self, **extra):
         env = dict(os.environ, PYTHONPATH=VCHARON_DIR, **extra)
-        env.pop(watch.WATCH_ENV, None)
+        env.pop(channels.WATCH_ENV, None)
         return env
 
     def once(self, cap=None, **extra):

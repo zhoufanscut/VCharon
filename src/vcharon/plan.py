@@ -6,7 +6,7 @@ import dataclasses
 import math
 import re
 
-from .proto import VCharonError, quote
+from .proto import VCharonError, is_id, quote
 
 
 @dataclasses.dataclass
@@ -75,10 +75,6 @@ def _bad(what):
     return VCharonError("protocol", "a malformed plan: %s" % what)
 
 
-def _is_int(value):
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 _SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
@@ -92,7 +88,7 @@ MAX_MTIME = 1e11
 
 
 def good_mtime(value):
-    if not (_is_int(value) or isinstance(value, float)):
+    if not (is_id(value) or isinstance(value, float)):
         return False
     try:
         # an int like 10**400 overflows a float
@@ -141,7 +137,7 @@ def _entry(obj, i):
         return Entry("put", path, kind="dir")
     size, mtime, executable = obj["size"], obj["mtime"], obj.get("exec")
     sha256 = obj.get("sha256")
-    if not _is_int(size) or size < 0:
+    if not is_id(size) or size < 0:
         raise _bad("entry %d has a bad size %s" % (i, quote(size)))
     if not good_mtime(mtime):
         raise _bad("entry %d has a bad mtime %s" % (i, quote(mtime)))

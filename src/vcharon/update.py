@@ -48,13 +48,16 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 import zlib
 
-from . import VERSION, fsops, install, platform
+from . import VERSION, command, fsops, install, platform, proto, skill
+from .command import print_json, say
+from .proto import VCharonError
 
 REPO = install.REPO
 API_ROOT = "https://api.github.com/"
@@ -498,15 +501,18 @@ def preflight(inst, release=None):
     return archive
 
 
-def apply_update(release, inst, timeout=DOWNLOAD_TIMEOUT, on_step=None, windows=None):
+def apply_update(release, inst, timeout=DOWNLOAD_TIMEOUT, on_step=None, windows=None,
+                 archive_asset=None):
     """Downloads release and replaces inst.path with it; raises UpdateError, and on any
     failure the binary is left as it was. on_step(line): the progress lines (prose only).
-    windows: the swap's kind (None: this OS's)."""
+    windows: the swap's kind (None: this OS's). archive_asset: preflight()'s answer when the
+    caller already ran it."""
     def step(line):
         if on_step is not None:
             on_step(line)
 
-    archive_asset = preflight(inst, release)
+    if archive_asset is None:
+        archive_asset = preflight(inst, release)
     url = release.assets[archive_asset]
     target = inst.path
     folder = os.path.dirname(target) or "."
@@ -875,3 +881,178 @@ def _smoke_test(binary, expected):
     if reported != expected:
         raise UpdateError("version_mismatch", "the downloaded binary says %r, but the release "
                           "is %r; nothing was installed" % (reported, expected), BROKEN_FIX)
+
+
+# --- the command ---
+
+def main(args, run):
+    """vcharon --update [--yes] [--force] [--json] [--rc] [--check] (DESIGN, "Self-update"):
+    the latest release from GitHub, and this binary replaced with it once the user says yes.
+    With --rc, or when this build is a pre-release, the newest pre-release counts too. A pipx,
+    uv, pip or source install gets the command that updates it, and nothing changes. Exit 0
+    when it's done, there is nothing newer, or the answer is no; 1 on every failure. --check
+    stops once the release is read: it reports, never asks, never installs, exit 0.
+
+    --json prints one object on stdout, a failure's too: {"current", "install", "path", "rc",
+    "update_available"}, "rc" being whether pre-releases are counted and why ("flag",
+    "current" or false), "update_available" null until the release is read; then {"latest",
+    "tag", "prerelease", "url", "changed", "confirmed"}, "prerelease" being whether that
+    release is one, and "update_available" true or false; "ok"; a failure's
+    {"error", "message", "fix"}; a refusal for another install kind's "command"; an install's
+    {"previous", "installed", "verified", "skills"}, "skills" being {"paths", "ok", "fix"}: the
+    skill copies the new binary was run for, whether that worked, and the command to run when it
+    didn't."""
+    as_json = args.update_json
+    inst = install.detect()
+    # pre-releases count with --rc, and on a pre-release build: rc1 goes to rc2, then to the
+    # final, with a plain --update; a final build reads full releases only
+    rc = "flag" if args.update_rc else "current" if is_prerelease(VERSION) else False
+    # rc is known before the read, so a failed read's object has it too
+    doc = {"current": VERSION, "install": inst.kind, "path": inst.path, "rc": rc,
+           "update_available": None}
+
+    def fail(kind, message, fix):
+        # --json's fix whole, the printed one as shown (proto.Hint)
+        fix = proto.Hint(platform.runnable(fix), platform.runnable(proto.shown_hint(fix)))
+        if as_json:
+            print_json(dict(doc, ok=False, error=kind, message=message, fix=str(fix)))
+        raise VCharonError("update", message, hint=fix)
+
+    def guarded(fn):
+        try:
+            return fn()
+        except UpdateError as e:
+            if e.kind == "not_self_updatable":
+                doc["command"] = str(e.fix)
+            return fail(e.kind, e.message, e.fix)
+        except VCharonError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            # --json's one object, even for a bug; the traceback goes to the log
+            run.log_line("error", traceback.format_exc(), create=True)
+            return fail("failed", "%s: %s" % (type(e).__name__, e),
+                        "this is a bug in vcharon; see the log")
+
+    release = guarded(lambda: latest_release(pre=bool(rc)))
+    available = is_newer(release.tag, VERSION)
+    doc.update(latest=release.version, tag=release.tag, prerelease=release.prerelease,
+               update_available=available, url=release.url, changed=False, confirmed=False)
+    if not as_json:
+        say("vcharon: update")
+        say("  current  %s (%s%s)" % (VERSION, inst.kind,
+                                      ", %s" % platform.tilde(inst.path) if inst.path else ""))
+        if rc == "current":
+            say("  note: this build is a pre-release, so pre-releases count too")
+        say("  latest   %s (%s%s)" % (release.version,
+                                      "pre-release, " if release.prerelease else "",
+                                      release.url))
+    if args.update_check:
+        # the read is all: an agent may run this without its user's word
+        return _update_check(doc, release, inst, available, rc, as_json,
+                             compare(VERSION, release.version) == 0)
+    if not available and not args.update_force:
+        same = compare(VERSION, release.version) == 0
+        if as_json:
+            return print_json(dict(doc, ok=True))
+        # "ahead" when they differ: a build newer than the release isn't "the latest"
+        what = "release or pre-release" if rc else "release"
+        say("  %s is the latest %s" % (VERSION, what) if same
+            else "  %s is ahead of the latest %s" % (VERSION, what))
+        say("OK")
+        return 0
+    # everything that makes it impossible (other install kinds included), before the question
+    archive = guarded(lambda: preflight(inst, release))
+    older = compare(release.version, VERSION) == -1
+    if not _confirm_update(release, args.update_yes, as_json, args.update_force, available,
+                           older, args.update_rc):
+        if as_json:
+            return print_json(dict(doc, ok=True))
+        return 0
+    doc["confirmed"] = True
+    # before the swap: what skill.installed reads (this build's skill text among it) is this
+    # build's, and after the swap nothing is read or imported from it
+    skills = [(agent, target) for agent, target, _ in skill.installed()]
+    result = guarded(lambda: apply_update(
+        release, inst, on_step=None if as_json else lambda line: say("  " + line),
+        archive_asset=archive))
+    doc.update(changed=True, previous=VERSION, installed=result.version, path=result.path,
+               verified=result.verified)
+    # the skill copies vcharon wrote, rewritten by the new binary: an agent reads the skill
+    # first, and an old one may name what the new version changed
+    why = refresh_skills(result.path, [a for a, _ in skills]) if skills else None
+    skill_fix = None
+    if why:
+        skill_fix = platform.runnable(skill.FIX % " ".join("--" + a for a, _ in skills))
+    doc["skills"] = {"paths": [t for _, t in skills], "ok": why is None, "fix": skill_fix}
+    if as_json:
+        return print_json(dict(doc, ok=True))
+    say("  updated %s -> %s: %s" % (VERSION, result.version, platform.tilde(result.path)))
+    if not result.verified:
+        say("  note: the release has no checksum; the new binary passed its --version check")
+    if why:
+        say("  note: the skill wasn't rewritten for %s (%s); run: %s"
+            % (result.version, platform.tilde_text(why), skill_fix))
+    elif skills:
+        say("  skill rewritten by %s: %s"
+            % (result.version, ", ".join(platform.tilde(t) for _, t in skills)))
+    say("  note: running watchers end with EXIT updated (exit %d); start them again"
+        % install.EXIT_UPDATED)
+    say("OK")
+    return 0
+
+
+def _update_check(doc, release, inst, available, rc, as_json, same):
+    """--update --check's end, once the release is read: whether it is newer, and the command
+    that would install it (another install kind's own, as "command" in --json too). same:
+    whether the release is this version. Exit 0."""
+    if as_json:
+        if available and not inst.self_updatable:
+            doc["command"] = inst.command_for(release.tag)
+        return print_json(dict(doc, ok=True))
+    what = "release or pre-release" if rc else "release"
+    if available:
+        # a binary's spelling for a binary, as the question's line has it
+        cmd = ("%s --update%s" % (platform.self_command(), " --rc" if rc == "flag" else "")
+               if inst.self_updatable else inst.command_for(release.tag))
+        # the install is the user's to decide (the guide's rule), so the line says whose
+        say("  %s is newer; your user can install it: %s" % (release.version, cmd))
+    elif same:
+        say("  %s is the latest %s" % (VERSION, what))
+    else:
+        say("  %s is ahead of the latest %s" % (VERSION, what))
+    say("OK")
+    return 0
+
+
+def _confirm_update(release, yes, as_json, force=False, available=True, older=False,
+                    rc=False):
+    """Whether to install: --yes is the one yes. --json and no terminal count as no (the
+    release is reported, nothing installed), so an agent can't install by accident; so do
+    Ctrl-C and Ctrl-D at the question. The only question vcharon asks besides vcharon key.
+    force, available, older, rc: the line that says how keeps a --force and an --rc given, and
+    a release that isn't newer (only --force gets here with one) is one to reinstall, or, older
+    than this build, one that can be installed."""
+    if yes:
+        return True
+    if as_json or not command.stdin_is_terminal():
+        if not as_json:
+            # a binary's spelling: only a binary gets here
+            cmd = "%s --update%s%s --yes" % (platform.self_command(),
+                                             " --rc" if rc else "",
+                                             " --force" if force else "")
+            if available:
+                say("  %s is available; to install it: %s" % (release.version, cmd))
+            elif older:
+                say("  %s can be installed: %s" % (release.version, cmd))
+            else:
+                say("  %s can be reinstalled: %s" % (release.version, cmd))
+        return False
+    try:
+        answer = input("Update now? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = ""
+    if answer in ("y", "yes"):
+        return True
+    say("  cancelled; nothing was changed")
+    return False

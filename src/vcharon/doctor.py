@@ -54,7 +54,7 @@ from . import (
     sync,
 )
 from .log import Log
-from .proto import VCharonError, shown_hint
+from .proto import VCharonError, counted, shown_hint
 
 # the doctor's echo: all 256 byte values, then random bytes, 4 MiB in all
 ECHO_BYTES = 4 << 20
@@ -83,10 +83,6 @@ FIRST_HINT = ("ask your user to uninstall that vcharon, or to put this one's fol
 # put on PATH
 CHECKOUT_HINT = ("ask your user which vcharon agents should run: a vcharon typed as a command "
                  "runs the one first on PATH, not this checkout")
-
-
-def _counted(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
 class Report:
@@ -137,7 +133,7 @@ class Report:
         self.say(" " * (self.width + 10) + "note: " + text)
 
     def last_line(self, seconds):
-        warned = ", %s" % _counted(self.warnings, "warning") if self.warnings else ""
+        warned = ", %s" % counted(self.warnings, "warning") if self.warnings else ""
         if self.failed:
             return "FAIL  %d failed%s  (%.1f s)" % (self.failed, warned, seconds)
         return "OK  nothing failed%s  (%.1f s)" % (warned, seconds)
@@ -205,10 +201,6 @@ def _install(rep):
 vcharons_on_path = platform.vcharons_on_path
 
 
-def _same(a, b):
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
-
-
 def path_check(rep, kind, which=shutil.which):
     """Other vcharon installs on PATH (DESIGN, "Fix lines"). What a typed vcharon runs is
     platform.typed_vcharon's answer, as self_command's, so this row and the fix lines'
@@ -220,7 +212,8 @@ def path_check(rep, kind, which=shutil.which):
     first = platform.typed_vcharon(which)
     first_mine = first is not None and platform.runs_this(first)
     others = [one for one in vcharons_on_path() if not platform.runs_this(one)]
-    if first is not None and not first_mine and not any(_same(first, o) for o in others):
+    if (first is not None and not first_mine
+            and not any(platform.same_file(first, o) for o in others)):
         others.insert(0, first)
     if not others:
         return
@@ -229,7 +222,7 @@ def path_check(rep, kind, which=shutil.which):
                   % ", ".join(others), LATER_HINT)
         return
     shown = first if first is not None else others[0]
-    rest = ", ".join(o for o in others if not _same(o, shown))
+    rest = ", ".join(o for o in others if not platform.same_file(o, shown))
     checkout = kind == "source"
     rep.check("warn" if checkout else "FAIL", "path",
               "the vcharon first on PATH is another install, %s%s; this %s runs as %s"
@@ -270,10 +263,10 @@ def _bundle(rep):
     if not found["has_helper"]:
         # _sources() refuses an install without helper.py, so this is a defensive check
         rep.check("FAIL", "bundle", "the helper's bundle has %s and no vcharon.helper: no server "
-                  "can run it" % _counted(found["modules"], "module"), BUNDLE_HINT)
+                  "can run it" % counted(found["modules"], "module"), BUNDLE_HINT)
     else:
         rep.check("ok", "bundle", "the helper's bundle: %s, %.0f kB, vcharon.helper in it"
-                  % (_counted(found["modules"], "module"), found["bytes"] / 1000))
+                  % (counted(found["modules"], "module"), found["bytes"] / 1000))
     return found
 
 
@@ -302,7 +295,7 @@ def _config(rep, cfg, err, no_scope):
         rep.check("ok", "config", "%s doesn't exist; using the defaults" % cfg.path, note=note,
                   whole=True)
     else:
-        rep.check("ok", "config", "%s: %s" % (cfg.path, _counted(len(cfg.jobs), "job")),
+        rep.check("ok", "config", "%s: %s" % (cfg.path, counted(len(cfg.jobs), "job")),
                   note=note, whole=True)
     # a broken or clashing channels.d/ file: the other jobs still run
     for skip in cfg.skipped:
@@ -456,8 +449,8 @@ def shared_check(rep, server):
     if listing.get("missing"):
         rep.check("ok", "shared", "%s: %s" % (where, SHARED_NOT_MADE))
     else:
-        rep.check("ok", "shared", "%s: %s" % (where, _counted(len(listing["channels"]),
-                                                               "channel")))
+        rep.check("ok", "shared", "%s: %s" % (where, counted(len(listing["channels"]),
+                                                             "channel")))
 
 
 # --- a destination ---
@@ -551,10 +544,10 @@ def _server(rep, d, session):
                   "isn't interactive; the log has the text")
     if hello.get("os") != "linux":
         # a Mac or Windows box has a machine id, but it still isn't a server
-        rep.check("FAIL", dest, state.not_linux(hello, dest), state.LINUX_HINT % dest)
+        rep.check("FAIL", dest, ssh.not_linux(hello, dest), ssh.LINUX_HINT % dest)
     elif not hello.get("machine"):
         rep.check("warn", dest, "no machine id: jobs can't keep state there",
-                  state.NO_MACHINE_HINT)
+                  ssh.NO_MACHINE_HINT)
     data = bytes(range(256)) + os.urandom(ECHO_BYTES - 256)
     started = time.monotonic()
     try:
@@ -580,15 +573,6 @@ def server_json(dest, hello):
 
 # --- a job ---
 
-def _sent_counts(source):
-    if isinstance(source, dict) and set(source) == {"sent"} and isinstance(source["sent"], dict):
-        values = list(source["sent"].values())
-        files = sum(1 for v in values if isinstance(v, list))
-        dirs = sum(1 for v in values if v == "d")
-        return ", %s, %s sent" % (_counted(files, "file"), _counted(dirs, "dir"))
-    return ""
-
-
 def _job(rep, job, session, hello, log):
     name = job.name
     sides = []
@@ -611,12 +595,15 @@ def _job(rep, job, session, hello, log):
         elif saved.fingerprint != state.fingerprint(job):
             rep.check("FAIL", name, state.config_changed(job), hint)
         else:
-            rep.check("ok", name, "state saved %s%s" % (saved.saved, _sent_counts(saved.source)))
+            counts = state.sent_counts(saved)
+            sent = (", %s, %s sent" % (counted(counts[0], "file"), counted(counts[1], "dir"))
+                    if counts is not None else "")
+            rep.check("ok", name, "state saved %s%s" % (saved.saved, sent))
     if hello is not None and hello.get("os") != "linux":
-        rep.check("FAIL", name, state.not_linux(hello, job.ssh), state.LINUX_HINT % job.ssh)
+        rep.check("FAIL", name, ssh.not_linux(hello, job.ssh), ssh.LINUX_HINT % job.ssh)
     elif hello is not None and not hello.get("machine"):
         rep.check("FAIL", name, "the server has no machine id, so %s can't keep state there"
-                  % name, state.NO_MACHINE_HINT)
+                  % name, ssh.NO_MACHINE_HINT)
     for side, role in sides:
         server_home = None
         if side.end == "remote":

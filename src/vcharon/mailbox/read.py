@@ -82,20 +82,11 @@ import datetime
 import heapq
 import itertools
 import os
-import re
 
-from .. import VERSION, channels, entries, pathrules, platform
+from .. import VERSION, channels, charter, entries, pathrules, platform, proto
 from .. import kind as kinds
 
 INDENT = "    "
-
-
-def _why(e):
-    return e.strerror or str(e)
-
-
-def _counted(n, one, many):
-    return "%d %s" % (n, one if n == 1 else many)
 
 
 class Item:
@@ -135,7 +126,7 @@ def read_tree(root, skip=None):
 
     def unread(e):
         # os.walk's onerror: it would skip the folder without a word
-        notes.append("note: can't read %s/: %s" % (rel(e.filename), _why(e)))
+        notes.append("note: can't read %s/: %s" % (rel(e.filename), proto.why(e)))
 
     with os.scandir(root) as it:
         top = sorted(it, key=lambda d: d.name)
@@ -165,7 +156,7 @@ def read_tree(root, skip=None):
         except FileNotFoundError:
             continue
         except OSError as e:
-            notes.append("note: can't read %s: %s" % (path, _why(e)))
+            notes.append("note: can't read %s: %s" % (path, proto.why(e)))
             continue
         items.extend(Item(e, folder, path) for e in found)
     return folders, items, notes
@@ -375,24 +366,17 @@ def member_list(root, leader, seen=None, skip=None):
 # the last release whose watchers stamp nothing: a member that has no stamp and last ran it,
 # or an older one, may be watching all the same
 UNSTAMPED_UPTO = (0, 2, 3)
-_RELEASE = re.compile(r"\A(\d+)\.(\d+)\.(\d+)")
-
-
-def _numbers(version):
-    m = _RELEASE.match(version) if version else None
-    return None if m is None else tuple(int(n) for n in m.groups())
-
 
 # this build's numbers: a build that stamps but still carries UNSTAMPED_UPTO's numbers (before
 # the release that bumps them) writes them into its members' MEMBER.md too
-THIS = _numbers(VERSION)
+THIS = charter.parse_release(VERSION)
 
 
 def may_not_stamp(version):
     """Whether a member whose MEMBER.md says version (None: no vcharon: line, before 0.2.0)
     runs a vcharon whose watcher stamps nothing: UNSTAMPED_UPTO or older (a pre-release by
     its numbers), and older than this build, since a member that ran this build stamps."""
-    numbers = _numbers(version)
+    numbers = charter.parse_release(version)
     return numbers is None or (numbers <= UNSTAMPED_UPTO and (THIS is None or numbers < THIS))
 
 
@@ -501,8 +485,8 @@ def view(root, channel, synced=False, full=False, last=None, now=None, skip=None
             notes.append(version + VERSION_NOTE_ONCE)
     elif version is not None:
         notes.append(version)
-    out = ["%s: %s from %s (%s)%s" % (channel, _counted(len(ordered), "entry", "entries"),
-                                      _counted(len(folders), "member", "members"),
+    out = ["%s: %s from %s (%s)%s" % (channel, proto.counted(len(ordered), "entry", "entries"),
+                                      proto.counted(len(folders), "member"),
                                       # the home as ~, as agents quote it; --json's is whole
                                       platform.tilde(root),
                                       ", as of this box's last sync" if synced else "")]

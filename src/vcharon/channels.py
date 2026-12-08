@@ -8,7 +8,6 @@ import errno
 import os
 import re
 import stat
-import tempfile
 import time
 
 from . import VERSION, charter, entries, fsops, pathrules, platform
@@ -96,24 +95,8 @@ def _read_head(reader):
 def _member_file(folder):
     """folder's MEMBER.md, or None: missing, not a regular file (never read through a link),
     bigger than MEMBER_READ_MAX, or unreadable."""
-    path = os.path.join(folder, MEMBER_FILE)
-    try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                os.close(fd)
-                return None
-            # _read_head closes it
-            reader = open(fd, "rb", buffering=0)  # noqa: SIM115
-        except BaseException:
-            os.close(fd)
-            raise
-        return _read_head(reader)
-    except OSError:
-        return None
+    return fsops.read_bounded(os.path.join(folder, MEMBER_FILE), MEMBER_READ_MAX,
+                              reject_over=True)
 
 
 def refused(text, hint):
@@ -922,6 +905,10 @@ _PACE = re.compile(r"\A(stream|run|local) ([1-9][0-9]{0,4})\Z")
 PACE_MAX = 86400
 # a stamp file holds a few bytes; one bigger isn't vcharon's
 _SEEN_READ_MAX = 64
+# Set in a remote member's sync child's environment to the watcher's pace (parse_pace's
+# shape, as "stream 2"): its down plan then stamps the member's last-watched time at the server.
+# A by-hand sync has none, so it never makes a member look watched.
+WATCH_ENV = "VCHARON_WATCHER"
 
 
 def parse_pace(text):
@@ -965,20 +952,8 @@ def _make_dir(path):
 def _read_pace(path):
     """The pace text of the stamp file path, or None: never through a link, at most
     _SEEN_READ_MAX bytes."""
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    except OSError:
-        return None
-    try:
-        data = os.read(fd, _SEEN_READ_MAX + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(data) > _SEEN_READ_MAX:
-        return None
-    return data.decode("ascii", "replace").strip()
+    data = fsops.read_bounded(path, _SEEN_READ_MAX, reject_over=True)
+    return None if data is None else data.decode("ascii", "replace").strip()
 
 
 def stamp_seen(root, channel, name, pace, now=None):
@@ -1023,24 +998,9 @@ def stamp_seen(root, channel, name, pace, now=None):
     if st is not None and not stat.S_ISREG(st.st_mode):
         return False
     if st is None or _read_pace(path) != pace:
-        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".", suffix=".tmp")
-        try:
-            if fsops.in_shared(folder):
-                os.fchmod(fd, fsops.SHARED_FILE_MODE)
-            with open(fd, "wb") as f:
-                f.write(pace.encode("ascii") + b"\n")
-            os.utime(tmp, (t, t))
-            if fsops.WINDOWS:
-                # a reader holding the old file gives access denied for a moment
-                fsops.retry_in_use(os.replace, tmp, path, codes=fsops.HELD_CODES)
-            else:
-                os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
+        mode = fsops.SHARED_FILE_MODE if fsops.in_shared(folder) else None
+        fsops.atomic_write(path, pace.encode("ascii") + b"\n", fsync=False, mode=mode,
+                           prefix=".", mtime=t)
         return True
     # abs: a clock set back writes it again too
     if abs(t - st.st_mtime) < SEEN_EVERY:
@@ -1352,7 +1312,7 @@ def _check_offer(path, leader, name, chain):
     if latest is None or latest.number <= low:
         raise refused("%s hasn't offered you the lead of %s" % (leader, os.path.basename(path)),
                       hint)
-    to = dict(reversed(latest.header)).get(HANDOFF_KEY)
+    to = entries.entry_header(latest).get(HANDOFF_KEY)
     if to != name:
         raise refused("%s's latest offer of the lead of %s (%s) is to %s, not to you"
                       % (leader, os.path.basename(path), latest.id, pathrules.show(str(to))),
@@ -1391,33 +1351,11 @@ def _check_gone(root, channel, leader, now):
                       GONE_HINT % leader)
 
 
-def _read_bytes(path, limit):
-    """path's bytes, at most limit + 1 of them; None for a file that is missing, a link, or
-    can't be read."""
-    try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        try:
-            data = b""
-            while len(data) <= limit:
-                got = os.read(fd, limit + 1 - len(data))
-                if not got:
-                    break
-                data += got
-            return data
-        finally:
-            os.close(fd)
-    except OSError:
-        return None
-
-
 def _steps_of(path, leader, limits):
     """(the old leader's STEPS.md text, cut at a line end to fit the channel's entry limit
     less STEPS_MARGIN; whether it was cut). "" for none."""
     limit = max(0, (limits.get("max_entry_kb") or 0) * charter.KB - STEPS_MARGIN)
-    data = _read_bytes(os.path.join(path, leader, "STEPS.md"), limit)
+    data = fsops.read_bounded(os.path.join(path, leader, "STEPS.md"), limit + 1)
     if data is None:
         return "", False
     cut = len(data) > limit
@@ -1430,8 +1368,9 @@ def _steps_of(path, leader, limits):
 def _lead_reply(path, name, top):
     """channel.lead's reply for name's charter top: {"term", "after", "from", "charter": its
     CHANNEL.md's whole text, "steps", "steps_cut"}."""
-    data = _read_bytes(os.path.join(path, name, CHANNEL_FILE), CHARTER_MAX)
-    if data is None or len(data) > CHARTER_MAX:
+    data = fsops.read_bounded(os.path.join(path, name, CHANNEL_FILE), CHARTER_MAX,
+                              reject_over=True)
+    if data is None:
         raise refused("%s/%s can't be read" % (name, CHANNEL_FILE), "ask the user")
     before = top.after[0]
     info = charter.read(os.path.join(path, name), name)

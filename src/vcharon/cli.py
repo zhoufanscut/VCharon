@@ -4,15 +4,11 @@ and dispatch to the sync runner."""
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
-import json
 import os
 import re
 import string
 import sys
 import time
-import traceback
 
 from . import (
     VERSION,
@@ -20,6 +16,7 @@ from . import (
     channels,
     charter,
     charter_state,
+    command,
     config,
     doctor,
     entries,
@@ -36,9 +33,9 @@ from . import (
     sync,
 )
 
-# `run` is the name of _Run objects here.
+# `run` is the name of Run objects here.
 from . import kind as kinds
-from .command import _guarded, _Run, _say, load_config
+from .command import Run, guarded, load_config, print_json, say, utf8_output
 from .log import Log
 from .mailbox import post as post_mod
 from .mailbox import read as read_mod
@@ -46,9 +43,9 @@ from .mailbox import watch as watch_mod
 from .plugins import dir as dir_plugin  # noqa: F401  (loaded at start: see below)
 from .proto import VCharonError
 
-# Importing this module loads the package, the plugins too though plugin.py loads them by
-# name, and update.py alone is left for vcharon --update: a long-running command imports nothing
-# after its start (DESIGN, "Running watchers").
+# Importing this module loads every client module, the plugins too though plugin.py loads them by
+# name (helper.py runs only on the server, and update.py is left for vcharon --update): a
+# long-running command imports nothing after its start (DESIGN, "Running watchers").
 
 EXIT_CODES = """exit codes: 0 ok, 1 refused or failed, 2 busy (a lock is held), 3 usage or config,
   4 couldn't connect or start the helper, 130 Ctrl-C, 143 SIGTERM (watch, sync --repeat).
@@ -369,8 +366,8 @@ def main(argv=None):
     # (DESIGN, "Launch rules"): UTF-8 on every OS, before any command acts. A Windows console's
     # code page, or a POSIX locale or PYTHONIOENCODING that isn't UTF-8, would otherwise fail
     # the first name it can't hold, after a create or join has already done its work.
-    watch_mod.utf8_output()
-    run = _Run()
+    utf8_output()
+    run = Run()
     if platform.is_frozen() and platform.os_name() == "windows":
         # the copies earlier updates renamed the running binary to (DESIGN, "Self-update")
         install.sweep_old()
@@ -389,7 +386,7 @@ LISTS_AROUND_FLAGS = {"read": "ids", "guide": "topics", "list": "channels"}
 
 
 def _main(argv, run):
-    def command():
+    def dispatch():
         words = sys.argv[1:] if argv is None else list(argv)
         words = _update_alone(words)
         parser = _parser()
@@ -416,7 +413,7 @@ def _main(argv, run):
             parser.error("the following arguments are required: <command>")
         return COMMANDS[args.command](args, run)
 
-    return _guarded(command, run)
+    return guarded(dispatch, run)
 
 
 def _extra_pos(words, token):
@@ -531,7 +528,7 @@ def _tree(cfg, record):
     channel folder, or a remote member's local tree."""
     if record["ssh"] is None:
         return os.path.abspath(os.path.expanduser(record["remote"])), False
-    return watch_mod.mailbox_of(_section(record))[0], True
+    return config.mailbox_of(_section(record), cfg)[0], True
 
 
 def _member_doc(cfg, record):
@@ -609,19 +606,19 @@ def _whoami(args, run):
             # the version is read's (member_info): whoami's members keep their fields
             shown = None if members is None else [
                 {k: v for k, v in one.items() if k != "vcharon"} for one in members]
-            return _print_json(dict(doc, members=shown, **box))
-        _say("vcharon: whoami %s" % args.channel)
+            return print_json(dict(doc, members=shown, **box))
+        say("vcharon: whoami %s" % args.channel)
         _whoami_lines(doc)
         # two agents can work in one folder (one with --role): a plain whoami shows the
         # role-less membership, so the others are named here, each with the flags that find it
         for other in channel_cmd.records(args.channel, skip_unreadable=True):
             if (other["project"] == record["project"]
                     and (other["role"] or None) != (record["role"] or None)):
-                _say("  also     %s  (%s): this project's other membership of %s here"
-                     % (other["name"], channel_cmd.record_flags(other), args.channel))
-        _say("  box      %s" % platform.tilde_text(cfg.box_text()))
+                say("  also     %s  (%s): this project's other membership of %s here"
+                    % (other["name"], channel_cmd.record_flags(other), args.channel))
+        say("  box      %s" % platform.tilde_text(cfg.box_text()))
         # the version this box runs: vcharon read notes when the members' differ
-        _say("  vcharon  %s" % VERSION)
+        say("  vcharon  %s" % VERSION)
         if lobby and members is not None:
             _lobby_lines(doc, members, seen, args.all)
         else:
@@ -635,16 +632,16 @@ def _whoami(args, run):
     doc = dict(box, project=project, role=args.role, name=name,
                channels=[_member_doc(cfg, r) for r in mine])
     if args.json:
-        return _print_json(doc)
-    _say("vcharon: whoami")
-    _say("  box      %s" % platform.tilde_text(cfg.box_text()))
-    _say("  project  %s%s" % (project, "  role %s" % args.role if args.role else ""))
-    _say("  name     %s (a join from here)" % name)
-    _say("  vcharon  %s" % VERSION)
+        return print_json(doc)
+    say("vcharon: whoami")
+    say("  box      %s" % platform.tilde_text(cfg.box_text()))
+    say("  project  %s%s" % (project, "  role %s" % args.role if args.role else ""))
+    say("  name     %s (a join from here)" % name)
+    say("  vcharon  %s" % VERSION)
     if not mine:
-        _say("  no channels joined from this project")
+        say("  no channels joined from this project")
     for one in doc["channels"]:
-        _say("")
+        say("")
         _whoami_lines(one)
     return 0
 
@@ -698,14 +695,14 @@ def _members_lines(doc, members, unread, seen):
     this box's copy, the ages as of its last sync."""
     copy = " (this box's copy, as of its last sync)" if doc["mode"] == "remote" else ""
     if members is None:
-        _say("  members  can't read %s: %s" % (platform.tilde(doc["tree"]), unread))
+        say("  members  can't read %s: %s" % (platform.tilde(doc["tree"]), unread))
         return
-    _say("  members  %d%s" % (len(members), copy))
+    say("  members  %d%s" % (len(members), copy))
     now = time.time()
     for one in members:
         marks = [m for m, on in (("leader", one["leader"]), ("you", one["name"] == doc["name"]))
                  if on]
-        _say(pathrules.printable("    %s%s  %s  newest file %s  %s" % (
+        say(pathrules.printable("    %s%s  %s  newest file %s  %s" % (
             one["name"], " (%s)" % ", ".join(marks) if marks else "",
             ", ".join("%s %s" % (k, one[k] or "?") for k in read_mod.WHO_FIELDS),
             one["newest"] or "-",
@@ -749,20 +746,20 @@ def _lobby_lines(doc, members, seen, everyone):
     """whoami lobby's members: by last watched, newest first (no stamp last), each with its
     presence; a gone one only with everyone (--all), else one closing count line."""
     copy = " (this box's copy, as of its last sync)" if doc["mode"] == "remote" else ""
-    _say("  members  %d%s" % (len(members), copy))
+    say("  members  %d%s" % (len(members), copy))
     now = time.time()
     hidden = 0
     for one in _by_last_watched(members, seen):
         if one["presence"] == "gone" and not everyone:
             hidden += 1
             continue
-        _say(pathrules.printable("    %s%s  %s  %s  newest file %s  %s" % (
+        say(pathrules.printable("    %s%s  %s  %s  newest file %s  %s" % (
             one["name"], " (you)" if one["name"] == doc["name"] else "", one["presence"],
             ", ".join("%s %s" % (k, one[k] or "?") for k in read_mod.WHO_FIELDS),
             one["newest"] or "-",
             read_mod.watched_text(seen, one["name"], one["vcharon"], now))))
     if hidden:
-        _say("  +%d not seen in 24 h (--all)" % hidden)
+        say("  +%d not seen in 24 h (--all)" % hidden)
 
 
 # the marks a lobby join's members line names, in its order; gone ones it leaves out
@@ -794,36 +791,23 @@ def join_presence(record):
 
 def _whoami_lines(doc):
     if doc["kind"] == kinds.LOBBY.name:
-        _say("  channel  %s (a lobby, founded by %s)" % (doc["channel"], doc["founder"]))
+        say("  channel  %s (a lobby, founded by %s)" % (doc["channel"], doc["founder"]))
     else:
-        _say("  channel  %s, led by %s%s%s" % (
+        say("  channel  %s, led by %s%s%s" % (
             doc["channel"], doc["leader"] or "no one (two at the top term: ask your user)",
             " (you)" if doc["leads"] else "",
             ", term %d" % doc["term"] if doc["term"] and doc["term"] > 1 else ""))
-    _say("  name     %s  (--project %s%s)" % (doc["name"], doc["project"] or "?",
-                                              " --role %s" % doc["role"] if doc["role"] else ""))
-    _say("  mode     %s%s" % ("local, on this machine" if doc["mode"] == "local"
-                              else "remote, server %s" % doc["server"],
-                              ", its shared root" if doc["shared"] else ""))
+    say("  name     %s  (--project %s%s)" % (doc["name"], doc["project"] or "?",
+                                             " --role %s" % doc["role"] if doc["role"] else ""))
+    say("  mode     %s%s" % ("local, on this machine" if doc["mode"] == "local"
+                             else "remote, server %s" % doc["server"],
+                             ", its shared root" if doc["shared"] else ""))
     # the home as ~ in the line, as agents quote it; --json's folder stays whole
-    _say("  folder   %s" % platform.tilde(doc["folder"]))
-
-
-def _print_json(doc):
-    print(json.dumps(doc, ensure_ascii=False))
-    sys.stdout.flush()
-    return 0
+    say("  folder   %s" % platform.tilde(doc["folder"]))
 
 
 def _stdin_bytes():
     return sys.stdin.buffer.read()
-
-
-def _stdin_is_terminal():
-    try:
-        return sys.stdin is not None and sys.stdin.isatty()
-    except (AttributeError, ValueError, OSError):
-        return False
 
 
 def _post(args, run):
@@ -837,7 +821,7 @@ def _post(args, run):
     file = (post_mod.STEPS_FILE if args.steps
             else post_mod.RESULTS_FILE if args.file is None else args.file)
     parts = post_mod.file_parts(file)
-    if args.body is None and _stdin_is_terminal():
+    if args.body is None and command.stdin_is_terminal():
         # never wait for a body typed on the terminal: an agent would hang
         raise _usage("no --body, and stdin is a terminal", "give --body TEXT, or the body on "
                      "stdin: a file, or a quoted heredoc (<<'EOF')")
@@ -1028,42 +1012,34 @@ def _send_post(channel, record, flags):
     """A remote member's post goes to the server at once: its section's up job, in this
     process, its sync lines kept back. The entry is written already, so nothing here fails the
     post: a running watcher's round holds the job's lock and sends it itself (a note), and any
-    other failure is a WARN with its error. A short-lived failure (watch_mod.RETRY_KEYS: the
-    connection, a file changed during the run, an aborted run) or one with no fix says the
+    other failure is a WARN with its error. A short-lived failure (command.RETRYABLE_CODES:
+    the connection, a file changed during the run, an aborted run) or one with no fix says the
     entry waits for the next sync; any other, such as a closed channel or a name the
     server refuses, gives the job's own fix, since no later sync gets past it."""
     job = _section(record) + ".up"
-    run = _Run()
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = _guarded(lambda: sync.run_jobs([job], run=run), run)
+    code, error_code, message, hint, log = sync.run_quiet(job)
     if code == 0:
-        _say("sent to %s" % record["ssh"])
+        say("sent to %s" % record["ssh"])
         return
     if code == proto.EXIT["busy"]:
         print("note: a sync of %s is running (your watcher's): it sends the entry"
               % channel, file=sys.stderr)
         return
-    lines = (err.getvalue() + out.getvalue()).splitlines()
-    _code, line, fix = watch_mod.parse_failure(code, lines, job)
-    print("WARN not sent to %s: %s" % (record["ssh"], line.removeprefix("ERROR ")),
-          file=sys.stderr)
-    log = None
-    if fix is not None:
-        # parse_failure puts the job's log after its fix, on a line of its own, or makes a
-        # fix that only names the log when the error has none
-        fix, _, log = fix.partition(watch_mod.LOG_SEP)
-        if fix.startswith(watch_mod.LOG_ONLY_FIX):
-            fix, log = None, fix[len(watch_mod.LOG_ONLY_FIX):]
+    if error_code is not None:
+        first = (platform.tilde_text(message).splitlines() or [""])[0] if message else ""
+        summary = "%s: %s" % (error_code, first)
+    else:
+        summary = "vcharon sync of %s exited with %d" % (job, code)
+    print("WARN not sent to %s: %s" % (record["ssh"], summary), file=sys.stderr)
     # the short-lived errors (the connection, a file changed during the run, an aborted run)
     # go away by themselves, so the next sync sends the entry
-    if fix is None or watch_mod.error_key(line) in watch_mod.RETRY_KEYS:
+    if hint is None or error_code in command.RETRYABLE_CODES:
         fix = SEND_LATER_HINT % " ".join([channel] + flags)
     else:
-        fix = SEND_BLOCKED_HINT % fix
+        fix = SEND_BLOCKED_HINT % proto.shown_hint(hint)
     print(platform.runnable(fix), file=sys.stderr)
     if log:
-        print(watch_mod.LOG + log, file=sys.stderr)
+        print("  log: %s" % platform.tilde(log), file=sys.stderr)
 
 
 # the short read's last line: it lists titles only, and agents in a channel run didn't find
@@ -1143,7 +1119,7 @@ def _read(args, run):
     lobby = kinds.of(record) is kinds.LOBBY
     chain = _chain(record, tree)
     mine = (record["name"], chain, kinds.of(record)) if args.to_me else None
-    # only the reading is in the try: a closed stdout is _guarded's to handle
+    # only the reading is in the try: a closed stdout is guarded's to handle
     try:
         if args.json:
             doc = read_mod.view_json(tree, args.channel, synced=synced, full=args.full,
@@ -1167,7 +1143,7 @@ def _read(args, run):
     except OSError as e:
         raise fsops.error(e, tree)
     if args.json:
-        _print_json(doc)
+        print_json(doc)
     else:
         for line in shown:
             print(line)
@@ -1204,13 +1180,13 @@ def _watch(args, run):
         return _stop_watcher(args)
     # every line the watch prints goes through out, so a later Ctrl-C knows whether an EXIT
     # line came already
-    out = run.noting_exit(watch_mod.say, len(watch_mod.stamp(time.time())) + 1)
+    out = run.noting_exit(say, len(entries.stamp(time.time())) + 1)
 
-    def say(line):
-        out("%s %s" % (watch_mod.stamp(time.time()), line))
+    def stamped(line):
+        out("%s %s" % (entries.stamp(time.time()), line))
 
-    with run.stoppable(say):
-        return _watch_member(args, run, say, out)
+    with run.stoppable(stamped):
+        return _watch_member(args, run, stamped, out)
 
 
 def _stop_watcher(args):
@@ -1401,15 +1377,15 @@ def _setup(args, run):
     box in it. Prints the box this machine uses and where the config is. Never prompts."""
     wrote = config.setup_file(args.box)
     cfg = load_config()
-    _say("vcharon: setup")
-    _say("  config   %s%s" % (platform.tilde(cfg.path), " (written)" if wrote else ""))
-    _say("  box      %s" % platform.tilde_text(cfg.box_text()))
+    say("vcharon: setup")
+    say("  config   %s%s" % (platform.tilde(cfg.path), " (written)" if wrote else ""))
+    say("  box      %s" % platform.tilde_text(cfg.box_text()))
     if args.box is None and cfg.box is None:
-        _say(platform.runnable("  note: to name this machine otherwise (laptop, a name each "
-                               "of your machines has its own of): vcharon setup --box NAME"))
+        say(platform.runnable("  note: to name this machine otherwise (laptop, a name each "
+                              "of your machines has its own of): vcharon setup --box NAME"))
     if args.box is not None and channel_cmd.records():
-        _say("  note: your channels keep the names you joined with")
-    _say("OK")
+        say("  note: your channels keep the names you joined with")
+    say("OK")
     return 0
 
 
@@ -1438,188 +1414,17 @@ def _skill(args):
     the folder."""
     chosen = [a for a, _ in skill.AGENTS if getattr(args, a)]
     agents = chosen or [a for a, _ in skill.AGENTS]
-    _say("vcharon: skill install")
-    skill.install(agents, _say, create=bool(chosen))
-    _say("OK")
+    say("vcharon: skill install")
+    skill.install(agents, say, create=bool(chosen))
+    say("OK")
     return 0
 
 
 def _update(args, run):
-    """vcharon --update [--yes] [--force] [--json] [--rc] [--check] (DESIGN, "Self-update"):
-    the latest release from GitHub, and this binary replaced with it once the user says yes.
-    With --rc, or when this build is a pre-release, the newest pre-release counts too. A pipx,
-    uv, pip or source install gets the command that updates it, and nothing changes. Exit 0
-    when it's done, there is nothing newer, or the answer is no; 1 on every failure. --check
-    stops once the release is read: it reports, never asks, never installs, exit 0.
-
-    --json prints one object on stdout, a failure's too: {"current", "install", "path", "rc",
-    "update_available"}, "rc" being whether pre-releases are counted and why ("flag",
-    "current" or false), "update_available" null until the release is read; then {"latest",
-    "tag", "prerelease", "url", "changed", "confirmed"}, "prerelease" being whether that
-    release is one, and "update_available" true or false; "ok"; a failure's
-    {"error", "message", "fix"}; a refusal for another install kind's "command"; an install's
-    {"previous", "installed", "verified", "skills"}, "skills" being {"paths", "ok", "fix"}: the
-    skill copies the new binary was run for, whether that worked, and the command to run when it
-    didn't."""
     # Only here, not at the top: no other command needs the network modules, and this one is
     # short-lived; after its swap it imports nothing more.
     from . import update as update_mod
-
-    as_json = args.update_json
-    inst = install.detect()
-    # pre-releases count with --rc, and on a pre-release build: rc1 goes to rc2, then to the
-    # final, with a plain --update; a final build reads full releases only
-    rc = "flag" if args.update_rc else "current" if update_mod.is_prerelease(VERSION) else False
-    # rc is known before the read, so a failed read's object has it too
-    doc = {"current": VERSION, "install": inst.kind, "path": inst.path, "rc": rc,
-           "update_available": None}
-
-    def fail(kind, message, fix):
-        # --json's fix whole, the printed one as shown (proto.Hint)
-        fix = proto.Hint(platform.runnable(fix), platform.runnable(proto.shown_hint(fix)))
-        if as_json:
-            _print_json(dict(doc, ok=False, error=kind, message=message, fix=str(fix)))
-        raise VCharonError("update", message, hint=fix)
-
-    def guarded(fn):
-        try:
-            return fn()
-        except update_mod.UpdateError as e:
-            return fail(e.kind, e.message, e.fix)
-        except VCharonError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            # --json's one object, even for a bug; the traceback goes to the log
-            run.log_line("error", traceback.format_exc(), create=True)
-            return fail("failed", "%s: %s" % (type(e).__name__, e),
-                        "this is a bug in vcharon; see the log")
-
-    release = guarded(lambda: update_mod.latest_release(pre=bool(rc)))
-    available = update_mod.is_newer(release.tag, VERSION)
-    doc.update(latest=release.version, tag=release.tag, prerelease=release.prerelease,
-               update_available=available, url=release.url, changed=False, confirmed=False)
-    if not as_json:
-        _say("vcharon: update")
-        _say("  current  %s (%s%s)" % (VERSION, inst.kind,
-                                       ", %s" % platform.tilde(inst.path) if inst.path else ""))
-        if rc == "current":
-            _say("  note: this build is a pre-release, so pre-releases count too")
-        _say("  latest   %s (%s%s)" % (release.version,
-                                       "pre-release, " if release.prerelease else "",
-                                       release.url))
-    if args.update_check:
-        # the read is all: an agent may run this without its user's word
-        return _update_check(doc, release, inst, available, rc, as_json,
-                             update_mod.compare(VERSION, release.version) == 0)
-    if not available and not args.update_force:
-        same = update_mod.compare(VERSION, release.version) == 0
-        if as_json:
-            return _print_json(dict(doc, ok=True))
-        # "ahead" when they differ: a build newer than the release isn't "the latest"
-        what = "release or pre-release" if rc else "release"
-        _say("  %s is the latest %s" % (VERSION, what) if same
-             else "  %s is ahead of the latest %s" % (VERSION, what))
-        _say("OK")
-        return 0
-    if not inst.self_updatable:
-        doc["command"] = inst.command_for(release.tag)
-        fail("not_self_updatable", "this vcharon was installed with %s, so vcharon --update "
-             "can't replace it (only the standalone binary)" % inst.kind, doc["command"])
-    # everything that makes it impossible, before the question
-    guarded(lambda: update_mod.preflight(inst, release))
-    older = update_mod.compare(release.version, VERSION) == -1
-    if not _confirm_update(release, args.update_yes, as_json, args.update_force, available,
-                           older, args.update_rc):
-        if as_json:
-            return _print_json(dict(doc, ok=True))
-        return 0
-    doc["confirmed"] = True
-    # before the swap: what skill.installed reads (this build's skill text among it) is this
-    # build's, and after the swap nothing is read or imported from it
-    skills = [(agent, target) for agent, target, _ in skill.installed()]
-    result = guarded(lambda: update_mod.apply_update(
-        release, inst, on_step=None if as_json else lambda line: _say("  " + line)))
-    doc.update(changed=True, previous=VERSION, installed=result.version, path=result.path,
-               verified=result.verified)
-    # the skill copies vcharon wrote, rewritten by the new binary: an agent reads the skill
-    # first, and an old one may name what the new version changed
-    why = update_mod.refresh_skills(result.path, [a for a, _ in skills]) if skills else None
-    skill_fix = None
-    if why:
-        skill_fix = platform.runnable(skill.FIX % " ".join("--" + a for a, _ in skills))
-    doc["skills"] = {"paths": [t for _, t in skills], "ok": why is None, "fix": skill_fix}
-    if as_json:
-        return _print_json(dict(doc, ok=True))
-    _say("  updated %s -> %s: %s" % (VERSION, result.version, platform.tilde(result.path)))
-    if not result.verified:
-        _say("  note: the release has no checksum; the new binary passed its --version check")
-    if why:
-        _say("  note: the skill wasn't rewritten for %s (%s); run: %s"
-             % (result.version, platform.tilde_text(why), skill_fix))
-    elif skills:
-        _say("  skill rewritten by %s: %s"
-             % (result.version, ", ".join(platform.tilde(t) for _, t in skills)))
-    _say("  note: running watchers end with EXIT updated (exit %d); start them again"
-         % install.EXIT_UPDATED)
-    _say("OK")
-    return 0
-
-
-def _update_check(doc, release, inst, available, rc, as_json, same):
-    """--update --check's end, once the release is read: whether it is newer, and the command
-    that would install it (another install kind's own, as "command" in --json too). same:
-    whether the release is this version. Exit 0."""
-    if as_json:
-        if available and not inst.self_updatable:
-            doc["command"] = inst.command_for(release.tag)
-        return _print_json(dict(doc, ok=True))
-    what = "release or pre-release" if rc else "release"
-    if available:
-        # a binary's spelling for a binary, as the question's line has it
-        command = ("%s --update%s" % (platform.self_command(), " --rc" if rc == "flag" else "")
-                   if inst.self_updatable else inst.command_for(release.tag))
-        # the install is the user's to decide (the guide's rule), so the line says whose
-        _say("  %s is newer; your user can install it: %s" % (release.version, command))
-    elif same:
-        _say("  %s is the latest %s" % (VERSION, what))
-    else:
-        _say("  %s is ahead of the latest %s" % (VERSION, what))
-    _say("OK")
-    return 0
-
-
-def _confirm_update(release, yes, as_json, force=False, available=True, older=False,
-                    rc=False):
-    """Whether to install: --yes is the one yes. --json and no terminal count as no (the
-    release is reported, nothing installed), so an agent can't install by accident; so do
-    Ctrl-C and Ctrl-D at the question. The only question vcharon asks besides vcharon key.
-    force, available, older, rc: the line that says how keeps a --force and an --rc given, and
-    a release that isn't newer (only --force gets here with one) is one to reinstall, or, older
-    than this build, one that can be installed."""
-    if yes:
-        return True
-    if as_json or not _stdin_is_terminal():
-        if not as_json:
-            # a binary's spelling: only a binary gets here
-            command = "%s --update%s%s --yes" % (platform.self_command(),
-                                                 " --rc" if rc else "",
-                                                 " --force" if force else "")
-            if available:
-                _say("  %s is available; to install it: %s" % (release.version, command))
-            elif older:
-                _say("  %s can be installed: %s" % (release.version, command))
-            else:
-                _say("  %s can be reinstalled: %s" % (release.version, command))
-        return False
-    try:
-        answer = input("Update now? [y/N] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        answer = ""
-    if answer in ("y", "yes"):
-        return True
-    _say("  cancelled; nothing was changed")
-    return False
+    return update_mod.main(args, run)
 
 
 def _ping(args, run):
@@ -1630,27 +1435,27 @@ def _ping(args, run):
     log.info("vcharon %s ping %s; Python %s (%s) on %s; config %s%s"
              % (VERSION, args.dest, platform.python_version(), sys.executable,
                 platform.os_name(), cfg.path, "" if cfg.exists else " (missing: defaults)"))
-    _say("vcharon: ping %s" % args.dest)
+    say("vcharon: ping %s" % args.dest)
     with ssh.Session(cfg.settings, args.dest, log) as session:
         hello = session.open()
-        _say("  helper   vcharon %s, protocol %s, Python %s"
-             % (hello.get("version"), hello.get("protocol"), hello.get("python")))
-        _say("  server   %s, user %s, home %s"
-             % (hello.get("distro") or hello.get("os"), hello.get("user"), hello.get("home")))
+        say("  helper   vcharon %s, protocol %s, Python %s"
+            % (hello.get("version"), hello.get("protocol"), hello.get("python")))
+        say("  server   %s, user %s, home %s"
+            % (hello.get("distro") or hello.get("os"), hello.get("user"), hello.get("home")))
         warning = platform.distro_warning(hello)
         if warning is not None:
             # a warning, never a failure: other servers may work
-            _say("  warn     %s" % warning)
+            say("  warn     %s" % warning)
         if hello.get("machine"):
             # hashed, as doctor shows this machine's on the server
-            _say("  machine  id %s (hashed)" % platform.shown_machine(hello["machine"]))
+            say("  machine  id %s (hashed)" % platform.shown_machine(hello["machine"]))
         else:
-            _say("  machine  none (jobs that keep state won't run)")
-        _say("  connect  %.2f s  (ssh start to hello, bundle %s)"
-             % (session.handshake_seconds, "sent" if session.bundle_sent else "cached"))
+            say("  machine  none (jobs that keep state won't run)")
+        say("  connect  %.2f s  (ssh start to hello, bundle %s)"
+            % (session.handshake_seconds, "sent" if session.bundle_sent else "cached"))
         if session.junk_bytes:
-            _say("  warn     the server's shell printed %d bytes before vcharon started; see the "
-                 "log" % session.junk_bytes)
+            say("  warn     the server's shell printed %d bytes before vcharon started; see the "
+                "log" % session.junk_bytes)
         data = bytes(range(256)) + os.urandom(1 << 20)
         echo_started = time.monotonic()
         back = session.echo(data)
@@ -1660,10 +1465,10 @@ def _ping(args, run):
                                "received, first difference at byte %d"
                                % (len(data), len(back), _first_difference(data, back)),
                                hint="see the log; the connection isn't binary-safe")
-        _say("  echo     %d bytes, byte-identical, %.2f s round trip" % (len(data), seconds))
+        say("  echo     %d bytes, byte-identical, %.2f s round trip" % (len(data), seconds))
     total = time.monotonic() - started
     log.info("ping OK in %.1f s" % total)
-    _say("OK  (%.1f s)" % total)
+    say("OK  (%.1f s)" % total)
     return 0
 
 
@@ -1689,11 +1494,11 @@ def _key(args, run):
                 platform.python_version(), sys.executable, platform.os_name(), cfg.path,
                 "" if cfg.exists else " (missing: defaults)"))
 
-    def say(line):
-        _say(line)
+    def emit(line):
+        say(line)
         log.info(line)
 
-    return keys.unlock(cfg.settings, args.dest, key_file, log, say)
+    return keys.unlock(cfg.settings, args.dest, key_file, log, emit)
 
 
 def _first_difference(a, b):

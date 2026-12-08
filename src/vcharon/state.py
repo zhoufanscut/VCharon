@@ -7,37 +7,16 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import time
 
 from . import fsops, platform
 from .lock import Lock
-from .proto import VCharonError, quote
+from .proto import VCharonError, no_json_constant, quote
 
 SCHEMA = 1
 # the keys of a state file, in the order it's written
 KEYS = ("schema", "job", "fingerprint", "identity", "sink", "source", "saved")
 _HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
-# for a server with no machine id, which no job's state can be tied to (DESIGN, "hello")
-NO_MACHINE_HINT = "give the server one (systemd-machine-id-setup, as root)"
-# for a remote end that isn't Linux, with its alias
-LINUX_HINT = "point %s at a Linux server"
-
-
-def not_linux(hello, where):
-    """The refusal of a remote end whose helper doesn't run on Linux, or None
-    for a Linux one. A Mac or Windows box has a machine id too, so every place that checks the
-    remote machine id checks this first."""
-    osn = hello.get("os")
-    if osn == "linux":
-        return None
-    return "%s runs %s: only a Linux server is supported as a remote end" % (where, osn)
-
-
-def need_linux(hello, where, hint):
-    message = not_linux(hello, where)
-    if message is not None:
-        raise VCharonError("state_mismatch", message, hint)
 
 
 @dataclasses.dataclass
@@ -106,10 +85,6 @@ def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _no_constant(name):
-    raise ValueError("%s isn't valid JSON" % name)
-
-
 def _good_sink(sink):
     if not isinstance(sink, dict) or sink.get("end") not in ("local", "remote"):
         return False
@@ -163,7 +138,7 @@ def read(name):
     except UnicodeDecodeError as e:
         return None, "it isn't valid UTF-8 (byte %d)" % e.start
     try:
-        doc = json.loads(text, parse_constant=_no_constant)
+        doc = json.loads(text, parse_constant=no_json_constant)
     except (ValueError, RecursionError) as e:
         return None, "it isn't valid JSON: %s" % e
     why = _problem(name, doc)
@@ -191,29 +166,22 @@ def save(name, st):
     data = json.dumps(doc, ensure_ascii=False, separators=(",", ":"),
                       allow_nan=False).encode("utf-8")
     target = path(name)
-    tmp = None
     try:
         os.makedirs(platform.state_dir(), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=platform.state_dir(), prefix=name + ".", suffix=".tmp")
-        with open(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        if fsops.WINDOWS:
-            # a virus scanner may hold the new file open for a moment (32), a program the old
-            # one without delete sharing (5)
-            fsops.retry_in_use(os.replace, tmp, target, codes=fsops.HELD_CODES)
-        else:
-            os.replace(tmp, target)
-    except BaseException as e:
-        if tmp is not None:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-        if isinstance(e, OSError):
-            raise fsops.error(e, target)
-        raise
+        fsops.atomic_write(target, data, prefix=name + ".")
+    except OSError as e:
+        raise fsops.error(e, target)
+
+
+def sent_counts(st):
+    """(files, dirs) counted in st.source's sent map, or None when st has none."""
+    source = st.source
+    if (isinstance(source, dict) and set(source) == {"sent"}
+            and isinstance(source["sent"], dict)):
+        values = list(source["sent"].values())
+        return (sum(1 for v in values if isinstance(v, list)),
+                sum(1 for v in values if v == "d"))
+    return None
 
 
 def remove(name):

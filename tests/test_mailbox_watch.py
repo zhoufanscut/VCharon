@@ -2059,7 +2059,7 @@ class ClientModeTest(WatchCase):
         self.assertEqual(frozen_argv, [binary, "sync"] + SYNC)
         self.assertEqual(frozen_env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
         # not a watcher's child: its pull stamps nothing
-        self.assertNotIn(watch.WATCH_ENV, env)
+        self.assertNotIn(channels.WATCH_ENV, env)
 
     def test_a_watchers_child_carries_its_pace(self):
         # --no-stream: each round's sync is marked with the watcher's pace, so its down plan
@@ -2073,7 +2073,7 @@ class ClientModeTest(WatchCase):
         with mock.patch.object(watch.fsops, "run", run):
             watch.watch_job("mb.windows", self.sync_args, 45, out=self.lines.append,
                             sleep=Rounds(lambda: None), rounds=2)
-        self.assertEqual([env[watch.WATCH_ENV] for env in envs], ["run 45"] * 2)
+        self.assertEqual([env[channels.WATCH_ENV] for env in envs], ["run 45"] * 2)
 
     def test_a_stuck_vcharon_run(self):
         # fsops.run's rc None: its timeout killed the run
@@ -2254,7 +2254,7 @@ class StreamTest(StreamCase):
         self.assertEqual(env["VCHARON_HOME"], self.vcharon_home)
         self.assertNotIn("PYINSTALLER_RESET_ENVIRONMENT", env)
         # the watcher's pace: the child's down plans stamp the member's last-watched time
-        self.assertEqual(env[watch.WATCH_ENV], "stream 2")
+        self.assertEqual(env[channels.WATCH_ENV], "stream 2")
         self.assertEqual(self.slept, [])
         self.assert_all_stopped()
 
@@ -3938,7 +3938,7 @@ class OnceRemoteTest(WatchCase):
         ran = []
 
         def run(argv, timeout, new_session=False, env=None, term_wait=0):
-            ran.append((timeout, new_session, term_wait, env.get(watch.WATCH_ENV)))
+            ran.append((timeout, new_session, term_wait, env.get(channels.WATCH_ENV)))
             return fsops.Ran(None, b"", b"")
 
         lines = []
@@ -4003,9 +4003,9 @@ class FirstLookTest(WatchCase):
     def test_the_start_goes_on_from_it(self):
         self.local_record()
         self.post("mac", 2, "before the look")
-        before = watch.stamp(time.time())
+        before = entries.stamp(time.time())
         marks = watch.first_look(channel_cmd.read_record("mb", "debian"), None)
-        after = watch.stamp(time.time())
+        after = entries.stamp(time.time())
         self.assertTrue(marks.has("mac", 2))
         self.assertFalse(marks.has("mac", 3))
         # the time of the look itself: the watching line's since says when what follows began

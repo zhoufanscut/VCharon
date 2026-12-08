@@ -1091,5 +1091,139 @@ class ChildTextTest(unittest.TestCase):
             self.assertIsNone(fsops._ansi_cp())
 
 
+class AtomicWriteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="vcharon-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_writes_replaces_and_leaves_no_temp_file(self):
+        target = os.path.join(self.tmp, "data.txt")
+        fsops.atomic_write(target, b"first", mtime=1700000000)
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"first")
+        self.assertEqual(int(os.stat(target).st_mtime), 1700000000)
+        fsops.atomic_write(target, b"second", fsync=False)
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"second")
+        self.assertEqual(os.listdir(self.tmp), ["data.txt"])
+
+    @unittest.skipUnless(POSIX, "POSIX mode bits")
+    def test_sets_mode(self):
+        target = os.path.join(self.tmp, "secret.txt")
+        fsops.atomic_write(target, b"x", mode=0o640)
+        self.assertEqual(stat.S_IMODE(os.lstat(target).st_mode), 0o640)
+
+    def test_cleans_up_temp_on_replace_failure(self):
+        target = os.path.join(self.tmp, "keep.txt")
+        fsops.atomic_write(target, b"orig")
+
+        def boom(_src, _dst):
+            raise OSError(errno.EACCES, "denied")
+
+        with self.assertRaises(OSError):
+            fsops.atomic_write(target, b"new", replace=boom)
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"orig")
+        self.assertEqual(os.listdir(self.tmp), ["keep.txt"])
+
+    def test_retries_windows_held_replace(self):
+        target = os.path.join(self.tmp, "win.txt")
+        real_replace = os.replace
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(1)
+            if len(calls) == 1:
+                err = PermissionError(errno.EACCES, "in use")
+                err.winerror = 32
+                raise err
+            real_replace(src, dst)
+
+        with mock.patch.object(fsops, "WINDOWS", True), \
+                mock.patch.object(fsops.os, "replace", flaky), \
+                mock.patch.object(fsops.time, "sleep", lambda _: None):
+            fsops.atomic_write(target, b"ok")
+        self.assertEqual(len(calls), 2)
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), b"ok")
+
+    def test_wrap_error_names_parent_on_mkstemp_and_path_on_replace(self):
+        target = os.path.join(self.tmp, "out.txt")
+        with mock.patch.object(fsops.tempfile, "mkstemp",
+                               side_effect=PermissionError(errno.EACCES, "denied")), \
+                self.assertRaises(VCharonError) as cm:
+            fsops.atomic_write(target, b"x", wrap_error=True)
+        self.assertEqual(cm.exception.code, "permission")
+        self.assertIn(self.tmp, cm.exception.message)
+        self.assertNotIn("out.txt", cm.exception.message)
+
+        def boom(_src, _dst):
+            raise OSError(errno.EIO, "disk error")
+
+        with self.assertRaises(VCharonError) as cm:
+            fsops.atomic_write(target, b"x", replace=boom, wrap_error=True)
+        self.assertEqual(cm.exception.code, "io")
+        self.assertIn(target, cm.exception.message)
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_cleans_up_temp_on_keyboard_interrupt_and_windows_readonly(self):
+        target = os.path.join(self.tmp, "keep.txt")
+        fsops.atomic_write(target, b"orig")
+
+        def interrupt(_src, _dst):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            fsops.atomic_write(target, b"new", replace=interrupt)
+        self.assertEqual(os.listdir(self.tmp), ["keep.txt"])
+
+        chmods = []
+        real_chmod = os.chmod
+
+        def track_chmod(p, m):
+            chmods.append((p, m))
+            real_chmod(p, m)
+
+        def fail(_src, _dst):
+            raise OSError(errno.EACCES, "denied")
+
+        with mock.patch.object(fsops, "WINDOWS", True), \
+                mock.patch.object(fsops.os, "chmod", track_chmod), \
+                self.assertRaises(OSError):
+            fsops.atomic_write(target, b"new", mode=0o444, replace=fail)
+        self.assertEqual(len(chmods), 2)
+        self.assertEqual(chmods[0][1], 0o444)
+        self.assertTrue(chmods[1][1] & stat.S_IWRITE)
+        self.assertEqual(os.listdir(self.tmp), ["keep.txt"])
+
+
+class ReadBoundedTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="vcharon-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_reads_within_and_over_limit(self):
+        path = os.path.join(self.tmp, "a.txt")
+        with open(path, "wb") as f:
+            f.write(b"0123456789")
+        self.assertEqual(fsops.read_bounded(path, 10, reject_over=True), b"0123456789")
+        self.assertIsNone(fsops.read_bounded(path, 5, reject_over=True))
+        self.assertEqual(fsops.read_bounded(path, 5, reject_over=False), b"01234")
+        self.assertIsNone(fsops.read_bounded(os.path.join(self.tmp, "missing"), 10))
+        self.assertIsNone(fsops.read_bounded(self.tmp, 10))
+
+    @unittest.skipUnless(POSIX, "needs symlinks and FIFOs")
+    def test_refuses_symlink_and_fifo(self):
+        real = os.path.join(self.tmp, "real.txt")
+        link = os.path.join(self.tmp, "link.txt")
+        fifo = os.path.join(self.tmp, "pipe")
+        with open(real, "wb") as f:
+            f.write(b"hello")
+        os.symlink(real, link)
+        os.mkfifo(fifo)
+        self.assertIsNone(fsops.read_bounded(link, 64))
+        self.assertIsNone(fsops.read_bounded(fifo, 64))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,6 @@ import hashlib
 import os
 import re
 import stat
-import tempfile
 import time
 import unicodedata
 
@@ -403,22 +402,17 @@ def _swap(path, folder, data, mode):
     root")."""
     if fsops.in_shared(os.path.abspath(folder)):
         mode |= fsops.SHARED_FILE_MODE
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=pathrules.STAGE_PREFIX + "post-",
-                               suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        # mkstemp makes it 0600; keep the file's own mode (Windows keeps only read-only)
-        os.chmod(tmp, mode)
-        _replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    fsops.atomic_write(path, data, mode=mode, prefix=pathrules.STAGE_PREFIX + "post-",
+                       replace=_replace)
+
+
+def entry_header(entry):
+    """The other header lines (to: and re: aside) of entry as a dict, first value wins."""
+    out = {}
+    for key, value in entry.header:
+        if key and key not in out:
+            out[key] = value
+    return out
 
 
 def header_of(text, name, number=1):
@@ -427,11 +421,7 @@ def header_of(text, name, number=1):
     the member's fields: the claim, vcharon list and set_header all read that one entry."""
     for entry in parse(text):
         if entry.name == name and entry.number == number:
-            out = {}
-            for key, value in entry.header:
-                if key and key not in out:
-                    out[key] = value
-            return out
+            return entry_header(entry)
     return {}
 
 

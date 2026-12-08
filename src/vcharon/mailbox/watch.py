@@ -139,9 +139,9 @@ membership from starting (exit 12).
 
 Each round that read the channel stamps the member's last-watched time at the channel's
 machine (channels.stamp_seen, beside the channel root, never in the channel): a local member's
-round after its scan worked; a remote member's sync child, marked by WATCH_ENV, through its
-down plan. At most one metadata write every 30 s, best effort, and never a line here: whoami C
-shows the ages.
+round after its scan worked; a remote member's sync child, marked by channels.WATCH_ENV,
+through its down plan. At most one metadata write every 30 s, best effort, and never a line
+here: whoami C shows the ages.
 
 vcharon watch C --stop (ask_stop) writes a request file beside the snapshot's lock and waits
 for the lock to come free. The watcher clears a stale one at its start, under the lock, and
@@ -163,7 +163,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -180,14 +179,13 @@ from .. import (
     install,
     pathrules,
     platform,
-    plugin,
+    proto,
 )
 from .. import kind as kinds
+from ..command import EXIT_PREFIX, RETRYABLE_CODES, TRANSPORT_CODES, exit_line, say
 from ..lock import Lock
 from ..proto import VCharonError
 
-# vcharon's stage dirs, in any case (DESIGN, "Staging and commit")
-STAGE_PREFIX = ".vcharon-stage-"
 # how the sync's fix and log lines start, among its ERROR line's own (command.py's show_error)
 FIX = "  fix: "
 LOG = "  log: "
@@ -217,10 +215,6 @@ STREAM_ERROR_ROUND = 30
 BACKOFF = (2, 4, 8, 16, 30)
 # how long the child may take to end after its stdin closes, before it's killed
 STOP_WAIT = 10
-# Set in a remote member's sync child's environment to the watcher's pace (channels.parse_pace's
-# shape, as "stream 2"): its down plan then stamps the member's last-watched time at the server.
-# A by-hand sync has none, so it never makes a member look watched.
-WATCH_ENV = "VCHARON_WATCHER"
 # the child's line that ends one round: the sync's exit code for it
 _ROUND = re.compile(r"\AROUND (\d+)\Z")
 # Windows and macOS clients ignore case in names, so Windows/ there is the own folder.
@@ -244,7 +238,7 @@ HEAD_HEX = 12
 # The key an ERROR line counts under for --until-change (error_key)
 TRANSPORT = "transport"
 # keys that count only in their second failed round in a row: a one-round blip wakes nobody
-RETRY_KEYS = frozenset([TRANSPORT, "vanished", "aborted"])
+RETRY_KEYS = frozenset([TRANSPORT]) | (RETRYABLE_CODES - TRANSPORT_CODES)
 # ERROR <code>: ..., or ERROR <job>: <code>: ... from a sync of a section's two jobs. A
 # mailbox job's name, S.up or S.down, holds a dot; a code never does.
 _CODE = re.compile(r"\AERROR (?:[A-Za-z0-9][A-Za-z0-9._-]*\.(?:up|down): )?([a-z_]+): ")
@@ -333,10 +327,10 @@ def error_key(line):
     one problem. It stays in the text key: a content error in up and one in down are two."""
     m = _CODE.match(line)
     code = m.group(1) if m else None
-    if (code in ("connect", "timeout", "lost") or line.startswith("ERROR couldn't start vcharon")
+    if (code in TRANSPORT_CODES or line.startswith("ERROR couldn't start vcharon")
             or (line.startswith("ERROR vcharon sync of ") and " didn't finish within " in line)):
         return TRANSPORT
-    if code in ("too_many_deletes", "vanished", "aborted"):
+    if code == "too_many_deletes" or code in RETRYABLE_CODES:
         return code
     return _MORE.sub("", line)
 
@@ -360,7 +354,7 @@ def scan(root, me, fold=False):
                 continue
         for entry in entries:
             name = entry.name
-            if name.casefold().startswith(STAGE_PREFIX):
+            if name.casefold().startswith(pathrules.STAGE_PREFIX):
                 continue
             if not rel and (name.casefold() == me.casefold() if fold else name == me):
                 continue
@@ -376,21 +370,12 @@ def scan(root, me, fold=False):
     return files
 
 
-def _twins(rel, names, fold):
+def _twins(rel, names):
     """The warnings for names in one directory that are one name on macOS or Windows."""
-    groups = {}
-    for name, is_dir in names:
-        shown = rel + name + ("/" if is_dir else "")
-        for osn in ("darwin", "windows"):
-            groups.setdefault((osn, fold(name, osn)), []).append(shown)
-    ons = {}
-    for (osn, _), shown in groups.items():
-        if len(shown) > 1:
-            ons.setdefault(tuple(sorted(shown)), set()).add(osn)
+    shown_of = {name: rel + name + ("/" if is_dir else "") for name, is_dir in names}
     out = []
-    for shown, osns in ons.items():
-        who = " and ".join(n for o, n in (("darwin", "macOS"), ("windows", "Windows"))
-                           if o in osns)
+    for group, who in pathrules.case_twins(shown_of):
+        shown = sorted(shown_of[name] for name in group)
         out.append("case twins %s: %s clients get nothing until one is removed"
                    % (", ".join(shown[:-1]) + " and " + shown[-1], who))
     return out
@@ -410,7 +395,7 @@ def warnings(root, me):
     stack = []
     for entry in top:
         name = entry.name
-        if name.casefold().startswith(STAGE_PREFIX):
+        if name.casefold().startswith(pathrules.STAGE_PREFIX):
             continue
         try:
             is_dir = entry.is_dir(follow_symlinks=False)
@@ -430,7 +415,7 @@ def warnings(root, me):
             continue
         names = []
         for entry in entries:
-            if entry.name.casefold().startswith(STAGE_PREFIX):
+            if entry.name.casefold().startswith(pathrules.STAGE_PREFIX):
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
@@ -460,7 +445,7 @@ def warnings(root, me):
             if problem:
                 out.append("%s: %s: Windows clients get nothing until it's renamed"
                            % (path, problem))
-        out.extend(_twins(rel, names, pathrules.fold))
+        out.extend(_twins(rel, names))
     return sorted(out)
 
 
@@ -666,7 +651,7 @@ class Nexts:
         low = 0 if top is None or top.term == charter.FIRST_TERM else top.number
         if (title == channels.HANDOFF_TITLE and "@" + self.me in e.to
                 and folder == chain.leader and e.number > low
-                and dict(reversed(e.header)).get(channels.HANDOFF_KEY) == self.me):
+                and entries.entry_header(e).get(channels.HANDOFF_KEY) == self.me):
             return [platform.runnable(HANDOFF_NEXT % (folder, self.channel, self.channel,
                                                       self.flags, self.channel, self.flags))]
         if title == channel_cmd.LEADER_TITLE and to_all and folder == chain.leader:
@@ -792,17 +777,6 @@ def read_entries(root, paths, marks, me, leader, baseline=False, present=None, c
     return told
 
 
-def stamp(t):
-    """A line's time: local, to the second, no zone (entry headings are dated that way)."""
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
-
-
-def say(line):
-    print(line)
-    # a Monitor reads a pipe, a background command a file: every line at once
-    sys.stdout.flush()
-
-
 def _root_key(root):
     return os.path.normcase(os.path.realpath(root))
 
@@ -823,10 +797,6 @@ def snapshot_path(root, me, job=None):
     return os.path.join(platform.state_dir(), name)
 
 
-def _why(e):
-    return e.strerror or str(e)
-
-
 def load_snapshot(path, root, me):
     """(files, saved, note, warnings, error, counted, marks, fix). files and saved are None
     when there is no usable snapshot; note is the line for one that's there but can't be used,
@@ -841,7 +811,7 @@ def load_snapshot(path, root, me):
     except FileNotFoundError:
         return (None, None, None) + nothing
     except OSError as e:
-        return (None, None, "can't read it: %s" % _why(e)) + nothing
+        return (None, None, "can't read it: %s" % proto.why(e)) + nothing
     try:
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -857,11 +827,6 @@ def load_snapshot(path, root, me):
     return ({k: (v[0], v[1]) for k, v in doc["files"].items()}, doc["saved"], None,
             list(doc["warnings"]), doc.get("error"), list(doc.get("counted") or []),
             Marks(doc["seen"], doc["heads"], doc["loose"], doc.get("renewed")), doc.get("fix"))
-
-
-def _int(v):
-    # JSON's true and false are ints to Python
-    return isinstance(v, int) and not isinstance(v, bool)
 
 
 _SNAPSHOT_KEYS = {"version", "root", "me", "saved", "files", "warnings", "seen", "heads",
@@ -882,14 +847,14 @@ def _marks_shape(doc):
         return False
     renewed = doc.get("renewed", {})
     if not isinstance(renewed, dict) or not all(
-            isinstance(r, dict) and set(r) == {"high", "done"} and _int(r["high"])
-            and isinstance(r["done"], list) and all(_int(n) for n in r["done"])
+            isinstance(r, dict) and set(r) == {"high", "done"} and proto.is_id(r["high"])
+            and isinstance(r["done"], list) and all(proto.is_id(n) for n in r["done"])
             for r in renewed.values()):
         return False
     for s in seen.values():
-        if not (isinstance(s, dict) and set(s) == {"low", "more"} and _int(s["low"])
+        if not (isinstance(s, dict) and set(s) == {"low", "more"} and proto.is_id(s["low"])
                 and s["low"] >= 0 and isinstance(s["more"], list)
-                and all(_int(n) and n > s["low"] for n in s["more"])):
+                and all(proto.is_id(n) and n > s["low"] for n in s["more"])):
             return False
     return (all(_head_shape(h) for h in heads.values())
             and all(_HEX.match(h) for h in loose))
@@ -912,14 +877,14 @@ def _snapshot_shape(doc):
         return False
     if not _strings(doc["warnings"]):
         return False
-    if not (_int(doc["version"]) and doc["version"] == SNAPSHOT_VERSION):
+    if not (proto.is_id(doc["version"]) and doc["version"] == SNAPSHOT_VERSION):
         return False
     if not all(isinstance(doc[k], str) for k in ("root", "me", "saved")):
         return False
     files = doc["files"]
     if not isinstance(files, dict):
         return False
-    return (all(isinstance(v, list) and len(v) == 2 and _int(v[0]) and _int(v[1])
+    return (all(isinstance(v, list) and len(v) == 2 and proto.is_id(v[0]) and proto.is_id(v[1])
                 for v in files.values()) and _marks_shape(doc))
 
 
@@ -943,28 +908,10 @@ def save_snapshot(path, root, me, files, saved, warns=(), error=None, counted=()
                   fix=None):
     """Writes the snapshot atomically: a temp file in the same dir, then os.replace."""
     doc = snapshot_doc(root, me, files, saved, warns, error, counted, marks, fix)
-    folder = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            # ASCII escapes: a name that isn't valid UTF-8 (a surrogate escape on POSIX) comes
-            # back the same
-            f.write(json.dumps(doc).encode("ascii"))
-            f.flush()
-            os.fsync(f.fileno())
-        if fsops.WINDOWS:
-            # a virus scanner may hold the new file open for a moment (32), a program the old
-            # one (5), as for every other state file; unretried, --until-change would end with
-            # EXIT error
-            fsops.retry_in_use(os.replace, tmp, path, codes=fsops.HELD_CODES)
-        else:
-            os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    # ASCII escapes: a name that isn't valid UTF-8 (a surrogate escape on POSIX) comes back
+    # the same
+    fsops.atomic_write(path, json.dumps(doc).encode("ascii"),
+                       prefix=os.path.basename(path) + ".")
 
 
 # how many times take_lock opens the lock file again after it was deleted under it
@@ -1237,7 +1184,7 @@ class _Watch:
     def _print(self, line):
         # every line, not only the fields from the tree: a name or title can reach a line by
         # many ways (an entry line, a file line, a WARN, a sync's error)
-        self.out("%s %s" % (stamp(self.clock()), pathrules.printable(line)))
+        self.out("%s %s" % (entries.stamp(self.clock()), pathrules.printable(line)))
 
     def flush(self):
         """Prints the quiet lines held (hold_quiet), merged, in a round's order: one other
@@ -1533,12 +1480,13 @@ class _Watch:
         same = self._doc()
         if same == self._written and self.save_error is None:
             return True
-        saved = stamp(self.clock()) if scanned or self.saved_at is None else self.saved_at
+        saved = entries.stamp(self.clock()) if scanned or self.saved_at is None else self.saved_at
         try:
             save_snapshot(self.state, self.root, self.me, self.snap, saved, self.warns,
                           self.error, self.counted, self.marks, self.fix)
         except OSError as e:
-            line = "ERROR can't save the snapshot %s: %s" % (platform.tilde(self.state), _why(e))
+            line = ("ERROR can't save the snapshot %s: %s"
+                    % (platform.tilde(self.state), proto.why(e)))
             if line != self.save_error:
                 self.say(line)
             self.save_error = line
@@ -1560,7 +1508,7 @@ class _Watch:
         renames the folder, then deletes it). Not for an error below it, which scan skips,
         nor for any other error on it (permission, ...)."""
         fix = self.gone if isinstance(e, FileNotFoundError) else None
-        return "ERROR can't read %s: %s" % (platform.tilde(self.root), _why(e)), fix
+        return "ERROR can't read %s: %s" % (platform.tilde(self.root), proto.why(e)), fix
 
 
 def _loop(w, every, sleep, step, timer, at_once, until_change, max_minutes, max_errors, rounds,
@@ -1629,17 +1577,6 @@ def _loop(w, every, sleep, step, timer, at_once, until_change, max_minutes, max_
         if max_minutes is not None and timer() - start >= max_minutes * 60:
             return _exit_as(w, "quiet %d min" % max_minutes, EXIT_QUIET)
     return 0
-
-
-# how every EXIT line starts (exit_line)
-EXIT_PREFIX = "EXIT "
-
-
-def exit_line(kind, code):
-    """The watcher's last line, `EXIT <kind> (exit <code>)`, and sync --repeat's EXIT updated
-    and orphaned: the code is the process's own, since an agent's tool may report another
-    (DESIGN, "The watcher in a channel"). Readers match on the `EXIT <kind>` start."""
-    return "%s%s (exit %d)" % (EXIT_PREFIX, kind, code)
 
 
 def _exit_as(w, kind, code):
@@ -1759,7 +1696,7 @@ def watch_dir(root, me, every, out=say, sleep=None, rounds=None, clock=time.time
             # above is refused before the start saves a baseline over it
             _need_snapshot(state, root, me, os.path.basename(root), flags)
         if note is not None:
-            out("%s %s" % (stamp(clock()), pathrules.printable(note)))
+            out("%s %s" % (entries.stamp(clock()), pathrules.printable(note)))
         if on_start is not None:
             on_start()
         at_once = w.start(fresh)
@@ -1847,13 +1784,13 @@ def first_look(record, section, created=False, keep=False):
         w = _dir_watch(root, me, _discard, time.time, record["leader"],
                        (limits["max_mb"] * charter.MB, limits["max_files"]), kind_=kind_)
     else:
-        local, me, leader, channel = mailbox_of(section)
+        local, me, leader, channel = config.mailbox_of(section)
         w = _job_watch(section, local, me, leader, channel, _discard, time.time, kind_=kind_)
     if keep and load_snapshot(w.state, w.root, w.me)[0] is not None:
         return None
     warns = w._created() if created else w._baseline()
     # save_snapshot itself, not w.save(), which shows a failure as a watcher's ERROR line
-    save_snapshot(w.state, w.root, w.me, w.snap, stamp(w.clock()), warns, marks=w.marks)
+    save_snapshot(w.state, w.root, w.me, w.snap, entries.stamp(w.clock()), warns, marks=w.marks)
     return w.marks
 
 
@@ -1940,7 +1877,7 @@ def silent_fix(job):
     process ended that way exits 1): the logs it and its jobs write, which hold what it did
     up to then."""
     logs = platform.log_dir()
-    # printed only (the watcher's fix line, post's WARN), with the home as ~
+    # printed only (the watcher's fix line), with the home as ~
     return ("look at %s, %s and %s; if it happens again, tell your user"
             % tuple(platform.tilde(os.path.join(logs, name)) for name in
                     [job + suffix + ".log" for suffix in config.MAILBOX_JOBS] + ["vcharon.log"]))
@@ -1955,13 +1892,13 @@ def run_sync(job, sync_args, pace=None, once=False):
     first, up to TERM_WAIT before the SIGKILL, so the bootloader removes its unpack folder.
     Windows kills the bootloader alone; a binary's Python process then ends itself
     (install.exit_with_parent) (DESIGN, "Running watchers"). pace: the watcher's, for
-    WATCH_ENV. once: a --once check's, capped at ONCE_TIMEOUT, its fixes ONCE_*_FIX; else
+    channels.WATCH_ENV. once: a --once check's, capped at ONCE_TIMEOUT, its fixes ONCE_*_FIX; else
     RUN_TIMEOUT as it is at the call."""
     timeout = ONCE_TIMEOUT if once else RUN_TIMEOUT
     again = (sync_args[0], " ".join(sync_args[1:]))
     env = platform.child_env()
     if pace is not None:
-        env[WATCH_ENV] = pace
+        env[channels.WATCH_ENV] = pace
     try:
         ran = fsops.run(sync_argv(sync_args), timeout, new_session=True, env=env,
                         term_wait=TERM_WAIT)
@@ -2078,7 +2015,7 @@ class Stream:
         self.job = job
         # StopRequest.asked of the watcher: looked for while a round is awaited (next_round)
         self.stopped = stopped
-        # the watcher's pace, for WATCH_ENV
+        # the watcher's pace, for channels.WATCH_ENV
         self.pace = pace
         self.argv = sync_argv(sync_args, repeat=every)
         self.every = every
@@ -2106,7 +2043,7 @@ class Stream:
         # unpacks its own copy (platform.child_env)
         env = platform.child_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
         if self.pace is not None:
-            env[WATCH_ENV] = self.pace
+            env[channels.WATCH_ENV] = self.pace
         proc = self.spawn(self.argv, env)
         self.proc = proc
         self._lines = queue.Queue()
@@ -2310,24 +2247,6 @@ UPDATED = object()
 STOPPED = object()
 
 
-def mailbox_of(job):
-    """(local tree, me, leader, channel) of the channel section job, read through vcharon's own
-    config code."""
-    cfg = config.load()
-    if job not in cfg.mailboxes:
-        skip = cfg.skipped_for(job)
-        if skip is not None:
-            # a broken channels.d/ file: its own error, as the sync's
-            raise skip.error
-        raise VCharonError("config", "%s has no channel section [%s]"
-                           % (config.channels_dir(cfg.path), job),
-                           hint="join the channel again, with the --project and --role you "
-                           "joined with: it writes the section")
-    box = cfg.jobs[cfg.mailboxes[job][0]].mailbox
-    return (plugin.Ctx("local").resolve(box.local, "mailbox.local"), box.me, box.leader,
-            box.channel)
-
-
 def server_leader(root, me):
     """The leader of a local member's channel: its record's (vcharon join --local wrote it),
     else its MEMBER.md's. Refused if root/me/ holds no MEMBER.md: a local member's watch reads
@@ -2353,12 +2272,12 @@ def server_leader(root, me):
     if record is not None:
         return record["leader"]
     try:
-        found = entries.parse_file(member)
+        text = entries.read_text(member)
     except OSError as e:
         raise fsops.error(e, member)
-    for key, value in (found[0].header if found else []):
-        if key == "leader" and pathrules.writer_problem(value) is None:
-            return value
+    leader = entries.header_of(text, me, 1).get("leader")
+    if leader is not None and pathrules.writer_problem(leader) is None:
+        return leader
     raise VCharonError("channel", "%s names no leader, and there's no record of %s in %s"
                        % (member, me, channel), "ask the user")
 
@@ -2419,7 +2338,7 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
     if run is None:
         def run(job, sync_args):
             return run_sync(job, sync_args, pace="run %d" % every, once=once)
-    local, me, leader, channel = mailbox_of(job)
+    local, me, leader, channel = config.mailbox_of(job)
     state = snapshot_path(local, me, job)
     flags = " ".join(sync_args[1:])
     if once:
@@ -2443,7 +2362,7 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
             # above is refused before the start saves a baseline over it
             _need_snapshot(state, local, me, sync_args[0], flags)
         if note is not None:
-            out("%s %s" % (stamp(clock()), pathrules.printable(note)))
+            out("%s %s" % (entries.stamp(clock()), pathrules.printable(note)))
         if on_start is not None:
             on_start()
         # before the first run, so what it brings shows as new
@@ -2519,13 +2438,3 @@ def watch_job(job, sync_args, every, out=say, sleep=None, run=None, rounds=None,
                 _last_flush(w)
             finally:
                 lk.release()
-
-
-def utf8_output():
-    """Every line in UTF-8, whatever the console's code page (a Windows client's may be 936):
-    a name the code page can't hold must not stop the watch."""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-        except (AttributeError, ValueError, OSError):
-            pass

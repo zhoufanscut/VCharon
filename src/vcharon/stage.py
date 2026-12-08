@@ -120,14 +120,6 @@ def _link(path):
                         % pathrules.show(path), fsops.LINK_HINT)
 
 
-def _why(e):
-    if isinstance(e, VCharonError):
-        return e.message
-    if isinstance(e, OSError):
-        return e.strerror or str(e)
-    return "%s: %s" % (type(e).__name__, e)
-
-
 class Stager:
     """Serves one plan: check(), stage() each file put, then commit() or abort()."""
 
@@ -446,14 +438,14 @@ class Stager:
             reader = d.open_read(name)
         except (OSError, VCharonError) as err:
             self._log("check: couldn't hash %s, so it's sent: %s"
-                      % (pathrules.show(e.path), _why(err)))
+                      % (pathrules.show(e.path), proto.why(err)))
             return
         try:
             try:
                 st = os.fstat(reader.fileno())
             except OSError as err:
                 self._log("check: couldn't hash %s, so it's sent: %s"
-                          % (pathrules.show(e.path), _why(err)))
+                          % (pathrules.show(e.path), proto.why(err)))
                 return
             # Taken from the bytes' own fd before they're read: an edit while they're hashed,
             # or before the commit, then shows at touch().
@@ -463,7 +455,7 @@ class Stager:
                     data = reader.read(proto.CHUNK)
                 except OSError as err:
                     self._log("check: couldn't hash %s, so it's sent: %s"
-                              % (pathrules.show(e.path), _why(err)))
+                              % (pathrules.show(e.path), proto.why(err)))
                     return
                 if not data:
                     break
@@ -634,7 +626,7 @@ class Stager:
         try:
             names = root.listdir()
         except OSError as e:
-            self._note("couldn't look for old stage dirs: %s" % _why(e))
+            self._note("couldn't look for old stage dirs: %s" % proto.why(e))
             return
         for name in names:
             if name == self._stage_name or not name.casefold().startswith(pathrules.STAGE_PREFIX):
@@ -665,7 +657,7 @@ class Stager:
                             continue
                 fsops.remove_tree(root, name, self._tick)
             except (OSError, VCharonError) as e:
-                self._note("couldn't remove the old stage dir %s: %s" % (name, _why(e)))
+                self._note("couldn't remove the old stage dir %s: %s" % (name, proto.why(e)))
 
     def _drop_stage(self):
         """Releases the lock and removes the stage dir; an error's text, or None."""
@@ -681,7 +673,7 @@ class Stager:
         try:
             fsops.remove_tree(self._root, name, _no_tick)
         except (OSError, VCharonError) as e:
-            why = "couldn't remove the stage dir %s: %s" % (name, _why(e))
+            why = "couldn't remove the stage dir %s: %s" % (name, proto.why(e))
             self._log(why)
             return why
         return None
@@ -856,7 +848,7 @@ class Stager:
                         parent.set_group(name, gid)
                     except OSError as err:
                         done.notes.append("couldn't give %s its directory's group: %s"
-                                          % (pathrules.show(e.path), _why(err)))
+                                          % (pathrules.show(e.path), proto.why(err)))
             self._tick()
         self._drop_cache()
 

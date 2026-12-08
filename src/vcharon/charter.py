@@ -26,7 +26,7 @@ import os
 import re
 import stat
 
-from . import VERSION, entries, pathrules, platform
+from . import VERSION, entries, fsops, pathrules, platform, proto
 from .proto import VCharonError
 
 # The newest channel format this vcharon reads. Raised only for a change an older vcharon
@@ -112,11 +112,7 @@ def header_of(text, name):
     """The other header lines of name's charter in CHANNEL.md's text (own_entry), as a dict,
     the first value of each key; {} when it holds none."""
     entry = own_entry(text, name)
-    out = {}
-    for key, value in entry.header if entry is not None else ():
-        if key and key not in out:
-            out[key] = value
-    return out
+    return entries.entry_header(entry) if entry is not None else {}
 
 
 def parse(text, leader):
@@ -141,21 +137,8 @@ def read(member_folder, leader):
 def read_text(member_folder):
     """member_folder/CHANNEL.md's start (READ_MAX); "" for a missing file, a link (never read
     through), or one that can't be read."""
-    path = os.path.join(member_folder, entries.CHANNEL_FILE)
-    try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return ""
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return ""
-            data = os.read(fd, READ_MAX)
-        finally:
-            os.close(fd)
-    except OSError:
-        return ""
-    return data.decode("utf-8", "replace")
+    data = fsops.read_bounded(os.path.join(member_folder, entries.CHANNEL_FILE), READ_MAX)
+    return "" if data is None else data.decode("utf-8", "replace")
 
 
 def created(text, leader):
@@ -177,7 +160,8 @@ LEAD_SINCE = (0, 8, 6)
 _RELEASE = re.compile(r"\A(\d+)\.(\d+)\.(\d+)")
 
 
-def _release(version):
+def parse_release(version):
+    """(major, minor, patch) of a release version string, or None."""
     m = _RELEASE.match(version) if isinstance(version, str) else None
     return None if m is None else tuple(int(n) for n in m.groups())
 
@@ -186,7 +170,7 @@ def lacks_lead(version):
     """Whether a member whose MEMBER.md says version (None: none) runs a vcharon without
     vcharon lead: older than LEAD_SINCE, and older than this build (a build that has it but
     still carries an older number writes that number too)."""
-    numbers, this = _release(version), _release(VERSION)
+    numbers, this = parse_release(version), parse_release(VERSION)
     return numbers is None or (numbers < LEAD_SINCE and (this is None or numbers < this))
 
 
@@ -211,9 +195,7 @@ def charters_of(text, folder):
     for e in entries.parse(text):
         if e.name != folder:
             continue
-        head = {}
-        for key, value in e.header:
-            head.setdefault(key, value)
+        head = entries.entry_header(e)
         term = _number(head.get("term"))
         after = entries.parse_id(head.get("after") or "")
         out.append(Charter(folder, e.number, term if term and term <= TERM_MAX
@@ -398,12 +380,8 @@ def size_text(n):
     return "%.1f TB" % (n / 1e12)
 
 
-def _counted(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
-
-
 def limit_text(max_bytes, max_files):
-    return "%s and %s" % (size_text(max_bytes), _counted(max_files, "file"))
+    return "%s and %s" % (size_text(max_bytes), proto.counted(max_files, "file"))
 
 
 def folder_hint(folder, max_bytes, max_files):
@@ -421,11 +399,11 @@ def over(size, files, max_bytes, max_files):
     if size > max_bytes:
         parts.append("%s" % size_text(size - max_bytes))
     if files > max_files:
-        parts.append(_counted(files - max_files, "file"))
+        parts.append(proto.counted(files - max_files, "file"))
     if not parts:
         return None
     return ("%s in %s, %s over the limit of %s"
-            % (size_text(size), _counted(files, "file"), " and ".join(parts),
+            % (size_text(size), proto.counted(files, "file"), " and ".join(parts),
                limit_text(max_bytes, max_files)))
 
 

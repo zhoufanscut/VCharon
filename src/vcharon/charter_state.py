@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 
-from . import channels, entries, pathrules, platform
+from . import channels, fsops, pathrules, platform
 from .charter import limit_text, skipped_note
 
 # skipped_note's start, and the member it names
@@ -46,17 +45,7 @@ def save_left_out(section, notes, max_bytes, max_files):
         return members
     data = json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".", suffix=".tmp")
-    try:
-        with open(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    fsops.atomic_write(path, data, fsync=False, prefix=".")
     return members
 
 
@@ -136,17 +125,7 @@ def save_seen(section, seen, now):
                 pass
     data = json.dumps({"members": members}, sort_keys=True).encode("utf-8")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".", suffix=".tmp")
-    try:
-        with open(fd, "wb") as f:
-            f.write(data)
-        entries._replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    fsops.atomic_write(path, data, fsync=False, prefix=".")
     return True
 
 
@@ -217,17 +196,7 @@ def version_note_new(section, note):
     data = json.dumps({"note": note}, ensure_ascii=False).encode("utf-8")
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".", suffix=".tmp")
-        try:
-            with open(fd, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
+        fsops.atomic_write(path, data, fsync=False, prefix=".")
     except OSError:
         pass
     return True

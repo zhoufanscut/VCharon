@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vcharon import cli, doctor, platform, sync
+from vcharon import cli, command, doctor, platform, sync
 
 import tests
 from tests.util import read_tree, use_test_jobs, write_tree
@@ -76,9 +76,9 @@ class RealSshTest(unittest.TestCase):
         """The sync's runner on the test job name (sync.run_jobs), which must succeed; its
         lines."""
         out = io.StringIO()
-        run = cli._Run()
+        run = command.Run()
         with contextlib.redirect_stdout(out):
-            code = cli._guarded(lambda: sync.run_jobs([name], full=full, run=run), run)
+            code = command.guarded(lambda: sync.run_jobs([name], full=full, run=run), run)
         self.assertEqual(code, 0, out.getvalue())
         return out.getvalue().splitlines()
 

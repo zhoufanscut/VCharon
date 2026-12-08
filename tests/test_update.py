@@ -38,7 +38,7 @@ import zipfile
 from unittest import mock
 
 import vcharon
-from vcharon import charter, cli, fsops, install, platform, proto, skill, update
+from vcharon import charter, cli, command, fsops, install, platform, proto, skill, update
 from vcharon.mailbox import watch
 
 from tests import pack
@@ -1765,7 +1765,7 @@ class ExitWithParentTest(unittest.TestCase):
         made. The thread it starts reads _winapi after the wait too: a test that ends that
         wait keeps fake in place itself."""
         runs = []
-        real_run = cli._Run
+        real_run = command.Run
 
         def make_run():
             runs.append(real_run())
@@ -1776,7 +1776,7 @@ class ExitWithParentTest(unittest.TestCase):
                 mock.patch.object(install, "_winapi", fake), \
                 mock.patch.object(install, "sweep_old", lambda *a: None), \
                 mock.patch.object(install.os, "getppid", lambda: 3100), \
-                mock.patch.object(cli, "_Run", make_run), \
+                mock.patch.object(cli, "Run", make_run), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["--version"]), 0)
         return runs[0]
@@ -1849,7 +1849,7 @@ class ExitWithParentTest(unittest.TestCase):
                 mock.patch.object(platform, "os_name", return_value="windows"), \
                 mock.patch.object(install, "_winapi", fake), \
                 mock.patch.object(install.os, "getppid", lambda: 3100):
-            run = cli._Run()
+            run = command.Run()
             run.parent = install.Parent()
             dog = run.watch_code(lambda line: None)
             self.assertIs(dog.parent, run.parent)
@@ -1860,7 +1860,7 @@ class ExitWithParentTest(unittest.TestCase):
 
     def test_watch_and_repeat_print_exit_orphaned(self):
         said = []
-        run = cli._Run()
+        run = command.Run()
         parent = mock.Mock(pid=3100)
         run.parent_gone(parent)
         # any other command: the log line only
@@ -2032,8 +2032,9 @@ class WatchdogTest(unittest.TestCase):
 
 class ImportsAtStartTest(unittest.TestCase):
     def test_the_command_line_loads_every_module(self):
-        # a long-running command imports nothing after its start: every module it can need is
-        # loaded with cli (DESIGN, "Running watchers"); --update's own is the one left out
+        # a long-running command imports nothing after its start: every client module it can need
+        # is loaded with cli (DESIGN, "Running watchers"); helper runs only on the server, and
+        # --update's own is loaded only for --update
         code = ("import json, os, sys\n"
                 "import vcharon.cli\n"
                 "root = os.path.dirname(vcharon.__file__)\n"
@@ -2051,7 +2052,7 @@ class ImportsAtStartTest(unittest.TestCase):
                              timeout=60, check=False)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(json.loads(ran.stdout), ["vcharon.__main__", "vcharon.guide.__main__",
-                                                  "vcharon.update"])
+                                                  "vcharon.helper", "vcharon.update"])
 
 
 # --- the flag ---
@@ -2071,7 +2072,7 @@ class UpdateFlagTest(FakeSshCase):
                                    SUMS: "%s  %s\n" % (sha256(self.tarball), TARBALL)}))
         self.patch(install, "detect", return_value=self.inst)
         # no terminal unless a test gives one
-        self.patch(cli, "_stdin_is_terminal", return_value=False)
+        self.patch(command, "stdin_is_terminal", return_value=False)
         self.patch(platform, "self_command", return_value="vcharon")
         # a final build, whatever this one is; the pre-release build's tests say otherwise
         self.patch(update, "is_prerelease", return_value=False)
@@ -2082,11 +2083,11 @@ class UpdateFlagTest(FakeSshCase):
     assert_untouched = UpdateCase.assert_untouched
 
     def tty(self, answer):
-        self.patch(cli, "_stdin_is_terminal", return_value=True)
+        self.patch(command, "stdin_is_terminal", return_value=True)
         if isinstance(answer, BaseException):
-            self.patch(cli, "input", create=True, side_effect=answer)
+            self.patch(update, "input", create=True, side_effect=answer)
         else:
-            self.patch(cli, "input", create=True, return_value=answer)
+            self.patch(update, "input", create=True, return_value=answer)
 
     def run_json(self, *argv):
         code, out, err = self.run_cli(*argv)
@@ -2140,7 +2141,7 @@ class UpdateFlagTest(FakeSshCase):
                                SUMS: "%s  %s\n" % (sha256(tarball), TARBALL)}))
 
     def as_build(self, version):
-        self.patch(cli, "VERSION", new=version)
+        self.patch(update, "VERSION", new=version)
         self.patch(update, "is_prerelease", new=IS_PRERELEASE)
 
     def test_a_final_build_reads_only_full_releases(self):
@@ -2256,7 +2257,7 @@ class UpdateFlagTest(FakeSshCase):
                 self.assertIn("  updated %s -> 9.9.9: %s" % (vcharon.VERSION, self.target),
                               out.splitlines())
                 self.assertEqual(read(self.target), fake_binary())
-        cli.input.assert_called_with("Update now? [y/N] ")
+        update.input.assert_called_with("Update now? [y/N] ")
 
     def test_yes_skips_the_question(self):
         self.tty(AssertionError("--yes must not ask"))
@@ -2434,7 +2435,7 @@ class UpdateFlagTest(FakeSshCase):
         self.assertEqual((code, out.splitlines()[-1]), (0, "  cancelled; nothing was changed"))
         self.assert_untouched()
         # no terminal: the line that says how keeps the --force
-        self.patch(cli, "_stdin_is_terminal", return_value=False)
+        self.patch(command, "stdin_is_terminal", return_value=False)
         code, out, _ = self.run_cli("--update", "--force")
         self.assertEqual((code, out.splitlines()[-1]),
                          (0, "  %s can be reinstalled: vcharon --update --force --yes" % version))
@@ -2645,14 +2646,14 @@ class AgentFixTest(unittest.TestCase):
     runnable() never turns `vcharon --update` into another install's spelling."""
 
     def test_runnable_leaves_it(self):
-        for command in ("/home/u/.venv/bin/python -P -m vcharon", "python3 -P -m vcharon",
-                        "/opt/vcharon/vcharon", "vcharon"):
-            with self.subTest(command=command):
-                self.assertEqual(platform.runnable(charter.UPDATE_HINT, command=command),
+        for cmd in ("/home/u/.venv/bin/python -P -m vcharon", "python3 -P -m vcharon",
+                    "/opt/vcharon/vcharon", "vcharon"):
+            with self.subTest(command=cmd):
+                self.assertEqual(platform.runnable(charter.UPDATE_HINT, command=cmd),
                                  charter.UPDATE_HINT)
                 self.assertEqual(platform.runnable("run vcharon --update by itself; then "
-                                                   "vcharon doctor", command=command),
-                                 "run vcharon --update by itself; then %s doctor" % command)
+                                                   "vcharon doctor", command=cmd),
+                                 "run vcharon --update by itself; then %s doctor" % cmd)
 
 
 class DownloadWriteTest(unittest.TestCase):
