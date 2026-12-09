@@ -1100,6 +1100,7 @@ HINT_VALUES = {
     ('guide/__init__.py', 'document.parts', 0): None,  # generated guide header
     ('guide/__init__.py', 'index', 0): (),
     ('guide/__init__.py', 'index', 1): (),
+    ('guide/__init__.py', 'index', 2): (),
     ('guide/__init__.py', 'index.lines', 0): None,  # guide usage template
     ('guide/__init__.py', 'unknown', 0):
         ('start, member, post, watch, read, rules, lead, end', 'errors', 'start'),

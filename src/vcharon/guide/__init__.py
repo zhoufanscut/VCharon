@@ -15,9 +15,15 @@ from ..proto import VCharonError
 # the topics, in reading order; each is <topic>.md here, and starts with a `# <title>` line
 TOPICS = ("start", "member", "post", "watch", "claude", "codex", "opencode", "agy", "read",
           "rules", "lobby", "lead", "end", "errors")
+AGENT_GUIDE_FILE = "AGENT_GUIDE.md"
 DEFAULT = "start"
 GENERATED = ("<!-- Made from src/vcharon/guide/*.md by `python -m vcharon.guide --write "
              "docs/GUIDE.md`: edit those files, then run it again. -->")
+
+
+def agent_guide():
+    """The all-in-one AI agent operating contract, as shipped."""
+    return resources.files(__name__).joinpath(AGENT_GUIDE_FILE).read_text(encoding="utf-8")
 
 
 def text(topic):
@@ -37,7 +43,8 @@ def index():
     lines += ["  %-8s %s" % (topic, title(topic)) for topic in TOPICS]
     lines += ["", "Before joining, read member (or lobby), rules and your CLI's topic together.",
               "For example: vcharon guide member rules codex",
-              "Setup, names and new sessions: vcharon guide start"]
+              "Setup, names and new sessions: vcharon guide start",
+              "Full all-in-one contract: vcharon agent-guide"]
     return "\n".join(lines) + "\n"
 
 
@@ -77,7 +84,9 @@ def document():
     """docs/GUIDE.md: every topic, in order, under one title."""
     parts = [GENERATED, "", "# The vcharon agent guide", "",
              "What `vcharon guide TOPIC` prints, one section per topic. An agent lists them\n"
-             "with `vcharon guide`, which always matches the vcharon it runs.", ""]
+             "with `vcharon guide`, or prints the full all-in-one contract with\n"
+             "`vcharon agent-guide` (`src/vcharon/guide/AGENT_GUIDE.md`), which always matches\n"
+             "the vcharon it runs.", ""]
     parts += ["- [%s](#%s): %s" % (topic, _anchor(title(topic)), title(topic))
               for topic in TOPICS]
     for topic in TOPICS:

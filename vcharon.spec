@@ -9,7 +9,7 @@
 #   bundle._sources() reads the .py files from there to send to the server (the PYZ holds
 #   only bytecode), and guide/*.md and skill/SKILL.md are read with importlib.resources.
 # - hiddenimports: every module of the package. update.py is imported only inside
-#   vcharon --update, so static analysis does not follow it.
+#   vcharon update, so static analysis does not follow it.
 
 import shutil
 import sys

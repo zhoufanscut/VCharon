@@ -3,7 +3,9 @@
 # The vcharon agent guide
 
 What `vcharon guide TOPIC` prints, one section per topic. An agent lists them
-with `vcharon guide`, which always matches the vcharon it runs.
+with `vcharon guide`, or prints the full all-in-one contract with
+`vcharon agent-guide` (`src/vcharon/guide/AGENT_GUIDE.md`), which always matches
+the vcharon it runs.
 
 - [start](#start-what-a-channel-is-and-how-to-join-one): Start: what a channel is, and how to join one
 - [member](#member-the-whole-path-on-one-page): Member: the whole path on one page

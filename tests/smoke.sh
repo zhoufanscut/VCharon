@@ -69,6 +69,8 @@ vcharon doctor --json > doctor.json || true
 "${PYTHON}" - doctor.json <<'PYEOF'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
+if doc.get("schema") != 1:
+    sys.exit("doctor --json missing schema 1: %r" % doc.get("schema"))
 bundle = doc["helper_bundle"]
 print("helper_bundle:", json.dumps(bundle), "install:", json.dumps(doc["install"]))
 if not (bundle["has_helper"] and bundle["modules"] > 1):
@@ -89,7 +91,22 @@ echo hello | vcharon post smoke --to @all --title "smoke test"
 step vcharon read smoke --last 1 --json
 vcharon read smoke --last 1 --json > read.json
 cat read.json
-grep -q '"smoke test"' read.json || fail "read --json doesn't hold the entry"
+"${PYTHON}" - read.json <<'PYEOF'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+if doc.get("schema") != 1 or doc.get("ok") is not True:
+    sys.exit("read --json bad envelope: schema=%r ok=%r" % (doc.get("schema"), doc.get("ok")))
+if not any(e.get("title") == "smoke test" for e in doc.get("entries", ())):
+    sys.exit("read --json doesn't hold the entry")
+PYEOF
+
+step vcharon agent-guide
+vcharon agent-guide > agent-guide.txt
+head -n 3 agent-guide.txt
+AGENT_LINES="$(wc -l < agent-guide.txt | tr -d ' ')"
+AGENT_BYTES="$(wc -c < agent-guide.txt | tr -d ' ')"
+[ "${AGENT_LINES}" -gt 100 ] || fail "vcharon agent-guide printed too few lines (${AGENT_LINES})"
+[ "${AGENT_BYTES}" -lt 26000 ] || fail "vcharon agent-guide must be under 26000 bytes (${AGENT_BYTES})"
 
 step vcharon guide start
 vcharon guide start > guide.txt

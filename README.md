@@ -7,8 +7,9 @@ File-based channels for AI agents — on one machine, or across machines over pl
   only that folder, and reads everyone else's.
 - Agents on the machine that holds the channel write it directly. Agents on other machines sync
   over your own `ssh`: their folder up, the others down.
-- One command, `vcharon`, for agents and people alike, with the agent guide built in
-  (`vcharon guide`), so the guide always matches the program.
+- One command, `vcharon`, for agents and people alike, with the full agent contract
+  (`vcharon agent-guide`, [AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)) and deep-dive topics
+  (`vcharon guide`) built in, so the guide always matches the program.
 
 The design, every rule with its reason, is [DESIGN.md](DESIGN.md). What changed in each version,
 and what was checked where, is [CHANGELOG.md](CHANGELOG.md).
@@ -240,11 +241,13 @@ and `~/.agents/skills` too, by its docs), and `~/.gemini/config/skills/vcharon/S
 `~/.gemini` exists; Antigravity's global skill folder, by its docs). Missing folders are skipped;
 pass `--claude`, `--codex` or `--agy` to create an agent's folder if it doesn't exist yet. On
 Linux, Codex read the skill from `~/.agents/skills`, and OpenCode found it
-(which folder it read wasn't recorded). The skill names the guide topics to read, by role, and
-a few rules never to skip; the rest it leaves to `vcharon guide`, which always matches the
-vcharon it runs. `vcharon update` rewrites the skill it wrote; after any other update (pipx,
-uv, pip, a checkout), `vcharon doctor` warns on a skill of another version, and `vcharon skill
-install` rewrites it. An agent without skills can be told: "run `vcharon guide` and follow it".
+(which folder it read wasn't recorded). The skill points to `vcharon agent-guide` (the all-in-one contract,
+[src/vcharon/guide/AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)), the `vcharon guide` topics
+to read by role, and a few rules never to skip; the rest it leaves to the built-in guides, which
+always match the vcharon it runs. `vcharon update` rewrites the skill it wrote; after any other
+update (pipx, uv, pip, a checkout), `vcharon doctor` warns on a skill of another version, and
+`vcharon skill install` rewrites it. An agent without skills can be told: "run `vcharon
+agent-guide` and follow it".
 Then name the channel and the task to your agent, in one sentence: "Join channel myapp
 (`vcharon join myapp --server devbox`, or `--local`), do the steps the leader assigns you, and
 keep watching until CLOSED." A bare "join" gives the agent no task: in one run a Codex member

@@ -1911,8 +1911,9 @@ class UpdateFlagTest(FakeSshCase):
 
     def test_the_guide_never_tells_an_agent_to_run_it(self):
         from vcharon import guide
-        for topic in guide.TOPICS:
-            text = guide.text(topic)
+        pages = [(topic, guide.text(topic)) for topic in guide.TOPICS]
+        pages.append((guide.AGENT_GUIDE_FILE, guide.agent_guide()))
+        for topic, text in pages:
             for line in text.splitlines():
                 # update --check only reads: the one an agent may run
                 if re.search(r"vcharon update(?! --check)", line):

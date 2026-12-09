@@ -53,6 +53,9 @@ EXIT_CODES = """exit codes: 0 ok, 1 refused or failed, 2 busy (a lock is held), 
   15 a binary's bootloader process was killed, 16 nothing new (--once), 17 stopped (unwatch).
 Every refusal ends with a fix: line, a command to run or one line of text."""
 
+AGENT_POINTER = ("For AI agents: run 'vcharon agent-guide' for the full contract, "
+                 "or 'vcharon guide TOPIC' for deep topics.")
+
 DESCRIPTION = """File-based channels for AI agents, on one machine or across machines over plain
 SSH. C is a channel's name. Your member name comes from this box, the project (the folder that
 holds .git, .svn or .hg, or --project) and --role; after a join, from your join record."""
@@ -97,7 +100,8 @@ _repeat_seconds = _number(1, REPEAT_MAX, "seconds")
 
 def _parser():
     # no abbreviations: a prefix (sync --ful) would become part of the flags' contract
-    parser = _Parser(prog="vcharon", description=DESCRIPTION, epilog=EXIT_CODES,
+    parser = _Parser(prog="vcharon", description=DESCRIPTION,
+                     epilog=EXIT_CODES + "\n\n" + AGENT_POINTER,
                      formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--version", action="version", version=VERSION,
                         help="print the version and exit")
@@ -178,6 +182,9 @@ def _parser():
                          "account there can read, change or delete its channels; later "
                          "commands take it from the join record")
 
+    one = verb("agent-guide", "print the full contract for AI agents (start here)",
+               "vcharon agent-guide")
+    ignored(one)
     one = verb("setup", "write the config; without --box, print what this machine uses",
                "vcharon setup --box laptop")
     one.add_argument("--box", metavar="NAME", help="this machine's part of every member name, "
@@ -1008,6 +1015,7 @@ def _setup(args, run):
 
 
 COMMANDS = {
+    "agent-guide": lambda args, run: _agent_guide(args),
     "setup": _setup,
     "key": lambda args, run: _key(args, run),
     "doctor": _doctor,
@@ -1020,6 +1028,13 @@ COMMANDS = {
     "sync": _sync, "guide": lambda args, run: _guide(args),
     "skill": lambda args, run: _skill(args),
 }
+
+
+def _agent_guide(args):
+    """vcharon agent-guide: the all-in-one AI agent contract as it ships, on stdout."""
+    text = guide.agent_guide()
+    sys.stdout.write(text if text.endswith("\n") else text + "\n")
+    return 0
 
 
 def _guide(args):

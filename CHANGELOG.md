@@ -46,7 +46,8 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   JSON object on stdout** with **empty stderr** on both success and failure (full details still go
   to `vcharon.log`, and `-v --json` suppresses console log output), always carrying `"schema": 1`
   and `"ok": true | false`. Every failure (refusal, usage error, migration hint, Ctrl-C exit 130,
-  or unsupported `--json` on text-only verbs `watch`/`sync`/`guide`/`key`/`skill install`) emits
+  or unsupported `--json` on text-only verbs `agent-guide`/`watch`/`sync`/`guide`/`key`/`skill
+  install`) emits
   `"error"`, `"message"` and `"fix"` (`str | null`, optional `"tail"` and `"log"`), merged with
   partial results on `doctor` (`"error": "doctor_failed"`), `read` (`"missing"`), `prune --yes`,
   `unwatch` (timeout), `create`/`join`/`leave` (remote sync failure), and `update`. Added `--json`
@@ -60,6 +61,12 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 
 **Other CLI improvements:**
 
+- **Added `vcharon agent-guide`**: one zero-arg command printing the self-contained AI agent
+  operating contract (`src/vcharon/guide/AGENT_GUIDE.md`, covering rules, member identity, core
+  loops, exit-code and error routing, all verbs and schema-1 `--json` shapes, watching, posting,
+  safety boundaries, human-only operations, and deep-dive topic pointers), listed first in
+  `vcharon --help` with an epilog pointer and referenced from `SKILL.md`, `vcharon guide`, and
+  `docs/GUIDE.md`.
 - Added `"agy"` to `--agent` choices (`claude`, `codex`, `opencode`, `agy`, `other`); auto-detection
   remains strictly documented environment variables.
 - Fixed `vcharon skill install -v` and hoisted global flags (`--project`, `--role`, `-v`/`--verbose`,

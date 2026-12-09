@@ -9,6 +9,7 @@ import argparse
 import ast
 import collections
 import itertools
+import json
 import os
 import re
 import unittest
@@ -27,7 +28,8 @@ GUIDE_DOC = os.path.join(REPO, "docs", "GUIDE.md")
 
 class GuideCommandTest(FakeSshCase):
     def test_every_topic(self):
-        self.assertEqual(sorted(f[:-3] for f in os.listdir(GUIDE_DIR) if f.endswith(".md")),
+        self.assertEqual(sorted(f[:-3] for f in os.listdir(GUIDE_DIR)
+                                if f.endswith(".md") and f != guide.AGENT_GUIDE_FILE),
                          sorted(guide.TOPICS))
         for topic in guide.TOPICS:
             with self.subTest(topic=topic):
@@ -44,6 +46,7 @@ class GuideCommandTest(FakeSshCase):
         lines = out.splitlines()[:2 + len(guide.TOPICS)]
         self.assertIn("vcharon guide member rules codex", out)
         self.assertIn("vcharon guide start", out)
+        self.assertIn("vcharon agent-guide", out)
         self.assertIn("the agent guide", lines[0])
         self.assertEqual([l.split()[0] for l in lines[2:]], list(guide.TOPICS))
         # the titles line up, after the longest topic name too
@@ -101,8 +104,8 @@ class GuideCommandTest(FakeSshCase):
         verbs = verb_options(cli._parser(), "", {})
         # 'skill' and 'lead' alone are parent verbs; '' is the top level (--version)
         del verbs[""], verbs["skill"], verbs["lead"]
-        self.assertLessEqual({"skill install", "lead offer", "lead take", "update", "prune",
-                              "unwatch"}, set(verbs))
+        self.assertLessEqual({"agent-guide", "skill install", "lead offer", "lead take", "update",
+                              "prune", "unwatch"}, set(verbs))
         for verb, options in sorted(verbs.items()):
             with self.subTest(verb=verb):
                 self.assertLessEqual({"--project", "--role"}, options)
@@ -130,6 +133,56 @@ class GuideDocTest(unittest.TestCase):
         doc = guide.document()
         for topic in guide.TOPICS:
             self.assertIn("\n## %s\n" % guide.title(topic), doc)
+        self.assertIn("vcharon agent-guide", doc)
+
+
+class AgentGuideTest(FakeSshCase):
+    def test_output_and_size(self):
+        code, out, err = self.run_cli("agent-guide")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, guide.agent_guide())
+        self.assertTrue(out.startswith("# "), out[:40])
+        self.assertTrue(out.endswith("\n") and not out.endswith("\n\n"), out[-40:])
+        size = len(out.encode("utf-8"))
+        self.assertGreaterEqual(size, 14000)
+        self.assertLessEqual(size, 18500)
+        self.assertLess(size, GUIDE_MAX_BYTES)
+
+    def test_ignores_identity_flags(self):
+        want = guide.agent_guide()
+        for argv in (["agent-guide", "--project", "api", "--role", "codex"],
+                     ["--project", "api", "--role", "codex", "agent-guide"]):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, err, out), (0, "", want))
+
+    def test_refuses_json(self):
+        for argv in (["agent-guide", "--json"], ["--json", "agent-guide"]):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, err), (3, ""))
+                doc = json.loads(out)
+                self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"],
+                                  doc["fix"]),
+                                 (1, False, "config", "--json is not supported by agent-guide",
+                                  "leave out --json"))
+
+    def test_commands_and_topics_parse(self):
+        found = guide_commands(guide.agent_guide())
+        self.assertTrue(found)
+        verbs = set()
+        for source, argv, name_only in found:
+            with self.subTest(command=source):
+                check(self, argv, name_only)
+                if not name_only:
+                    verbs.add(argv[0])
+        self.assertLessEqual({"join", "create", "post", "read", "unwatch", "leave", "close",
+                              "lead", "whoami", "doctor", "prune", "setup", "update", "guide"},
+                             verbs)
+        # every topic listed in the topic map
+        text = guide.agent_guide()
+        for topic in guide.TOPICS:
+            self.assertIn("`%s`" % topic, text)
 
 
 _FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
@@ -235,7 +288,8 @@ class GuideFlagsTest(unittest.TestCase):
         known = parser_flags()
         self.assertLessEqual({"--server", "--until-change", "--codex", "--takeover"}, known)
         texts = [(topic, guide.text(topic)) for topic in guide.TOPICS]
-        for topic, text in texts + [("SKILL.md", skill.text())]:
+        for topic, text in texts + [(guide.AGENT_GUIDE_FILE, guide.agent_guide()),
+                                    ("SKILL.md", skill.text())]:
             for flag in sorted(set(_FLAG.findall(text))):
                 with self.subTest(topic=topic, flag=flag):
                     self.assertTrue(flag in known or flag in FOREIGN_FLAGS, flag)
@@ -473,6 +527,7 @@ class SkillInstallTest(FakeSshCase):
         # short: it points at the guide, and repeats only the topics to read and the rules
         # never to skip
         self.assertIn("vcharon guide", text)
+        self.assertIn("vcharon agent-guide", text)
         self.assertLess(len(text.splitlines()), 71)
 
 
@@ -647,6 +702,7 @@ L3_TRIGGERS = {
 }
 # (file, constant or function, placeholder) -> what stands in for the topic there
 PLACEHOLDERS = {
+    ("cli.py", "AGENT_POINTER", "TOPIC"): "root help epilog pointer to deep topics",
     ("guide/__init__.py", "index", "TOPIC"): "the index's own usage line, above the topics",
     ("guide/__init__.py", "unknown", "%s"): "an unknown topic's fix: %s is guide.DEFAULT",
     ("guide/__init__.py", "document", "TOPIC"): "docs/GUIDE.md's header, for people reading the "

@@ -311,12 +311,18 @@ class CliTest(FakeSshCase):
     def test_help_exits_0(self):
         code, out, _err = self.run_cli("--help")
         self.assertEqual(code, 0)
-        verbs = ("key", "doctor", "ping", "update", "list", "prune", "create", "join", "leave",
-                 "close", "lead", "whoami", "post", "read", "watch", "unwatch", "sync")
+        verbs = ("agent-guide", "setup", "key", "doctor", "ping", "update", "list", "prune",
+                 "create", "join", "leave", "close", "lead", "whoami", "post", "read", "watch",
+                 "unwatch", "sync", "guide", "skill")
         for verb in verbs:
             self.assertIn("\n    %s " % verb, out)
-        # the exit codes, and one screen
+        # agent-guide is listed first among commands and named in the epilog pointer
+        listed = [l.strip().split()[0] for l in out.splitlines()
+                  if l.startswith("    ") and not l.startswith("     ")]
+        self.assertEqual(listed[0], "agent-guide")
+        # the exit codes, agent pointer, and one screen
         self.assertIn(cli.EXIT_CODES, out)
+        self.assertIn(cli.AGENT_POINTER, out)
         self.assertLessEqual(len(out.splitlines()), 55)
         # each verb's own --help: test_commands' FixRoundTripTest parses its example
 
@@ -423,10 +429,10 @@ class IdentityFlagsTest(FakeSshCase):
                 with self.subTest(verbose=" ".join(argv)):
                     self.assertTrue(self.parsed(argv).verbose)
         # every verb is here, the ones that act on no membership too
-        self.assertLessEqual({"setup", "key", "doctor", "ping", "update", "list", "prune",
-                              "create", "join", "leave", "close", "lead offer", "lead take",
-                              "whoami", "post", "read", "watch", "unwatch", "sync", "guide",
-                              "skill install"}, set(paths))
+        self.assertLessEqual({"agent-guide", "setup", "key", "doctor", "ping", "update", "list",
+                              "prune", "create", "join", "leave", "close", "lead offer",
+                              "lead take", "whoami", "post", "read", "watch", "unwatch", "sync",
+                              "guide", "skill install"}, set(paths))
 
     def test_global_json_hoisting_and_update(self):
         for argv in (["update", *IDENTITY], [*IDENTITY, "update"],
@@ -603,6 +609,8 @@ class JsonContractTest(FakeSshCase):
 
     def test_text_only_verbs_refuse_json_with_json_envelope(self):
         for argv, label in (
+                (["agent-guide", "--json"], "agent-guide"),
+                (["--json", "agent-guide"], "agent-guide"),
                 (["watch", "myapp", "--json"], "watch"),
                 (["--json", "watch", "myapp"], "watch"),
                 (["sync", "myapp", "--json"], "sync"),
@@ -653,6 +661,7 @@ class JsonContractTest(FakeSshCase):
                 (["--json", "--version"], VERSION),
                 (["--version", "--json"], VERSION),
                 (["read", "c", "--json", "--help"], "usage: vcharon read"),
+                (["agent-guide", "--json", "--help"], "usage: vcharon agent-guide"),
                 (["watch", "c", "--json", "--help"], "usage: vcharon watch"),
                 (["skill", "install", "--json", "--help"], "usage: vcharon skill install"),
                 (["skill", "--json", "--help", "install"], "usage: vcharon skill"),

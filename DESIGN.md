@@ -2190,6 +2190,10 @@ by each machine's own clock, and nothing else in a channel's files can show a ga
 ## Command line
 
 ```
+Agent contract & docs
+  vcharon agent-guide [--project P] [--role R]
+  vcharon guide  [TOPIC ...] [--project P] [--role R]
+
 Set up (once per machine)
   vcharon setup  [--box NAME] [--json] [--project P] [--role R]
   vcharon key    [ALIAS] [--key FILE] [--project P] [--role R]
@@ -2224,7 +2228,6 @@ Messages
                  [--project P] [--role R]
 
 Other
-  vcharon guide  [TOPIC ...] [--project P] [--role R]
   vcharon --version
 ```
 
@@ -2232,9 +2235,9 @@ Every verb also takes `-v` (log lines to stderr too). Global flags (`--project`,
 `--verbose`, `--json`) are accepted before a verb or between a parent verb (`lead`, `skill`) and
 its sub-action.
 
-- **`--project` and `--role` on every verb**: `setup`, `key`, `doctor`, `ping`, `update`,
-  `skill install`, `list`, `prune` and `guide` act on no membership and ignore them. Why: the
-  guide has a second session in a folder pass `--role` on every command.
+- **`--project` and `--role` on every verb**: `agent-guide`, `setup`, `key`, `doctor`, `ping`,
+  `update`, `skill install`, `list`, `prune` and `guide` act on no membership and ignore them.
+  Why: the guide has a second session in a folder pass `--role` on every command.
 - **Flat verbs, the channel first, `C` always required** where a channel is meant: no "the only
   channel I joined" guess, since an explicit name is easier to get right and to read back.
 - **No abbreviations** (`allow_abbrev=False`): a prefix such as `--ful` would become part of the
@@ -2252,11 +2255,13 @@ its sub-action.
   JSON object. Ctrl-C emits `{"schema": 1, "ok": false, "error": "interrupted", "message":
   "interrupted", "fix": null}` (exit 130). Detection is token-aware: `--help`, `-h`, `--version`,
   option values (`--title --json`, `--body --json`, `--server --json`) and tokens after `--` never
-  enable JSON mode. Passing `--json` to a text-only verb (`watch`, `sync`, `guide`, `key`, `skill
-  install`) exits 3 with the JSON error envelope (`--json is not supported by <verb>`). Why: agents
+  enable JSON mode. Passing `--json` to a text-only verb (`agent-guide`, `watch`, `sync`, `guide`,
+  `key`, `skill install`) exits 3 with the JSON error envelope (`--json is not supported by
+  <verb>`). Why: agents
   and scripts can parse stdout unconditionally on any exit code without stderr scraping or double
   objects.
-- **Short help**: `vcharon --help` fits one screen and lists the exit codes; each verb's
+- **Short help**: `vcharon --help` fits one screen, lists `agent-guide` first, prints the exit
+  codes, and ends with a pointer to `vcharon agent-guide` and `vcharon guide TOPIC`; each verb's
   `--help` shows one example.
 - `setup` writes the config, or prints what this machine uses; `doctor` checks this machine
   (how VCharon was installed, other vcharon installs on PATH, Python, config, box, ssh client,
@@ -2286,6 +2291,12 @@ its sub-action.
   folder, stage dirs too, no link followed: disk use, not what the limits count, so it can pass
   `max mb` with no limit hit. Why: only `close` deletes a channel, so a forgotten one stays
   until someone sees it. `prune`: [Removing idle members](#removing-idle-members).
+- `agent-guide` prints the all-in-one AI agent operating contract from
+  `src/vcharon/guide/AGENT_GUIDE.md` via `importlib.resources` (listed first in `vcharon --help`
+  with an epilog pointer, kept under `GUIDE_MAX_BYTES = 26000` so Claude Code and Codex receive it
+  whole in one call, while Antigravity reads its saved step file when truncated). Why: an agent
+  without a skill installed can onboard in a single zero-arg command that always matches the
+  installed `vcharon`.
 - `guide` with no topic prints the topic index and the first-reading commands, so discovering
   a topic does not also print a long reference page. `guide start` prints setup and new-session
   cases. Named topics print the guide built into this VCharon, so it always matches the
@@ -2648,10 +2659,11 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   itself, and the line must not read as if a Python were installed.
 - **Proof in every build**: `doctor` builds the bundle the way a session does and reads it back
   (its `bundle` line; `--json`'s `helper_bundle`: module count, whether `vcharon.helper` is in
-  it, size). `tests/smoke.sh DIST WORK` runs a built binary through `--version`, `doctor
-  --json` (the bundle has the helper; the install kind is `binary`), `setup --box ci`, `create
-  smoke --local`, `post`, `read --json`, `guide`, `skill install` and `close`, everything in
-  WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the helper on a real server.
+  it, size). `tests/smoke.sh DIST WORK` runs a built binary through `--version`, `doctor --json`
+  (schema 1, the bundle has the helper; the install kind is `binary`), `setup --box ci`, `create
+  smoke --local`, `post`, `read --json` (schema 1), `agent-guide`, `guide`, `skill install` and
+  `close`, everything in WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the helper on a real
+  server.
 - **Installers**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) read the latest release
   (stripping a leading `v` or `V` from the tag, as `update` does),
   download the archive and its `.sha256` (a mismatch fails, a file without a sha256 fails, none
