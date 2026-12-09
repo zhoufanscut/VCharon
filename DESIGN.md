@@ -2893,7 +2893,9 @@ which and how to adapt. A channel format change is always a minor version at lea
   path or raw machine id outside the lines [Rules for the code](#rules-for-the-code) keeps whole,
   since agents quote those lines into entries; every guide command the skill and `start` name,
   and each topic, prints under one byte cap, since agents' tools cut a long output; the cap is
-  raised only after a live check that the larger output arrives whole in Claude Code and Codex.
+  raised only after a live check that the larger output arrives whole in Claude Code and Codex
+  (Antigravity's `run_command` middle-truncates at ~10 kB and writes the full output to a step
+  file, so `agy` and `SKILL.md` tell it to read that saved file whole when truncated).
 - CI runs the suite on Linux, macOS and Windows, each with Python 3.13 and 3.14, and `ruff check src
   tests` on one row.
 - A push or pull request that changes only docs (top-level `*.md`, `docs/`, `LICENSE`, the issue

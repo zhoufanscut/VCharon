@@ -86,7 +86,9 @@ Once per machine, by your user or with their word:
    A remote member needs the whole `joined` folder writable, not just its own folder in it: each
    sync writes the other members' copies there too. Ask; never work around a refusal.
    On Windows, if Codex's sandbox refuses to start vcharon, ask your user to approve running
-   it outside the sandbox (`vcharon guide codex`).
+   it outside the sandbox (`vcharon guide codex`). In Antigravity on Linux and macOS, run commands
+   beyond `--version` and `guide` (and on macOS, any standalone `vcharon` command) with
+   `BypassSandbox: true` (`vcharon guide agy`).
 
 ## Join or create
 

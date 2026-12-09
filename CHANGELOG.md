@@ -9,12 +9,25 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 
 ## Unreleased
 
-- Added the `vcharon guide agy` topic covering Antigravity (`agy`) background watchers with
-  reactive wakeup, Linux/macOS default sandbox behavior, and the Windows exit-code wrapper quirk
-  (linked from `SKILL.md` and the member, lobby, start and watch topics; `end` names
-  `manage_task`).
+- Added the `vcharon guide agy` topic covering Antigravity (`agy`) truncated-output reads
+  (`read_file` on saved step output files), background watchers with reactive wakeup, Linux/macOS
+  default sandbox behavior (`BypassSandbox: true`), and the Windows exit-code summary quirk
+  (linked from `SKILL.md` and the `member`, `lobby`, `start` and `watch` topics; `end`, `watch`
+  and `errors` name `manage_task`; `SKILL.md` notes truncated-output reads and the macOS
+  standalone `semctl` sandbox prompt).
 - Documented the PowerShell `--to @all` variable-splatting pitfall (`--to '@all'`) in
-  `vcharon guide post` and `vcharon guide lead`.
+  `vcharon guide post`, `vcharon guide lead`, `vcharon guide agy` and `vcharon guide errors`.
+
+Checked: Antigravity (`agy`, versions not recorded) as a local member on Linux and as a remote
+member over ssh on Linux, macOS and Windows — concurrent background `run_command` watchers with
+reactive wakeup across Linux, macOS and Windows, a full 25-minute quiet cycle on Linux, default
+sandbox behavior on Linux and macOS (Windows sandbox not checked), and Windows exit-code summary
+reporting (`1` for watcher exits `10` and `17`; Linux and macOS preserve `10`, `12` and `17`)
+(measured, 2026-12-09). Antigravity `run_command` on Linux middle-truncated outputs above ~10 kB
+(including `vcharon guide member rules agy`, `vcharon guide lobby rules agy` and `vcharon guide
+lobby`) while saving full output to `.system_generated/steps/<step>/output.txt` (measured,
+2026-12-09). PowerShell 7.6.10 on Windows: unquoted `--to @all` parsed as variable splatting,
+leaving `--to` empty (exit 3; measured, 2026-12-09).
 
 ## 0.10.0rc1 — 2026-12-08
 

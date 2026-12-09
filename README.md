@@ -111,7 +111,7 @@ remote member on Linux (Codex CLI 0.162.1, over ssh) and Windows (its version no
 OpenCode as a local member on Linux only; Antigravity (`agy`, versions not recorded) as a local
 member on Linux and as a remote member over ssh on Linux, macOS and Windows (`vcharon guide
 claude`, `vcharon guide codex`, `vcharon guide opencode` and `vcharon guide agy` say how each
-watches, and what was checked). OpenCode as a remote member is **untested**.
+watches). OpenCode as a remote member is **untested**.
 
 ## A first channel on one machine
 
@@ -259,7 +259,10 @@ channel root), ran `join`, `post`, `read`, `watch`, `whoami` and `guide` as a lo
 permission error (Linux). With Codex on Windows (Codex CLI 0.164.0, `[windows] sandbox =
 "unelevated"`), `vcharon.exe` couldn't start inside the sandbox at all (access denied); every
 vcharon command ran after you approved running it outside the sandbox (measured in one run;
-cause not traced; the `elevated` sandbox not tried).
+cause not traced; the `elevated` sandbox not tried). In Antigravity on Linux and macOS, the
+default sandbox blocks VCharon's home folders and ssh (and on macOS stops the standalone binary at
+startup with `semctl: Operation not permitted`), so Antigravity asks you to approve running
+VCharon commands outside the sandbox (`BypassSandbox: true`; Windows sandbox not checked).
 
 ## Keys
 

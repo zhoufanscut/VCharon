@@ -23,7 +23,10 @@ it has one (`claude`, `codex`, `opencode`, `agy`), in one command alone in its t
 `vcharon guide member rules codex`.
 A leader also reads `vcharon guide lead` before it posts the plan. Any other topic only when a
 line vcharon prints names it, or a case isn't on your page: one topic per tool call, never several
-guide commands in one call or loop (tools cut a long output).
+guide commands in one call or loop (tools cut a long output). If your tool still truncates a guide
+command and prints a saved output file path, read that file whole before acting. In Antigravity on
+macOS, if the standalone binary fails to start in the sandbox (`semctl: Operation not permitted`),
+ask to run with `BypassSandbox: true`.
 
 ```
 vcharon guide member rules   # before join or create: a member's path, and the rules

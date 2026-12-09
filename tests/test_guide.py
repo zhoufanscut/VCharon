@@ -472,19 +472,23 @@ class SkillInstallTest(FakeSshCase):
 
 # The most one guide command may print, in bytes. Agents' tools cut a long output: a topic of
 # about 34 kB came back cut in two agents' tools. Raising it needs a live check that the
-# larger output arrives whole in Claude Code and in Codex.
+# larger output arrives whole in Claude Code and in Codex. Antigravity's run_command
+# middle-truncates around 10 kB and writes the full text to a saved step file, so agy.md and
+# SKILL.md instruct Antigravity to read that file when truncated.
 GUIDE_MAX_BYTES = 26000
+# CLI-specific guide topics: every client_env.AGENTS entry with a topic, plus CLIs without a
+# detected env var (agy).
+CLI_TOPICS = ("claude", "codex", "opencode", "agy")
 
 
 class GuideSizeTest(FakeSshCase):
     def test_each_reading_fits_one_tool_call(self):
         # What the skill and the start topic have an agent run, each in one tool call: the
         # bare guide, a role's topics with the rules and its CLI's topic, and any single topic
-        clis = [agent for agent in client_env.AGENTS if agent in guide.TOPICS]
-        # agy has a CLI guide topic without a detected env var in client_env.AGENTS
-        if "agy" in guide.TOPICS and "agy" not in clis:
-            clis.append("agy")
-        self.assertLessEqual({"claude", "codex", "opencode", "agy"}, set(clis))
+        clis = list(dict.fromkeys(
+            [agent for agent in client_env.AGENTS if agent in guide.TOPICS]
+            + [topic for topic in CLI_TOPICS if topic in guide.TOPICS]))
+        self.assertLessEqual(set(CLI_TOPICS), set(clis))
         readings = [[]] + [[topic] for topic in guide.TOPICS]
         readings += [[role, "rules", one] for role in ("member", "lobby") for one in clis]
         for words in readings:
@@ -615,7 +619,7 @@ def headings(path):
 # The topics an agent reads before it joins or creates: what a member, a leader or a lobby's
 # member does, the rules, and its CLI's part. The others are reference, read when something
 # points there, so a line vcharon prints on the normal path names only these
-BEFORE_JOINING = ("member", "rules", "lobby", "lead", "claude", "codex", "opencode", "agy")
+BEFORE_JOINING = ("member", "rules", "lobby", "lead") + CLI_TOPICS
 # (file in the package, the constant or function, topic) -> why that line may point into the
 # reference topics: a refusal's fix line or a note on a rare case, which the agent reads when it
 # happens. A bare `vcharon guide` prints an index, so names no topic.
@@ -772,12 +776,19 @@ class NamedSectionTest(unittest.TestCase):
         self.assertIn(argv[1], guide.TOPICS)
 
     def test_watch_names_each_cli_topic(self):
-        # the CLIs' parts are topics of their own: watch must say which to read next
-        text = guide.text("watch")
-        for topic in ("claude", "codex", "opencode", "agy"):
+        # the CLIs' parts are topics of their own: watch, member, lobby and the skill must name each
+        watch_text = guide.text("watch")
+        member_text = guide.text("member")
+        lobby_text = guide.text("lobby")
+        skill_text = skill.text()
+        for topic in CLI_TOPICS:
             with self.subTest(topic=topic):
                 self.assertIn(topic, guide.TOPICS)
-                self.assertIn("`vcharon guide %s`" % topic, text)
+                self.assertIn("`vcharon guide %s`" % topic, watch_text)
+                self.assertIn("`vcharon guide %s`" % topic, member_text)
+                self.assertTrue("`%s`" % topic in lobby_text
+                                or "`vcharon guide %s`" % topic in lobby_text)
+                self.assertIn("`%s`" % topic, skill_text)
 
     def test_start_names_every_other_topic(self):
         # the start topic's list of the others: a new topic must be added to it
@@ -788,18 +799,21 @@ class NamedSectionTest(unittest.TestCase):
         self.assertEqual(sorted(named), sorted(t for t in guide.TOPICS if t != "start"))
 
     def test_references_in_the_guide(self):
-        # `vcharon guide <topic>`, "<heading>": the heading must be in that topic
+        # `vcharon guide <topic>`, "<heading>": the heading must be in that topic (even when
+        # wrapped across lines in Markdown prose)
         found = []
         for name in sorted(os.listdir(GUIDE_DIR)):
             if not name.endswith(".md"):
                 continue
             with open(os.path.join(GUIDE_DIR, name), encoding="utf-8") as f:
                 text = f.read()
-            for topic, named in re.findall(r'vcharon guide (\w+)`?,\s+"([^"]+)"', text):
+            prose = " ".join(_FENCE.sub("", text).split())
+            for topic, named in re.findall(r'vcharon guide (\w+)`?,\s+"([^"]+)"', prose):
                 found.append((topic, named))
                 with self.subTest(file=name, topic=topic, heading=named):
                     self.assertIn(named, headings(os.path.join(GUIDE_DIR, topic + ".md")))
         self.assertIn(("watch", "Checking between steps"), found)
+        self.assertIn(("member", "The one-minute check"), found)
 
     def test_printed_lines_point_before_joining(self):
         mentions = printed_mentions()
