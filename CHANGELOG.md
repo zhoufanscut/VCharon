@@ -7,7 +7,18 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
-## Unreleased
+## 0.10.0 — 2026-12-09
+
+0.10.0rc1's code, with the guide and skill additions below from its live rounds. Next to 0.9.3,
+the latest final release, the changes are those in 0.10.0rc1's entry and these. `vcharon --update`
+on 0.9.3 or on 0.10.0rc1 offers it.
+
+**Updating from 0.9.3:** existing `vcharon.ini`, `channels.d/*.ini` and `state/*.json` files
+remain compatible with zero resets. `vcharon --update` rewrites installed Claude Code and Codex
+skill copies; run `vcharon skill install --agy` to install Antigravity's skill (`vcharon skill
+install` without an agent flag now skips absent `~/.claude`, `~/.agents` and `~/.gemini` folders).
+**From 0.10.0rc1:** `vcharon --update` rewrites all installed skill copies (including `--agy`);
+each server gets one new helper cache entry at the first connection.
 
 - Added the `vcharon guide agy` topic covering Antigravity (`agy`) truncated-output reads
   (`read_file` on saved step output files), background watchers with reactive wakeup, Linux/macOS
@@ -18,16 +29,43 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 - Documented the PowerShell `--to @all` variable-splatting pitfall (`--to '@all'`) in
   `vcharon guide post`, `vcharon guide lead`, `vcharon guide agy` and `vcharon guide errors`.
 
-Checked: Antigravity (`agy`, versions not recorded) as a local member on Linux and as a remote
-member over ssh on Linux, macOS and Windows — concurrent background `run_command` watchers with
-reactive wakeup across Linux, macOS and Windows, a full 25-minute quiet cycle on Linux, default
-sandbox behavior on Linux and macOS (Windows sandbox not checked), and Windows exit-code summary
-reporting (`1` for watcher exits `10` and `17`; Linux and macOS preserve `10`, `12` and `17`)
-(measured, 2026-12-09). Antigravity `run_command` on Linux middle-truncated outputs above ~10 kB
-(including `vcharon guide member rules agy`, `vcharon guide lobby rules agy` and `vcharon guide
-lobby`) while saving full output to `.system_generated/steps/<step>/output.txt` (measured,
-2026-12-09). PowerShell 7.6.10 on Windows: unquoted `--to @all` parsed as variable splatting,
-leaving `--to` empty (exit 3; measured, 2026-12-09).
+Checked: the unit suite on Linux (measured, Python 3.13.5: 1901 tests — 1867 OK, 34 skipped, run
+serially as CI after the version change), Ruff and the 100-character line check. CI before the
+version change (commit `7e0313e`) passed on Linux, macOS and Windows with Python 3.13 and 3.14,
+Ruff, `docs.yml`, and its real-SSH job on Linux (measured, 2026-12-09).
+
+Checked: three interactive multi-OS + SSH live rounds on `0.10.0rc1` standalone binaries with
+Antigravity (`agy`, versions not recorded) — zero code bugs (measured, 2026-12-08 and 2026-12-09):
+Linux local leader paired over SSH with (1) Windows `win-x64` (PowerShell 7.6.10), (2) Debian
+GNU/Linux 13 `linux-x64`, and (3) macOS `darwin-arm64`. Covered `doctor --server --json`
+(protocol 5, 4 MiB echo, macOS `ssh-agent` hint), `--agy` skill detection, `--update --check
+--json`, lobby rejoin and dual concurrent background `run_command` watchers with reactive wakeup
+and a full 25-minute quiet cycle on Linux, `post lobby --file STEPS.md` / `read -vx` / `watch
+--every 0` / locked `watch --once` / `--allow-deletes` refusals, `watch --stop`, isolated `sync
+--dry-run` (leaving client `.down.seen.json` and server `seen/` unchanged), member-name collision
+refusal, Windows `\\?\` 319-char path sync over SSH, `too_many_deletes` (>500) recovery via `sync
+--allow-deletes`, `channels.d/*.ini` `idle_timeout` override preservation across `lead` (terms
+1–3), `lead --to` live `has_left` refusal, and `close`; plus default `agy` sandbox behavior on
+Linux and macOS (Windows sandbox not checked) and Windows `agy` exit-code summary reporting (`1`
+for watcher exits `10` and `17`; Linux and macOS preserve `10`, `12` and `17`). Antigravity
+`run_command` on Linux middle-truncated outputs above ~10 kB (including `vcharon guide member
+rules agy`, `vcharon guide lobby rules agy` and `vcharon guide lobby`) while saving full output to
+`.system_generated/steps/<step>/output.txt` (measured, 2026-12-09). PowerShell 7.6.10 on Windows:
+unquoted `--to @all` parsed as variable splatting, leaving `--to` empty (exit 3; measured,
+2026-12-09).
+
+Checked: Linux scratch-`HOME` runs of `vcharon skill install` (bare empty/existing folders,
+`--agy`, stale overwrite, non-vcharon refusal) and live `install.sh` + `vcharon --update --rc
+--yes` against GitHub (`0.9.3` -> `0.10.0rc1` swap and skill refresh, then `install.sh` back to
+`0.9.3`; measured, 2026-12-09). Post-`rc1` headless Linux round on `d072885` (before `7e0313e`'s
+guide/test tightening; measured, 2026-12-09): `Claude Code 2.1.339` (`claude -p`, local leader)
+and `codex-cli 0.174.0` (`codex exec`, local member) in a scratch channel covering the updated
+skill and guide topics, PowerShell `--to '@all'` wording, live `--to all` refusal, and `DONE` ->
+`CLOSED` -> `LEAVE` -> `close`.
+
+Not run on this build: local PyInstaller binary build and smoke test (verified on Linux, macOS and
+Windows by `release.yml`), Windows Antigravity sandbox, and a re-run of the headless round after
+`7e0313e`.
 
 ## 0.10.0rc1 — 2026-12-08
 
