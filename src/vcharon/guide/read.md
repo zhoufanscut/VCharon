@@ -98,8 +98,9 @@ and for every other member when your join record's limits can't be read.
 
 ## Notes
 
-- **`--json`**: a refusal prints nothing on stdout. Its `ERROR` and `fix:` lines go to stderr,
-  and the exit code says it failed: check the code before you parse stdout. Two exceptions:
-  `vcharon doctor --json` prints its report even when a check fails (exit 1); its `ok`,
-  `failed` and `checks` say which. And `vcharon read C ID… --json` prints its object when an ID
-  isn't there (exit 1); its `missing` lists them.
+- **`--json`** (schema 1): every `--json` command prints **exactly one JSON object on stdout**
+  with **empty stderr**, on both success and failure, always carrying `"schema": 1` and `"ok":
+  true | false`. On any failure (refusal, missing ID, usage error, Ctrl-C), `"ok"` is `false` and
+  `"error"`, `"message"` and `"fix"` (`str | null`) are always present, merged with partial results
+  when available (for example `read C ID… --json` with `"missing"`, or `doctor --json` with
+  `"failed"` and `"checks"`). Always check `"ok"` or the exit code, then follow `"fix"`.

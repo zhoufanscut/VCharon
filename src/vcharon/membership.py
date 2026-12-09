@@ -508,12 +508,12 @@ def write_section(cfg, section, alias, name, leader, remote_text, limits, kind_=
                        suffix=".ini.tmp", wrap_error=True)
 
 
-def post_into(own, name, kind_, path, title, to, say, **kw):
+def post_into(own, name, kind_, path, title, to, say, warn=None, **kw):
     """entries.post of an entry of name into path in the own folder own, or into the kind's
     day file instead when it has one (kind.day_file), and then the cleanup of the own folder's
     old day files (kind.cleanup_for), still under the lock: its lines are said after the post
-    (say), a delete that failed is a note on stderr. kw: entries.post's. Returns (entries.post's
-    (id, time), the path written)."""
+    (say), a delete that failed goes to warn (or stderr when warn is None). kw: entries.post's.
+    Returns (entries.post's (id, time), the path written)."""
     used = [path]
 
     def path_for(when):
@@ -531,18 +531,22 @@ def post_into(own, name, kind_, path, title, to, say, **kw):
         for n in removed:
             say(REMOVED_OLD % (n, kinds.KEEP_DAYS))
         for n, why in failed:
-            print(REMOVE_FAILED % (n, kinds.KEEP_DAYS, why), file=sys.stderr)
-            sys.stderr.flush()
+            line = REMOVE_FAILED % (n, kinds.KEEP_DAYS, why)
+            if warn is not None:
+                warn(line)
+            else:
+                print(line, file=sys.stderr)
+                sys.stderr.flush()
     return got, used[0]
 
 
-def announce(own, name, leader, kind_, title, body, say):
+def announce(own, name, leader, kind_, title, body, say, warn=None):
     """join's JOIN or REJOIN, or leave's LEAVE, to the leader (to the member itself in a
     lobby), into RESULTS.md, or a lobby's day file, chosen under the post lock from the
     heading's clock reading; then that post's cleanup, if it made today's day file
     (post_into). Returns post_into's."""
     return post_into(own, name, kind_, os.path.join(own, entries.RESULTS_FILE), title,
-                     [kind_.announce_to(name, leader)], say, body=body)
+                     [kind_.announce_to(name, leader)], say, warn=warn, body=body)
 
 
 # --- locks ---

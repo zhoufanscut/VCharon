@@ -24,19 +24,22 @@ one more than the largest <name>#<n> in any entry heading of any .md file of the
 read, the append and the swap, so two posts at once can't take one number or lose an entry.
 The time is the clock's when it writes: an agent never types a time.
 
---to is required: @<name> separated by spaces, or @all, which in a work channel only the leader
-posts (by the charters' terms in the tree: charter.chain; MEMBER.md's leader: while the tree
-holds no charter), and in a lobby any member. An @<name> that isn't a folder in
-the local tree is posted anyway, with a note on stderr: it may not have synced yet. A bare <name>
-(no @) is taken as @<name> when it is a member's folder in the tree; any other is refused with the
-members' names, since a typo there would go to nobody. --re is optional, an ID (<name>#<n>, an @
-in front taken off), checked for its form only. The body comes from --body or from stdin, in
-UTF-8, and is never interpreted: give it a file or a quoted heredoc (<<'EOF'), and the shell can't
-run any of it either. It goes after the header's blank line, its line ends made LF (a lone CR
-too), and a body line that starts like a Markdown heading (`# `, `## ` … `###### `) gets `> ` in
-front, so a body can't forge a header or a heading. A title holding a line break, or any other
-control or format character but tab, is refused (vcharon read shows a body's escaped). An option's
-text that isn't valid UTF-8 is refused too.
+--to is required: @<name> (repeated or separated by spaces/commas), or @all / bare all, which in
+a work channel only the leader posts (by the charters' terms in the tree: charter.chain;
+MEMBER.md's leader: while the tree holds no charter), and in a lobby any member. An @<name> that
+isn't a folder in the local tree is posted anyway, with a note on stderr (or in --json warnings):
+it may not have synced yet. A bare <name> (no @) is taken as @<name> when it is a member's folder
+in the tree; any other is refused with the members' names, since a typo there would go to nobody.
+--re is optional, an ID (<name>#<n>, an @ in front taken off), checked for its form only. The body
+comes from --body, --body-file PATH ('-' for stdin), or stdin, in UTF-8, and is never interpreted:
+give it a file or a quoted heredoc (<<'EOF'), and the shell can't run any of it either. It goes
+after the header's blank line, its line ends made LF (a lone CR too), and a body line that starts
+like a Markdown heading (`# `, `## ` … `###### `) gets `> ` in front, so a body can't forge a
+header or a heading. A title holding a line break, or any other control or format character but
+tab, is refused (vcharon read shows a body's escaped). An option's text that isn't valid UTF-8 is
+refused too (--body-file paths keep raw OS bytes). --json emits one schema-1 object on stdout with
+empty stderr (a remote send failure after local write still exits 0 with ok: true, sent: false,
+and a warning entry).
 
 It refuses, writing nothing: a body bigger than the channel's entry limit (1 MB unless its
 leader set another); an entry file that would grow past it, and an own folder that would hold
@@ -428,7 +431,7 @@ def _leader_label(chain, channel, name=None, note_former=False):
 
 
 def post(path, me, to, title, re_=None, body="", clock=None, limits=None, channel=None,
-         kind_=kinds.WORK, day=False, done=None):
+         kind_=kinds.WORK, day=False, done=None, warnings=None):
     """Posts one entry as me into the .md file path, in me's own folder; to and title as
     check_args returns them. Returns (the entry's ID, its time). Refuses (VCharonError)
     as the module's docstring says, writing nothing. clock: time.time, looked up when it
@@ -497,10 +500,23 @@ def post(path, me, to, title, re_=None, body="", clock=None, limits=None, channe
                           "address members by name: --to @<name> ...")
     for token in to:
         if token != entries.ALL and not os.path.isdir(os.path.join(tree, token[1:])):
-            print("note: %s has no folder in %s yet: posted anyway (it may not have synced)"
-                  % (token, platform.tilde(tree)), file=sys.stderr)
+            if warnings is not None:
+                warnings.append({
+                    "code": "unknown_member",
+                    "message": proto._printable(
+                        "%s has no folder in %s yet: posted anyway (it may not have synced)"
+                        % (token, tree)),
+                    "fix": None,
+                })
+            else:
+                print("note: %s has no folder in %s yet: posted anyway (it may not have synced)"
+                      % (token, platform.tilde(tree)), file=sys.stderr)
     if found is not None:
-        print("note: %s" % found[1], file=sys.stderr)
+        if warnings is not None:
+            warnings.append({"code": "collision", "message": proto._printable(found[1]),
+                             "fix": None})
+        else:
+            print("note: %s" % found[1], file=sys.stderr)
     if done is None:
         done = {}
     done.update(path=path, to=to, removed=[], failed=[])
@@ -612,12 +628,13 @@ def hosts_in(text, hosts):
     return sorted(found)
 
 
-def _warn_hosts(cfg, record, tree, id_, title, body):
-    """A WARN on stderr when the posted entry's title or body names an ssh alias or host
-    name of this machine's vcharon (_ssh_hosts), other than a word the channel names anyway
-    (_channel_words): the entry stands, and a correction is a new entry. The user sees the
-    name on its own terminal only. Never fails: a record that can't be read only leaves its
-    names out, since the entry is written already."""
+def _warn_hosts(cfg, record, tree, id_, title, body, warnings=None):
+    """A WARN on stderr (or structured warning when warnings list is given) when the posted
+    entry's title or body names an ssh alias or host name of this machine's vcharon
+    (_ssh_hosts), other than a word the channel names anyway (_channel_words): the entry
+    stands, and a correction is a new entry. The user sees the name on its own terminal only.
+    Never fails: a record that can't be read only leaves its names out, since the entry is
+    written already."""
     records = membership.records(skip_unreadable=True)
     # only this channel's: a project or role of another channel's membership isn't named in
     # this one's entries, so an alias equal to it still warns
@@ -626,43 +643,60 @@ def _warn_hosts(cfg, record, tree, id_, title, body):
     hosts = {h for h in _ssh_hosts(cfg, records) if h.casefold() not in known}
     found = hosts_in("%s\n%s" % (title, body), hosts)
     if found:
-        print(HOST_WARN % (id_, ", ".join(found)), file=sys.stderr)
-        print(HOST_FIX % id_, file=sys.stderr)
-        sys.stderr.flush()
+        if warnings is not None:
+            warnings.append({
+                "code": "host_name",
+                "message": (HOST_WARN % (id_, ", ".join(found))).removeprefix("WARN "),
+                "fix": (HOST_FIX % id_).strip().removeprefix("fix: "),
+            })
+        else:
+            print(HOST_WARN % (id_, ", ".join(found)), file=sys.stderr)
+            print(HOST_FIX % id_, file=sys.stderr)
+            sys.stderr.flush()
 
 
-def send_post(channel, record, flags):
+def send_post(channel, record, flags, quiet=False):
     """A remote member's post goes to the server at once: its section's up job, in this
     process, its sync lines kept back. The entry is written already, so nothing here fails the
     post: a running watcher's round holds the job's lock and sends it itself (a note), and any
-    other failure is a WARN with its error. A short-lived failure (command.RETRYABLE_CODES:
-    the connection, a file changed during the run, an aborted run) or one with no fix says the
-    entry waits for the next sync; any other, such as a closed channel or a name the
-    server refuses, gives the job's own fix, since no later sync gets past it."""
+    other failure is a WARN with its error. Returns (sent, warnings) where warnings is a list
+    of {"code", "message", "fix"} dicts; when quiet is True (--json), nothing is printed to
+    stdout or stderr."""
     job = membership.section_of(record) + ".up"
     code, error_code, message, hint, log = sync.run_quiet(job)
     if code == 0:
-        command.say("sent to %s" % record["ssh"])
-        return
+        if not quiet:
+            command.say("sent to %s" % record["ssh"])
+        return True, []
     if code == proto.EXIT["busy"]:
-        print("note: a sync of %s is running (your watcher's): it sends the entry"
-              % channel, file=sys.stderr)
-        return
+        msg = "a sync of %s is running (your watcher's): it sends the entry" % channel
+        if not quiet:
+            print("note: " + msg, file=sys.stderr)
+        return False, [{"code": "busy", "message": msg, "fix": None}]
     if error_code is not None:
-        first = (platform.tilde_text(message).splitlines() or [""])[0] if message else ""
-        summary = "%s: %s" % (error_code, first)
+        first_shown = (platform.tilde_text(message).splitlines() or [""])[0] if message else ""
+        first_whole = (message.splitlines() or [""])[0] if message else ""
+        summary_shown = "%s: %s" % (error_code, first_shown)
+        summary_whole = "%s: %s" % (error_code, first_whole)
     else:
-        summary = "vcharon sync of %s exited with %d" % (job, code)
-    print("WARN not sent to %s: %s" % (record["ssh"], summary), file=sys.stderr)
+        summary_shown = summary_whole = "vcharon sync of %s exited with %d" % (job, code)
     # the short-lived errors (the connection, a file changed during the run, an aborted run)
     # go away by themselves, so the next sync sends the entry
     if hint is None or error_code in command.RETRYABLE_CODES:
-        fix = SEND_LATER_HINT % " ".join([channel] + flags)
+        fix_shown = fix_whole = SEND_LATER_HINT % " ".join([channel] + flags)
     else:
-        fix = SEND_BLOCKED_HINT % proto.shown_hint(hint)
-    print(client_env.runnable(fix), file=sys.stderr)
-    if log:
-        print("  log: %s" % platform.tilde(log), file=sys.stderr)
+        fix_shown = SEND_BLOCKED_HINT % proto.shown_hint(hint)
+        fix_whole = SEND_BLOCKED_HINT % str(hint)
+    if not quiet:
+        print("WARN not sent to %s: %s" % (record["ssh"], summary_shown), file=sys.stderr)
+        print(client_env.runnable(fix_shown), file=sys.stderr)
+        if log:
+            print("  log: %s" % platform.tilde(log), file=sys.stderr)
+    return False, [{
+        "code": error_code or "failed",
+        "message": proto._printable("not sent to %s: %s" % (record["ssh"], summary_whole)),
+        "fix": proto._printable(client_env.runnable(fix_whole.strip().removeprefix("fix: "))),
+    }]
 
 
 def main(args, run, stdin_bytes):
@@ -725,14 +759,46 @@ def main(args, run, stdin_bytes):
         body = _read_body_file(args.body_file, limits["max_entry_kb"] * charter.KB)
     else:
         body = body_from(stdin_bytes())
+    as_json = bool(getattr(args, "json", False))
+    warnings = [] if as_json else None
     done = {}
     id_, when = post(path, name, to, title, re_, body, limits=limits,
-                     channel=args.channel, kind_=kind_, day=day, done=done)
+                     channel=args.channel, kind_=kind_, day=day, done=done,
+                     warnings=warnings)
     if day:
         parts = [os.path.basename(done["path"])]
+    rel_file = "/".join([name] + parts)
+    if as_json:
+        for failed, why in done["failed"]:
+            msg = (membership.REMOVE_FAILED % (failed, kinds.KEEP_DAYS, why)).strip()
+            warnings.append({"code": "cleanup",
+                             "message": proto._printable(msg.removeprefix("note:").strip()),
+                             "fix": None})
+        _warn_hosts(cfg, record, tree, id_, title, body, warnings=warnings)
+        if record["ssh"] is None:
+            sent = None
+        elif args.no_sync:
+            sent = False
+        else:
+            sent, send_warns = send_post(args.channel, record, flags, quiet=True)
+            warnings.extend(send_warns)
+        return run.emit_json({
+            "ok": True,
+            "channel": args.channel,
+            "id": id_,
+            "title": title,
+            "file": rel_file,
+            "to": list(done["to"]),
+            "re": re_,
+            "time": when,
+            "sent": sent,
+            "server": record["ssh"],
+            "removed": list(done["removed"]),
+            "warnings": warnings,
+        })
     # "into" the file, "to" the addressees, as leave's LEAVE line, so the file isn't read as
     # an address
-    print("posted %s — %s into %s, to %s at %s" % (id_, title, "/".join([name] + parts),
+    print("posted %s — %s into %s, to %s at %s" % (id_, title, rel_file,
                                                    " ".join(done["to"]), when))
     for removed in done["removed"]:
         print(membership.REMOVED_OLD % (removed, kinds.KEEP_DAYS))

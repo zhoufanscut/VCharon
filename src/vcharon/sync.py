@@ -45,13 +45,14 @@ LIST_MAX = 50
 
 
 def run_jobs(names, full=False, dry_run=False, repeat=None, allow_deletes=False,
-             verbose=False, run=None, held=None, quiet=False):
+             verbose=False, run=None, held=None, quiet=False, notes=None):
     """The jobs named, as vcharon sync runs a section's two (_run_job); its exit code. Errors
     are raised, for the caller's guarded. held: a _Held that takes the console lines. quiet:
-    suppresses console lines (for run_quiet)."""
+    suppresses console lines (for run_quiet and --json callers); notes: optional list receiving
+    sync note texts when quiet."""
     args = argparse.Namespace(job=list(names), full=full, dry_run=dry_run, repeat=repeat,
                               allow_deletes=allow_deletes, verbose=verbose, held=held,
-                              quiet=quiet)
+                              quiet=quiet, notes=notes)
     return _run_job(args, run if run is not None else Run())
 
 
@@ -97,11 +98,25 @@ def _console(args):
     return say if args.held is None else args.held.say
 
 
-def sync_section(section, full=False, verbose=False, brief=False):
+def sync_section(section, full=False, verbose=False, brief=False, quiet=False, notes=None):
     """A sync of the channel section, in this process, as vcharon sync would show it: join's
-    and create's first sync, leave's last one. Its exit code. brief (join's and create's, but
-    not with -v): one line on success, all of it on a failure."""
+    and create's first sync, leave's last one. Returns its exit code when quiet is False; when
+    quiet is True (for --json callers), suppresses all console stdout/stderr and returns
+    (code, error_info) where error_info is None on success or (code, message, hint, log_path).
+    brief (join's and create's, but not with -v): one line on success, all of it on a failure."""
     run = Run()
+    if quiet:
+        run.out = []
+        code = guarded(lambda: run_jobs([section], full=full, verbose=False, run=run,
+                                        quiet=True, notes=notes), run)
+        if code == 0:
+            return 0, None
+        if code == 130:
+            return code, ("interrupted", "interrupted", None, None)
+        if run.last_error is not None:
+            return code, run.last_error
+        return code, ("failed", "vcharon sync of %s exited with %d" % (section, code), None,
+                      run.log.path if run.log is not None else None)
     held = _Held() if brief and not verbose else None
     started = time.monotonic()
 
@@ -296,7 +311,8 @@ def _run_job(args, run):
     names = " ".join(job.name for job in jobs)
     todo = []
     for job in jobs:
-        log = Log(os.path.join(client_env.log_dir(), job.name + ".log"), console=args.verbose)
+        log = Log(os.path.join(client_env.log_dir(), job.name + ".log"),
+                  console=args.verbose and not getattr(args, "quiet", False))
         log.info("vcharon %s sync %s%s; Python %s (%s) on %s; config %s"
                  % (VERSION, names, flags, platform.python_version(), sys.executable,
                     platform.os_name(), cfg.path))
@@ -629,6 +645,9 @@ def _one_job(args, jr, conn, stack, last):
 
     def say(line):
         console(line)
+        notes = getattr(args, "notes", None)
+        if notes is not None and line.startswith("  note "):
+            notes.append(line.strip().removeprefix("note").strip())
         jr.log.info(line)
 
     jr.status = "ok"
@@ -801,6 +820,9 @@ def _run_one(args, jr, conn, stack):
     def _emit(line):
         if not silent:
             console(line)
+        notes = getattr(args, "notes", None)
+        if notes is not None and line.startswith("  note "):
+            notes.append(line.strip().removeprefix("note").strip())
         log.info(line)
 
     allow_deletes = getattr(args, "allow_deletes", False)

@@ -295,7 +295,8 @@ class DoctorTest(DoctorCase):
         self.assertEqual(sorted(doc), ["box", "box_source", "checks", "claimer_source",
                                        "command", "dirs", "executable", "failed", "format",
                                        "helper_bundle", "install", "ok", "os", "protocol",
-                                       "python", "servers", "version", "warnings"])
+                                       "python", "schema", "servers", "version", "warnings"])
+        self.assertEqual(doc["schema"], 1)
         self.assertEqual(doc["install"], {"kind": "source", "path": checkout})
         # the bundle a session sends, built the same way: the release smoke test reads it
         modules, _packages = bundle._sources()
@@ -327,11 +328,18 @@ class DoctorTest(DoctorCase):
         # the same checks as the lines, less what the time and the echo change
         self.assertEqual([(c["level"], c["subject"]) for c in doc["checks"]],
                          [(level, subject) for level, subject, text in self.checks(prose)])
-        # a FAIL's fix, as this box runs vcharon
+        # a FAIL's fix, as this box runs vcharon; -v --json still keeps stderr empty
         self.write_config(CONFIG.format(src=self.src + "-gone", dst=self.dst))
-        got, out, err = self.run_cli("doctor", "--json")
+        got, out, err = self.run_cli("doctor", "--json", "-v")
+        self.assertEqual(err, "")
         doc = json.loads(out)
-        self.assertEqual((got, doc["ok"], doc["failed"]), (1, False, 1))
+        self.assertEqual((got, doc["schema"], doc["ok"], doc["failed"], doc["error"],
+                          doc["message"], doc["fix"]),
+                         (1, 1, False, 1, "doctor_failed", "1 check(s) failed", "check the path"))
+        # lone surrogates in a failing check's text/fix are sanitized for UTF-8 JSON
+        rep = doctor.Report(lambda line: None, ["cfg"])
+        rep.check("FAIL", "cfg", "bad \udce2 path", hint="fix \udce2 path")
+        json.dumps(rep.checks, ensure_ascii=False).encode("utf-8")
         [fail] = [c for c in doc["checks"] if c["level"] == "FAIL"]
         self.assertEqual((fail["subject"], fail["text"], fail["fix"], fail["note"]),
                          ("push", "from.path %s-gone doesn't exist" % self.src, "check the path",

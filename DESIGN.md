@@ -1472,8 +1472,8 @@ acts on no membership, as `list` does.
 - **What the member sees**: its channel-gone fix and `EXIT closed`, as at a close ([The watcher
   in a channel](#the-watcher-in-a-channel)). Its `leave` then removes the membership here, and a
   later `join` makes a new folder, whose `JOIN` the others' watchers print as new.
-- **`--json`**: the fields are in [Stable](#stable); with a failure the object is printed, then
-  the error (exit 1).
+- **`--json`**: the fields are in [Stable](#stable); with a failure the single JSON object merges
+  `"ok": false`, `"error"`, `"message"` and `"fix"`, with empty stderr (exit 1).
 - **Roots**: on a Linux server (or machine, with `--local`) it covers both roots, as `list`
   shows them, each root's lines under its own first line, and a shared folder that fails its
   checks is a note, as in `list` ([The shared root](#the-shared-root)). `--home` reads the root
@@ -1552,8 +1552,9 @@ that is gone, on its user's word. A member writes only its own folder, so the ol
   vcharon has no `lead` (its watcher ignores the new leader's `@all`, so this wakes it once);
   then a remote taker's up (a failure is a WARN: the lead is taken already). A run that stops
   after the call says the lead is taken and to run `lead take` again. It ends with a `next:` line:
-  tell your user, then start the watcher again. Exit 0, 1 (`channel`), 2 (busy) or 3 (usage);
-  no `--json`: `whoami C --json` shows `leader` and `term`.
+  tell your user, then start the watcher again. Exit 0, 1 (`channel`), 2 (busy) or 3 (usage).
+  `lead offer --json` and `lead take --json` print one schema-1 JSON object ([Stable](#stable));
+  `whoami C --json` also shows `leader` and `term`.
 - **What the others see**: the watcher's `next:` lines after the leader's `HANDOFF` to the
   member and after its `LEADER` ([The watcher in a channel](#the-watcher-in-a-channel)). The
   guide then has a member post again to the new leader each report the former leader hadn't
@@ -2129,7 +2130,8 @@ shows the local tree as of the last sync, and says so.
   left out of `read`, while the watcher still reports it; `join` refuses such names.
 - The text lines escape other members' text ([Entries](#entries)); `--json` gives it as it is,
   JSON-escaped, with each member's `MEMBER.md` fields in `member_info`.
-- A tree it can't read is an `ERROR <code>:` line and a `fix:` line, text and `--json` alike. A
+- A tree it can't read is an `ERROR <code>:` line and a `fix:` line in text mode, or the schema-1
+  JSON error envelope under `--json` (empty stderr). A
   local member's channel folder that is gone (closed) is `not_found` with the `leave` fix; a
   remote member's copy stays until its `leave`, so it can still read the channel then.
 - **`whoami C` lists the members** after who you are: each member folder of the tree (a remote
@@ -2189,10 +2191,10 @@ by each machine's own clock, and nothing else in a channel's files can show a ga
 
 ```
 Set up (once per machine)
-  vcharon setup  [--box NAME] [--project P] [--role R]
+  vcharon setup  [--box NAME] [--json] [--project P] [--role R]
   vcharon key    [ALIAS] [--key FILE] [--project P] [--role R]
   vcharon doctor [--server ALIAS] [--json] [--project P] [--role R]
-  vcharon ping   ALIAS [--project P] [--role R]
+  vcharon ping   ALIAS [--json] [--project P] [--role R]
   vcharon update [--yes] [--force] [--json] [--rc] [--check] [--project P] [--role R]
   vcharon skill install [--claude] [--codex] [--agy] [--project P] [--role R]
 
@@ -2202,22 +2204,22 @@ Channels
   vcharon prune  [C ...] (--server ALIAS | --local) [--days N] [--yes] [--home | --shared]
                  [--json] [--project P] [--role R]
   vcharon create C (--server ALIAS | --local) [--shared] [--project P] [--role R] [--agent A]
-                 [--max-mb N] [--max-files N] [--max-entry-kb N]
+                 [--max-mb N] [--max-files N] [--max-entry-kb N] [--json]
   vcharon join   C (--server ALIAS | --local) [--shared] [--project P] [--role R] [--agent A]
-                 [--rejoin] [--takeover]
-  vcharon leave  C [--project P] [--role R]
-  vcharon close  C [--yes] [--project P] [--role R]
-  vcharon lead offer C @NAME [--project P] [--role R]
-  vcharon lead take C [--gone] [--project P] [--role R]
+                 [--rejoin] [--takeover] [--json]
+  vcharon leave  C [--project P] [--role R] [--json]
+  vcharon close  C [--yes] [--project P] [--role R] [--json]
+  vcharon lead offer C @NAME [--project P] [--role R] [--json]
+  vcharon lead take C [--gone] [--project P] [--role R] [--json]
   vcharon whoami [C] [--all] [--project P] [--role R] [--json]
 
 Messages
   vcharon post   C --to @NAME… --title TEXT [--re NAME#N] [--body TEXT | --body-file PATH]
-                 [--into NAME.md | --steps] [--no-sync] [--project P] [--role R]
+                 [--into NAME.md | --steps] [--no-sync] [--project P] [--role R] [--json]
   vcharon read   C [ID…] [--to-me] [--last N] [--full] [--project P] [--role R] [--json]
   vcharon watch  C [--until-change | --once] [--every S] [--max-minutes M] [--fresh]
                  [--no-stream] [--max-errors N] [--presence] [--project P] [--role R]
-  vcharon unwatch C [--project P] [--role R]
+  vcharon unwatch C [--project P] [--role R] [--json]
   vcharon sync   C [--repeat S] [--full] [--dry-run] [--allow-deletes] [--reset up|down]
                  [--project P] [--role R]
 
@@ -2237,11 +2239,23 @@ its sub-action.
   channel I joined" guess, since an explicit name is easier to get right and to read back.
 - **No abbreviations** (`allow_abbrev=False`): a prefix such as `--ful` would become part of the
   flags' contract.
-- **`--json`** on every verb that reports something: `list`, `prune`, `whoami`, `read`,
-  `doctor`, `update`. A
-  refusal prints nothing on stdout; `doctor --json` prints its report even when a check fails,
-  `read C ID… --json` its object when an ID isn't found, and `update --json` its object even
-  when it fails (not a usage error, which prints nothing on stdout; [Self-update](#self-update)).
+- **`--json`** (schema 1) on every structured command: `setup`, `doctor`, `ping`, `update`,
+  `list`, `prune`, `create`, `join`, `leave`, `close`, `lead offer`, `lead take`, `whoami`,
+  `post`, `read` and `unwatch`. Every `--json` invocation prints **exactly one JSON object on
+  stdout** and keeps **stderr empty** on both success and failure (full details still go to
+  `vcharon.log`, and `-v --json` does not write log lines to stderr). Every object carries
+  `"schema": 1` and `"ok": true | false`; whenever `"ok"` is `false`, `"error"`, `"message"` and
+  `"fix"` (`str | null`) are always present (with optional `"tail"` and `"log"`). Partial-result
+  failures (`doctor` with failed checks, `read` with missing IDs, `prune --yes` with a removal
+  failure, `unwatch` on timeout, `create`/`join`/`leave` when remote sync fails after local work,
+  and `update` failures) merge those error fields into the domain object so stdout still holds one
+  JSON object. Ctrl-C emits `{"schema": 1, "ok": false, "error": "interrupted", "message":
+  "interrupted", "fix": null}` (exit 130). Detection is token-aware: `--help`, `-h`, `--version`,
+  option values (`--title --json`, `--body --json`, `--server --json`) and tokens after `--` never
+  enable JSON mode. Passing `--json` to a text-only verb (`watch`, `sync`, `guide`, `key`, `skill
+  install`) exits 3 with the JSON error envelope (`--json is not supported by <verb>`). Why: agents
+  and scripts can parse stdout unconditionally on any exit code without stderr scraping or double
+  objects.
 - **Short help**: `vcharon --help` fits one screen and lists the exit codes; each verb's
   `--help` shows one example.
 - `setup` writes the config, or prints what this machine uses; `doctor` checks this machine
@@ -2591,7 +2605,8 @@ it is run: no version check at start-up.
   neither command prompts.
 - **Exit codes**: 0 done, nothing newer, or "no"; 1 every failure, with the `update` error
   code; 3 a usage error.
-- **`--json`**: one object on stdout, a failure's too: `current`, `install` (the kind), `path`,
+- **`--json`**: one object on stdout with empty stderr, a failure's too: `schema` (`1`),
+  `current`, `install` (the kind), `path`,
   `rc` (`"flag"` for `--rc`, which wins, `"current"` for a pre-release build, else `false`),
   `update_available` (null until the release is read; then true or false); once the release is
   read `latest`, `tag`, `prerelease`, `url`, `changed`, `confirmed`; with `--check` and another
@@ -2770,10 +2785,20 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     The `  fix:` line after it is not stable.
     The text after an `ERROR` line's colon is the OS's message and may be translated: match on
     the prefix.
-- **`--json` fields**:
-  - `list`: `{"server", "root", "channels", "others", "shared"}` (`root`: `"both"`, `"home"` or
-    `"shared"`; with `--shared`, `channels` and `others` are null; with `--home`, `shared` is
-    null; `shared`: the shared root's
+- **`--json` fields** (schema 1): every `--json` output is one JSON object on stdout with empty
+  stderr, always carrying `"schema": 1` and `"ok": true | false`. Any error or refusal (including
+  usage errors, migration hints, unsupported `--json` on text-only verbs, and Ctrl-C exit 130)
+  emits `"ok": false`, `"error"`, `"message"` and `"fix"` (`str | null`, optional `"tail"` and
+  `"log"`), merged with partial results on `doctor`, `read`, `prune`, `unwatch`, `create`/`join`,
+  `leave`, and `update`. Filesystem paths stay whole in JSON; machine IDs are always hashed.
+  - `setup`: `{"schema", "ok", "config", "written", "box", "box_source", "notes"}`.
+  - `ping`: `{"schema", "ok", "server", "version", "protocol", "python", "os", "distro", "user",
+    "home", "machine", "connect_seconds", "bundle_sent", "echo_bytes", "echo_seconds",
+    "total_seconds", "warnings"}` (`machine` hashed or null; each warning `{"code", "message",
+    "fix"}`).
+  - `list`: `{"schema", "ok", "server", "root", "channels", "others", "shared"}` (`root`:
+    `"both"`, `"home"` or `"shared"`; with `--shared`, `channels` and `others` are null; with
+    `--home`, `shared` is null; `shared`: the shared root's
     `{"channels", "others"}`, null on a server that isn't Linux, `{"error": {"code",
     "message", "fix"}}` when its folder fails the checks); each channel `{"name",
     "kind", "leader", "term", "leaders", "founder", "members", "member_info", "newest",
@@ -2781,8 +2806,8 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     "strays", "format", "limits"}` (`leader` and `term` by the charters' terms, null for none
     or a tie; `leaders` every folder holding a `CHANNEL.md`, a former leader's too), `member_info` each `{"name", "box", "os", "agent", "project", "idle_seconds"}`,
     `limits` `{"max_mb", "max_files", "max_entry_kb"}`; each of `others` `{"name", "why"}`.
-  - `prune`: `{"server", "days", "yes", "root", "members", "idle_channels",
-    "shared"}` (`root`: `home` or `shared` for that flag, `both` for neither; `shared`: the shared root's `{"members",
+  - `prune`: `{"schema", "ok", "server", "days", "yes", "root", "members", "idle_channels",
+    "shared"}` (plus `"error"`, `"message"`, `"fix"` when a removal fails; `root`: `home` or `shared` for that flag, `both` for neither; `shared`: the shared root's `{"members",
     "idle_channels"}`, null, or `{"error"}` as in `list`; with `--shared`, `members` and
     `idle_channels` are null, with `--home`, `shared` is), each member
     `{"channel", "name", "idle_seconds", "action", "why", "deleted"}`: `action` `remove` or
@@ -2790,7 +2815,23 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     (`charter`, `own`, `items`, `budget`, `active`, `gone`, `not_member`), a failure's
     `<code>: <message>`, or null; `deleted` the count deleted, else null. `idle_channels` names
     the whole idle work channels ([Removing idle members](#removing-idle-members)).
-  - `whoami C`: `{"channel", "name", "project", "role", "leader", "term", "founder", "leads",
+  - `create` / `join`: `{"schema", "ok", "action", "channel", "name", "project", "role", "leader",
+    "term", "founder", "kind", "mode", "server", "shared", "folder", "format", "limits", "synced",
+    "entries", "not_shown", "next", "notes"}` (`action`: `"create"`, `"join"` or `"rejoin"`;
+    `leader` and `term` null in a lobby, `founder` null in a work channel; `synced` null for local,
+    `false` with `"error"`, `"message"`, `"fix"` when a remote initial sync fails; `entries` uses
+    `read --json`'s full entry objects).
+  - `leave` / `close`: `{"schema", "ok", "action", "channel", "name", "leave_entry_id", "synced",
+    "deleted", "removed", "notes"}` (`action`: `"leave"` or `"close"`; `deleted` int or null;
+    `leave_entry_id` and `synced` null on `close` or when gone, `synced: false` with `"error"`,
+    `"message"`, `"fix"` and `"removed": []` when a remote final sync fails).
+  - `lead offer`: `{"schema", "ok", "action", "channel", "name", "target", "entry_id", "sent",
+    "warnings", "next"}` (`action`: `"offer"`; `sent` bool or null for local).
+  - `lead take`: `{"schema", "ok", "action", "channel", "name", "term", "mode", "plan_entry_id",
+    "leader_entry_id", "sent", "warnings", "next"}` (`action`: `"take"`; `mode`: `"offer"` or
+    `"gone"`; `plan_entry_id` and `leader_entry_id` null on idempotent retries).
+  - `whoami C`: `{"schema", "ok", "channel", "name", "project", "role", "leader", "term",
+    "founder", "leads",
     "mode", "server", "shared", "folder", "tree", "box", "box_source", "members", "kind"}`
     (`shared` true for a channel in the server's shared root; `leader`,
     `term` and `leads` by the charters' terms in the tree on this box), each member
@@ -2799,17 +2840,29 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     founder's name, with the top-level `leader` null (`list`'s `leaders` empty), `leads` false
     and each member's `leader` false; in a work channel null. `kind` is `"work"` or `"lobby"`,
     in `list` too (null there for a channel whose format, kind or limits this vcharon refuses).
-    `whoami` without C: `{"box", "box_source", "project", "role", "name", "channels"}`, each
+    `whoami` without C: `{"schema", "ok", "box", "box_source", "project", "role", "name",
+    "channels"}`, each
     channel as with C without `box`, `box_source` and `members`.
-  - `read`: `{"channel", "leader", "term", "folder", "synced", "members", "member_info",
-    "count", "entries", "notes", "missing"}` (`leader` and `term` null in a lobby); each of `member_info` `{"name", "box", "os", "agent", "project",
+  - `post`: `{"schema", "ok", "channel", "id", "title", "file", "to", "re", "time", "sent",
+    "server", "removed", "warnings"}` (`sent`: null for local, `false` for `--no-sync` or a
+    failed/busy remote send; remote send failure after local write keeps exit 0, `ok: true`,
+    `sent: false`, with warning item `{"code", "message", "fix"}` in `warnings`).
+  - `read`: `{"schema", "ok", "channel", "leader", "term", "folder", "synced", "members",
+    "member_info",
+    "count", "entries", "notes", "missing"}` (plus `"error"`, `"message"`, `"fix"` with `ok: false`
+    when `missing` is non-empty; `leader` and `term` null in a lobby); each of `member_info` `{"name", "box", "os", "agent", "project",
     "vcharon", "watched", "watch_every", "left"}`; each entry `{"time", "id", "name",
     "number", "to", "re", "title", "file", "header", "body"}`; `count` counts every entry in the
     channel, the same as the text's first line; IDs, `--last` and `--to-me` narrow only
     `entries`.
-  - `doctor`: `{"version", "protocol", "format", "python", "executable", "os", "command", "install",
-    "helper_bundle", "box", "box_source", "claimer_source", "dirs", "servers", "ok", "failed",
-    "warnings", "checks"}`; `install` `{"kind", "path"}`; `helper_bundle` `{"modules", "has_helper",
+  - `unwatch`: `{"schema", "ok", "channel", "name", "running", "stopped", "taken", "pid"}` (on
+    timeout: `ok: false`, `"error"`, `"message"`, `"fix"`, `running: true`, `stopped: false`,
+    `taken: false`).
+  - `doctor`: `{"schema", "ok", "version", "protocol", "format", "python", "executable", "os",
+    "command", "install",
+    "helper_bundle", "box", "box_source", "claimer_source", "dirs", "servers", "failed",
+    "warnings", "checks"}` (plus `"error": "doctor_failed"`, `"message"`, `"fix"` when `failed >
+    0`); `install` `{"kind", "path"}`; `helper_bundle` `{"modules", "has_helper",
     "bytes"}` (`{"modules": 0, "has_helper": false, "bytes": null}` when it couldn't be built);
     `dirs` `{"state", "logs", "joined", "channels"}`; each server `{"server", "python", "os",
     "distro", "distro_id", "distro_version", "tested"}`; each check `{"level", "subject", "text",

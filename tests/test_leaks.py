@@ -137,8 +137,20 @@ class LeakSweepTest(ChannelCase):
         self.on("mac", "list", "--server", "fake-dest", "--json")
         self.on("mac", "doctor")
         self.on("mac", "doctor", "--json")
+        self.on("mac", "setup", "--json")
         self.on("mac", "ping", "fake-dest")
+        self.on("mac", "ping", "fake-dest", "--json")
+        self.on("mac", "unwatch", "game", "--json")
+        self.on("mac", "post", "game", "--to", "@laptop-ui", "--title", "json post", "--body",
+                "ok", "--json")
         self.on("mac", "sync", "game")
+        # exercise create/join/lead/leave/close --json too (no raw machine ids anywhere)
+        self.on("laptop", "create", "jgame", "--server", "fake-dest", "--project", "ui", "--json")
+        self.on("mac", "join", "jgame", "--server", "fake-dest", "--json")
+        self.on("laptop", "lead", "offer", "jgame", "@mac-web", "--project", "ui", "--json")
+        self.on("mac", "lead", "take", "jgame", "--json")
+        self.on("laptop", "leave", "jgame", "--project", "ui", "--json")
+        self.on("mac", "close", "jgame", "--json")
         # the alias now reaches another machine: refused, with both ids
         os.environ["VCHARON_TEST_MACHINE_ID"] = OTHER_ID
         self.assertIn(" both hashed)", self.on("pc", "leave", "game", "--project", "api",

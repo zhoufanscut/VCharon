@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -905,13 +906,21 @@ class PostSendTest(ChannelCase):
         self.ok("close", "local", "--project", "ui")
         self.use_box("mac")
         gone = os.path.join(self.root, "local")
-        for argv in (["read", "local"], ["read", "local", "--json"],
+        want_fix = client_env.runnable(membership.CHANNEL_GONE_HINT % ("local", "--project web"))
+        for argv in (["read", "local"],
                      ["post", "local", "--to", "@pc-ui", "--title", "t", "--body", "b"]):
             with self.subTest(argv=argv):
                 self.assertEqual(self.refusal(*argv), (
-                    "ERROR not_found: the channel folder %s is gone" % gone,
-                    client_env.runnable(membership.CHANNEL_GONE_HINT
-                                      % ("local", "--project web"))))
+                    "ERROR not_found: the channel folder %s is gone" % gone, want_fix))
+        for argv in (["read", "local", "--json"],
+                     ["post", "local", "--to", "@pc-ui", "--title", "t", "--body", "b",
+                      "--json"]):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(json.loads(out), {
+                    "schema": 1, "ok": False, "error": "not_found",
+                    "message": "the channel folder %s is gone" % gone, "fix": want_fix})
 
     def test_a_local_member_s_own_folder_gone(self):
         # join refuses the record of a folder the channel no longer has, so post and the
@@ -1092,6 +1101,104 @@ class PostHostWarnTest(ChannelCase):
         self.assertEqual(len(hosts), 4)
         self.assertEqual(post_mod.hosts_in("on Server.Example.com.", hosts), ["server.example.com"])
         self.assertEqual(post_mod.hosts_in("devbox2 and server.example.community", hosts), [])
+
+
+class PostJsonTest(ChannelCase):
+    """post --json: schema-1 payload for local, remote, --no-sync, send failures and warnings."""
+
+    def test_local_post_json(self):
+        self.lead("local", where=("--local",), box="pc")
+        self.ok("join", "local", "--local")
+        code, out, err = self.run_cli("post", "local", "--to", "@pc-ui", "--title", "hello",
+                                      "--body", "body", "--json", "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), ["channel", "file", "id", "ok", "re", "removed", "schema",
+                                       "sent", "server", "time", "title", "to", "warnings"])
+        self.assertEqual((doc["schema"], doc["ok"], doc["channel"], doc["title"], doc["file"],
+                          doc["to"], doc["re"], doc["sent"], doc["server"], doc["removed"],
+                          doc["warnings"]),
+                         (1, True, "local", "hello", "mac-web/RESULTS.md", ["@pc-ui"], None,
+                          None, None, [], []))
+        self.assertTrue(doc["id"].startswith("mac-web#"))
+        self.assertRegex(doc["time"], r"\A\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\Z")
+
+    def test_remote_post_json_and_warnings(self):
+        self.lead()
+        self.ok("join", "game", "--server", "fake-dest")
+        # --no-sync: sent is False, empty stderr
+        code, out, err = self.run_cli("post", "game", "--to", "@laptop-ui", "--title", "offline",
+                                      "--body", "b", "--no-sync", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["sent"], doc["server"], doc["warnings"]),
+                         (1, True, False, "fake-dest", []))
+        # normal remote post with unknown member and host alias: warnings structured, empty stderr
+        code, out, err = self.run_cli("post", "game", "--to", "@laptop-ui,@ghost", "--title",
+                                      "check fake-dest", "--body", "b", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["sent"], doc["server"]), (True, True, "fake-dest"))
+        codes = [w["code"] for w in doc["warnings"]]
+        self.assertEqual(codes, ["unknown_member", "host_name"])
+        for w in doc["warnings"]:
+            self.assertEqual(sorted(w), ["code", "fix", "message"])
+        # remote send failure keeps exit 0, ok True, sent False, warning with fix, empty stderr
+        os.environ.update(FAKE_SSH_EXIT="255", FAKE_SSH_STDERR="Connection reset by peer\n")
+        try:
+            code, out, err = self.run_cli("post", "game", "--to", "@laptop-ui", "--title", "later",
+                                          "--body", "b", "--json")
+        finally:
+            del os.environ["FAKE_SSH_EXIT"], os.environ["FAKE_SSH_STDERR"]
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["sent"]), (True, False))
+        self.assertEqual([w["code"] for w in doc["warnings"]], ["connect"])
+        self.assertTrue(doc["warnings"][0]["fix"])
+        # busy watcher sync lock: exit 0, ok True, sent False, busy warning, empty stderr
+        held = state.lock("game.mac-web.up")
+        try:
+            code, out, err = self.run_cli("post", "game", "--to", "@laptop-ui", "--title", "busy",
+                                          "--body", "b", "--json")
+        finally:
+            held.release()
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["sent"]), (True, False))
+        self.assertEqual([w["code"] for w in doc["warnings"]], ["busy"])
+
+    def test_lobby_post_json_day_file_and_cleanup_warning(self):
+        self.use_box("mac")
+        self.ok("join", "lobby", "--local")
+        own = os.path.join(self.root, "lobby", "mac-web")
+        # remove today's day file (written by JOIN) so this post creates it and triggers cleanup
+        for fn in os.listdir(own):
+            if fn.startswith("chat-"):
+                os.remove(os.path.join(own, fn))
+        old_ok = "chat-2020-01-02.md"
+        old_bad = "chat-2020-01-01.md"
+        for fn in (old_ok, old_bad):
+            with open(os.path.join(own, fn), "w", encoding="utf-8") as f:
+                f.write("# chat\n")
+        real_remove = os.remove
+
+        def flaky_remove(path):
+            if os.path.basename(path) == old_bad:
+                raise OSError("bad \udce2 err")
+            return real_remove(path)
+
+        with mock.patch("vcharon.kind.os.remove", side_effect=flaky_remove):
+            code, out, err = self.run_cli("post", "lobby", "--to", "all", "--title", "hi",
+                                          "--body", "hello", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["channel"], doc["sent"]),
+                         (1, True, "lobby", None))
+        self.assertRegex(doc["file"], r"\Amac-web/chat-\d{4}-\d\d-\d\d\.md\Z")
+        self.assertEqual(doc["removed"], [old_ok])
+        self.assertEqual([w["code"] for w in doc["warnings"]], ["cleanup"])
+        self.assertFalse(doc["warnings"][0]["message"].startswith("note:"))
+        json.dumps(doc, ensure_ascii=False).encode("utf-8")
 
 
 if __name__ == "__main__":

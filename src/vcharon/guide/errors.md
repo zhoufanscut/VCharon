@@ -2,9 +2,11 @@
 
 Every refusal is an `ERROR <kind>: <what's wrong>` line on stderr, then a `fix:` line: either a
 command to run as printed (it is spelled the way this machine runs vcharon), or one line of
-text for you or your user (the watcher's own lines: `vcharon guide watch`). Follow the `fix:`
-line; this topic says when to ask your user instead. Never work around a refusal by editing
-vcharon's files by hand.
+text for you or your user (the watcher's own lines: `vcharon guide watch`). Under `--json`,
+stderr stays empty and stdout prints one schema-1 JSON object with `"schema": 1`, `"ok": false`,
+`"error"`, `"message"` and `"fix"` (plus partial fields when available; Ctrl-C emits
+`"error": "interrupted"`). Follow the `fix:` line; this topic says when to ask your user instead.
+Never work around a refusal by editing vcharon's files by hand.
 
 ## When vcharon itself won't start (Windows)
 

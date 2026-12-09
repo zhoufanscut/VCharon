@@ -320,6 +320,7 @@ class OutputTest(ViewCase):
         doc = json.loads(line)
         # the leader by the charters' terms; with no CHANNEL.md in the tree, the record's
         self.assertEqual(doc, {
+            "schema": 1, "ok": True,
             "channel": "mb", "leader": "aa", "term": 1, "folder": self.tree, "synced": False,
             "members": ["aa", "bb"],
             "member_info": [{"name": n, "box": None, "os": None, "agent": None,
@@ -346,27 +347,37 @@ class OutputTest(ViewCase):
         # a local member's channel folder that is gone: the channel was closed
         missing = os.path.join(self.tmp, "nope")
         self.record("zz", None, missing)
-        for argv in ((), ("--json",)):
-            with self.subTest(argv=argv):
-                code, lines, err = self.main(*argv)
-                self.assertEqual((code, lines), (1, []))
-                self.assertEqual(err.splitlines(), [
-                    "ERROR not_found: the channel folder %s is gone" % missing,
-                    "  fix: " + client_env.runnable(membership.CHANNEL_GONE_HINT
-                                                  % ("mb", "--project p"))])
+        code, lines, err = self.main()
+        self.assertEqual((code, lines), (1, []))
+        expected_fix = client_env.runnable(membership.CHANNEL_GONE_HINT % ("mb", "--project p"))
+        self.assertEqual(err.splitlines(), [
+            "ERROR not_found: the channel folder %s is gone" % missing,
+            "  fix: " + expected_fix])
+        code, lines, err = self.main("--json")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0]), {
+            "schema": 1, "ok": False, "error": "not_found",
+            "message": "the channel folder %s is gone" % missing,
+            "fix": expected_fix})
 
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                      "POSIX modes, not root")
     def test_an_unreadable_tree(self):
         os.chmod(self.tree, 0)
         self.addCleanup(os.chmod, self.tree, 0o755)
-        for argv in ((), ("--json",)):
-            with self.subTest(argv=argv):
-                code, lines, err = self.main(*argv)
-                self.assertEqual((code, lines), (1, []))
-                self.assertEqual(err.splitlines(), [
-                    "ERROR permission: %s: Permission denied" % self.tree,
-                    "  fix: check the owner and permissions of %s" % self.tree])
+        code, lines, err = self.main()
+        self.assertEqual((code, lines), (1, []))
+        self.assertEqual(err.splitlines(), [
+            "ERROR permission: %s: Permission denied" % self.tree,
+            "  fix: check the owner and permissions of %s" % self.tree])
+        code, lines, err = self.main("--json")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0]), {
+            "schema": 1, "ok": False, "error": "permission",
+            "message": "%s: Permission denied" % self.tree,
+            "fix": "check the owner and permissions of %s" % self.tree})
 
 def member(name, version=None, extra=()):
     """A MEMBER.md whose #1 is name's, with a vcharon: line when version is given."""
@@ -532,10 +543,14 @@ class ByIdTest(ViewCase):
             "  fix: " + client_env.runnable("check the ID in the whole list: vcharon read mb "
                                           "--project p")])
         code, lines, err = self.main("cc#1", "--json")
-        self.assertEqual(code, 1)
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(len(lines), 1)
         doc = json.loads(lines[0])
-        self.assertEqual((doc["entries"], doc["missing"]), ([], ["cc#1"]))
-        self.assertTrue(err.startswith("ERROR not_found: no entry cc#1 in mb\n"), err)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["entries"], doc["missing"]),
+                         (1, False, "not_found", [], ["cc#1"]))
+        self.assertEqual(doc["message"], "no entry cc#1 in mb")
+        self.assertEqual(doc["fix"], client_env.runnable(
+            "check the ID in the whole list: vcharon read mb --project p"))
 
     def test_a_number_alone_lists_the_ids_with_it(self):
         # refused, as every member numbers its own entries; the fix line names the IDs read

@@ -7,7 +7,7 @@ import contextlib
 import os
 import time
 
-from .. import channels, charter, client_env, entries, fsops, membership, pathrules
+from .. import channels, charter, client_env, entries, fsops, membership, pathrules, proto
 from .. import kind as kinds
 from ..mailbox import post as post_mod
 from ..proto import VCharonError
@@ -53,21 +53,28 @@ def _own_checked(cfg, record, section):
     return own
 
 
-def lead(args, cfg, record, log, say):
+def lead(args, cfg, record, log, say, run):
     """vcharon lead offer / take: offer offers the lead to TARGET (_offer); take takes it
     (_take) on the leader's offer naming the caller, or with --gone once the leader has been
     inactive channels.GONE_AFTER."""
     if not kinds.of(record).has_leader:
         raise VCharonError("config", "a lobby has no leader", hint=LOBBY_LEAD_HINT)
     if args.action == "offer":
-        return _offer(args, cfg, record, log, say)
-    return _take(args, cfg, record, log, say)
+        return _offer(args, cfg, record, log, say, run)
+    return _take(args, cfg, record, log, say, run)
 
 
-def _offer(args, cfg, record, log, say):
+def _offer(args, cfg, record, log, say, run):
     """The leader's offer: a HANDOFF entry to @X with the header lead: X, into RESULTS.md,
     then a remote leader's sync. Refused for a member with no folder, one that left, and one
     whose MEMBER.md says a vcharon without lead (charter.lacks_lead)."""
+    as_json = bool(getattr(args, "json", False))
+    warnings = []
+    warn = (lambda line: warnings.append({
+        "code": "cleanup",
+        "message": proto._printable(line.strip().removeprefix("note:").strip()),
+        "fix": None,
+    })) if as_json else None
     channel, name = args.channel, record["name"]
     section = membership.section_of(record)
     target = args.target.removeprefix("@")
@@ -105,16 +112,32 @@ def _offer(args, cfg, record, log, say):
         limits = membership.channel_limits(record)
         (entry_id, _), _path = membership.post_into(
             own, name, kinds.WORK, os.path.join(own, entries.RESULTS_FILE), entries.HANDOFF_TITLE,
-            ["@" + target], say, header=[(entries.HANDOFF_KEY, target)],
+            ["@" + target], say, warn=warn, header=[(entries.HANDOFF_KEY, target)],
             body="%s offers %s the lead of %s. Take it, then tell your user."
             % (name, target, channel), check=post_mod.limit_check(own, limits))
         say("  posted %s %s into %s, to @%s"
             % (entries.HANDOFF_TITLE, entry_id, entries.RESULTS_FILE, target))
+    sent = None
     if record["ssh"] is not None:
-        post_mod.send_post(channel, record, membership.member_flags(record))
-    say("  next: %s's watcher tells it to take the lead; you lead %s until it does"
-        % (target, channel))
+        sent, send_warns = post_mod.send_post(channel, record, membership.member_flags(record),
+                                              quiet=as_json)
+        warnings.extend(send_warns)
+    next_text = "%s's watcher tells it to take the lead; you lead %s until it does" % (
+        target, channel)
+    say("  next: " + next_text)
     say("OK  offered the lead of %s to %s" % (channel, target))
+    if as_json:
+        return run.emit_json({
+            "ok": True,
+            "action": "offer",
+            "channel": channel,
+            "name": name,
+            "target": target,
+            "entry_id": entry_id,
+            "sent": sent,
+            "warnings": warnings,
+            "next": [next_text],
+        })
     return 0
 
 
@@ -167,7 +190,7 @@ def _write_charter_copy(own, text):
         raise fsops.error(e, path) from e
 
 
-def _take(args, cfg, record, log, say):
+def _take(args, cfg, record, log, say, run):
     """A member takes the lead (DESIGN, "Leader handoff"), each step skipped when done already,
     so a run that stopped halfway is finished by running it again: the watcher's lock (and the
     job locks checked), as close takes them; under the post lock, the next number and
@@ -180,7 +203,7 @@ def _take(args, cfg, record, log, say):
     mode = "gone" if args.gone else "offer"
     taken = []
     try:
-        return _take_steps(args, cfg, record, log, say, mode, taken)
+        return _take_steps(args, cfg, record, log, say, mode, taken, run)
     except BaseException:
         if taken:
             say(client_env.runnable(LEAD_UNFINISHED % (channel, taken[0], channel,
@@ -189,10 +212,20 @@ def _take(args, cfg, record, log, say):
         raise
 
 
-def _take_steps(args, cfg, record, log, say, mode, taken):
+def _take_steps(args, cfg, record, log, say, mode, taken, run):
     """_take's steps; taken gets the term once the server wrote the charter."""
+    as_json = bool(getattr(args, "json", False))
+    warnings = []
+    warn = (lambda line: warnings.append({
+        "code": "cleanup",
+        "message": proto._printable(line.strip().removeprefix("note:").strip()),
+        "fix": None,
+    })) if as_json else None
     channel, name = args.channel, record["name"]
     section = membership.section_of(record)
+    plan_entry_id = None
+    leader_entry_id = None
+    sent = None
     with contextlib.ExitStack() as locks:
         watcher, _snap = membership.check_locks(record, section, channel)
         locks.enter_context(watcher)
@@ -231,16 +264,17 @@ def _take_steps(args, cfg, record, log, say, mode, taken):
             plan_path = os.path.join(own, entries.STEPS_FILE)
             try:
                 (entry_id, _), _ = membership.post_into(
-                    own, name, kinds.WORK, plan_path, PLAN_TITLE, ["@" + name], say,
+                    own, name, kinds.WORK, plan_path, PLAN_TITLE, ["@" + name], say, warn=warn,
                     header=[("term", str(term))], body=intro + "\n\n" + steps, check=check)
             except VCharonError as e:
                 if e.code != "too_big":
                     raise
                 (entry_id, _), _ = membership.post_into(
-                    own, name, kinds.WORK, plan_path, PLAN_TITLE, ["@" + name], say,
+                    own, name, kinds.WORK, plan_path, PLAN_TITLE, ["@" + name], say, warn=warn,
                     header=[("term", str(term))], check=check,
                     body=intro + " too big to quote here; it is in %s/%s"
                     % (before, entries.STEPS_FILE))
+            plan_entry_id = entry_id
             say("  posted %s %s into %s, to @%s"
                 % (PLAN_TITLE, entry_id, entries.STEPS_FILE, name))
         if not _has_entry(own, name, entries.LEADER_TITLE, term):
@@ -251,15 +285,33 @@ def _take_steps(args, cfg, record, log, say, mode, taken):
             to = [entries.ALL] + ["@" + m for m in older]
             (entry_id, _), _ = membership.post_into(
                 own, name, kinds.WORK, os.path.join(own, entries.RESULTS_FILE),
-                entries.LEADER_TITLE, to, say, header=[("term", str(term))], check=check,
+                entries.LEADER_TITLE, to, say, warn=warn, header=[("term", str(term))], check=check,
                 body="%s leads %s now (term %d, after %s): send reports, DONE and requests to "
                 "@%s." % (name, channel, term, after, name))
+            leader_entry_id = entry_id
             say("  posted %s %s into %s, to %s"
                 % (entries.LEADER_TITLE, entry_id, entries.RESULTS_FILE, " ".join(to)))
         if record["ssh"] is not None:
             # the server has the charter already: the lead is taken; the entries wait
-            post_mod.send_post(channel, record, membership.member_flags(record))
-    say(client_env.runnable(LEAD_NEXT % (channel, term, channel,
-                                       membership.name_flags(channel, name))))
+            sent, send_warns = post_mod.send_post(channel, record, membership.member_flags(record),
+                                                  quiet=as_json)
+            warnings.extend(send_warns)
+    next_line = client_env.runnable(LEAD_NEXT % (channel, term, channel,
+                                                 membership.name_flags(channel, name)))
+    say(next_line)
     say("OK  you lead %s (term %d)" % (channel, term))
+    if as_json:
+        return run.emit_json({
+            "ok": True,
+            "action": "take",
+            "channel": channel,
+            "name": name,
+            "term": term,
+            "mode": mode,
+            "plan_entry_id": plan_entry_id,
+            "leader_entry_id": leader_entry_id,
+            "sent": sent,
+            "warnings": warnings,
+            "next": [next_line.strip().removeprefix("next: ")],
+        })
     return 0

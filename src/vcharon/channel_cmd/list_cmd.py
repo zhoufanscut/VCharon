@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import json
 import os
-import sys
 
-from .. import channels, charter, client_env, entries, membership, pathrules
+from .. import channels, charter, client_env, entries, membership, pathrules, proto
 from .. import kind as kinds
 from ..proto import VCharonError, shown_hint
 
@@ -80,7 +78,7 @@ def _filter_listing(listing, wanted):
             "others": []}
 
 
-def run_list(args, cfg, log, say):
+def run_list(args, cfg, log, say, run):
     """vcharon list [C ...] (--server ALIAS | --local) [--home | --shared] [--json]."""
     selected = list(dict.fromkeys(args.channels))
     for channel in selected:
@@ -94,19 +92,18 @@ def run_list(args, cfg, log, say):
     if args.json:
         root = "shared" if args.shared else "home" if args.home else "both"
         if args.shared:
-            doc = {"server": server.ssh, "root": root, "channels": None, "others": None,
-                   "shared": {k: v for k, v in list_json(server, filtered[0][1]).items()
-                              if k != "server"}}
+            doc = {"ok": True, "server": server.ssh, "root": root, "channels": None,
+                   "others": None, "shared": {k: v for k, v in
+                                              list_json(server, filtered[0][1]).items()
+                                              if k != "server"}}
         else:
-            doc = list_json(server, filtered[0][1])
+            doc = dict(ok=True, **list_json(server, filtered[0][1]))
             doc["root"] = root
             doc["shared"] = None if len(filtered) < 2 else {
                 k: v for k, v in list_json(server, filtered[1][1]).items() if k != "server"}
             if problem is not None:
                 doc["shared"] = {"error": _error_json(problem)}
-        print(json.dumps(doc, ensure_ascii=False))
-        sys.stdout.flush()
-        return 0
+        return run.emit_json(doc)
     # the ages are of headings' times, which are local with no zone
     now = datetime.datetime.now()  # noqa: DTZ005
     for i, (one, listing) in enumerate(filtered):
@@ -131,8 +128,8 @@ def _shared_note(server, e):
 
 def _error_json(e):
     """An error as --json carries one in place of a result: {"code", "message", "fix"}."""
-    return {"code": e.code, "message": e.message,
-            "fix": None if e.hint is None else shown_hint(e.hint)}
+    return {"code": e.code, "message": proto._printable(e.message),
+            "fix": None if e.hint is None else proto._printable(str(e.hint))}
 
 
 def _say_listing(listing, say, now):
@@ -254,7 +251,8 @@ def _count(ch, key, name):
 
 
 def list_json(server, listing):
-    """vcharon list --json: {"server", "channels", "others"}. "server" is the alias, or null
+    """vcharon list --json body: {"server", "channels", "others"} (run_list adds "schema": 1,
+    "ok": true, "root", and "shared"). "server" is the alias, or null
     for --local; each channel is {"name", "kind", "leader", "term", "leaders", "founder",
     "members", "member_info", "newest", "created", "bytes", "strays", "format", "limits"}:
     "kind" is "work" or "lobby" (null for a format or kind this vcharon can't use), "leader" is
@@ -288,10 +286,11 @@ def list_json(server, listing):
                     "newest": entries.minute_stamp(newest) if isinstance(newest, (int, float))
                     else None,
                     "created": _created(ch), "bytes": _bytes_of(ch),
-                    "strays": list(ch.get("strays", [])), "format": _format_of(ch),
-                    "limits": _limits_of(ch)})
+                    "strays": [proto._printable(s) for s in ch.get("strays", [])],
+                    "format": _format_of(ch), "limits": _limits_of(ch)})
     return {"server": server.ssh, "channels": out,
-            "others": [{"name": o["name"], "why": o["why"]} for o in listing["others"]]}
+            "others": [{"name": proto._printable(o["name"]), "why": proto._printable(o["why"])}
+                       for o in listing["others"]]}
 
 
 def days_text(days):
@@ -373,11 +372,12 @@ def _record_or_none(channel, name):
         return None
 
 
-def run_prune(args, cfg, log, say):
+def run_prune(args, cfg, log, say, run):
     """vcharon prune [--yes]: the members idle over --days, each to remove or
     kept with why; with --yes each removal is channel.prune's, which checks again at the
     server. Without --yes nothing changes. A removal that fails doesn't stop the others; the
-    first failure is raised at the end (exit 1), after the lines or the --json object. On a
+    first failure is raised at the end (exit 1); under --json, one schema-1 object merges
+    "ok": false, "error", "message" and "fix" with empty stderr. On a
     Linux server the shared root's members too, as a group of their own, as list shows them
     (--json's "shared": {"members", "idle_channels"}, or null; a shared folder that fails its
     checks is a note, and "shared": {"error"}, as in list: membership.shared_listing). --home:
@@ -403,7 +403,7 @@ def run_prune(args, cfg, log, say):
                 failed = failed or got
             groups.append((one, plan, whole, listing))
     if args.json:
-        doc = {"server": server.ssh, "days": days, "yes": bool(args.yes),
+        doc = {"ok": failed is None, "server": server.ssh, "days": days, "yes": bool(args.yes),
                "root": "shared" if args.shared else "home" if args.home else "both",
                "members": groups[0][1], "idle_channels": groups[0][2], "shared": None}
         if args.shared:
@@ -413,8 +413,12 @@ def run_prune(args, cfg, log, say):
             doc["shared"] = {"members": groups[1][1], "idle_channels": groups[1][2]}
         if problem is not None:
             doc["shared"] = {"error": _error_json(problem)}
-        print(json.dumps(doc, ensure_ascii=False))
-        sys.stdout.flush()
+        if failed is not None:
+            doc["error"] = failed.code
+            doc["message"] = proto._printable(failed.message)
+            doc["fix"] = (None if not failed.hint
+                          else proto._printable(client_env.runnable(str(failed.hint))))
+        run.emit_json(doc)
     else:
         for i, (one, plan, whole, listing) in enumerate(groups):
             # the shared root's group whenever list shows it (run_list), so its "none" says
@@ -454,7 +458,7 @@ def _prune_idle(server, plan, items, days):
         except VCharonError as e:
             if e.code == "protocol":
                 raise
-            one["action"], one["why"] = "failed", "%s: %s" % (e.code, e.message)
+            one["action"], one["why"] = "failed", proto._printable("%s: %s" % (e.code, e.message))
             failed = failed or e
             # it may be renamed already, so its copies go with the members' next downs
             budgets[one["channel"]] = max(0, budget - items[key])

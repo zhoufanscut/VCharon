@@ -439,9 +439,16 @@ class IdentityFlagsTest(FakeSshCase):
                 self.assertEqual(args.command, "update")
                 self.assertEqual(args.check, "--check" in argv)
                 self.assertEqual(args.json, "--json" in argv)
-        for argv in (["--json", "read", "myapp"], ["--json", "list", "--local"],
-                     ["--json", "prune", "--local"], ["--json", "doctor"],
-                     ["--json", "whoami", "myapp"]):
+        for argv in (["--json", "setup"], ["--json", "doctor"], ["--json", "ping", "dev"],
+                     ["--json", "list", "--local"], ["--json", "prune", "--local"],
+                     ["--json", "create", "c", "--local"], ["--json", "join", "c", "--local"],
+                     ["--json", "leave", "c"], ["--json", "close", "c"],
+                     ["--json", "lead", "offer", "c", "@a"],
+                     ["lead", "--json", "offer", "c", "@a"],
+                     ["--json", "lead", "take", "c"], ["lead", "--json", "take", "c"],
+                     ["--json", "whoami", "myapp"],
+                     ["--json", "post", "c", "--to", "@a", "--title", "t", "--body", "b"],
+                     ["--json", "read", "myapp"], ["--json", "unwatch", "c"]):
             with self.subTest(argv=" ".join(argv)):
                 args = self.parsed(argv)
                 self.assertTrue(args.json)
@@ -556,6 +563,173 @@ class IdentityFlagsTest(FakeSshCase):
         self.assertEqual(code, 3)
         self.assertEqual(err.splitlines()[1], "  fix: " + client_env.runnable(
             cli.UNWATCH_MIGRATION_HINT % client_env.quote_command(["foo;bar"])))
+
+
+class JsonContractTest(FakeSshCase):
+    """Uniform schema-1 --json contract: single object on stdout, empty stderr, errors,
+    Ctrl-C, text-only refusal, token-aware detection, and ping --json."""
+
+    def json_err(self, *argv, code=3):
+        got, out, err = self.run_cli(*argv)
+        self.assertEqual((got, err), (code, ""), "argv=%r out=%r err=%r" % (argv, out, err))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        doc = json.loads(lines[0])
+        self.assertEqual((doc["schema"], doc["ok"]), (1, False))
+        self.assertIsInstance(doc["error"], str)
+        self.assertIsInstance(doc["message"], str)
+        self.assertIn("fix", doc)
+        return doc
+
+    def test_usage_and_migration_errors_emit_json(self):
+        for argv in (
+                ["--json"], ["bogus", "--json"], ["--json", "bogus"],
+                ["read", "c", "--json", "--bogus"], ["-vx", "read", "c", "--json"],
+                ["lead", "--json"], ["--json", "skill"], ["--json", "lead", "offer"],
+                ["--update", "--json"], ["--json", "--update"],
+                ["list", "--local", "--remove-idle", "--json"],
+                ["watch", "myapp", "--stop", "--json"],
+                ["post", "myapp", "--to", "@a", "--title", "t", "--file", "X.md", "--json"],
+                ["lead", "myapp", "--json"],
+                ["doctor", "devbox", "--json"],
+                ["ping", "--server", "devbox", "--json"]):
+            with self.subTest(argv=argv):
+                doc = self.json_err(*argv, code=3)
+                self.assertEqual(doc["error"], "config")
+                self.assertTrue(doc["fix"])
+        # watch --stop --json still produces the unwatch migration hint (not text-only refusal)
+        doc = self.json_err("watch", "myapp", "--stop", "--json", code=3)
+        self.assertEqual(doc["message"], "--stop moved to the unwatch command")
+
+    def test_text_only_verbs_refuse_json_with_json_envelope(self):
+        for argv, label in (
+                (["watch", "myapp", "--json"], "watch"),
+                (["--json", "watch", "myapp"], "watch"),
+                (["sync", "myapp", "--json"], "sync"),
+                (["guide", "--json"], "guide"),
+                (["key", "devbox", "--json"], "key"),
+                (["skill", "install", "--json"], "skill install"),
+                (["--json", "skill", "install"], "skill install"),
+                (["skill", "--json", "install"], "skill install")):
+            with self.subTest(argv=argv):
+                doc = self.json_err(*argv, code=3)
+                self.assertEqual((doc["error"], doc["message"], doc["fix"]),
+                                 ("config", "--json is not supported by %s" % label,
+                                  "leave out --json"))
+
+    def test_token_aware_non_triggers_and_help_stay_plain_text(self):
+        # --json as an option value (including before a verb or between parent and sub-action)
+        # or after '--' must NEVER trigger JSON mode
+        for argv in (
+                ["post", "c", "--to", "@a", "--title", "--json", "--body", "hi"],
+                ["post", "c", "--to", "@a", "--title=--json", "--body", "hi"],
+                ["post", "c", "--to", "@a", "--title", "hi", "--body", "--json"],
+                ["doctor", "--server", "--json"],
+                ["--project", "--json"],
+                ["--project", "--json", "read", "c"],
+                ["--role", "--json", "read", "c"],
+                ["--project", "--json", "watch", "c"],
+                ["lead", "--project", "--json", "take", "c"],
+                ["skill", "--project", "--json", "install"],
+                ["lead", "--project", "--json"],
+                ["lead", "--project", "--", "--json"],
+                ["bogus", "--project", "--json"],
+                ["bogus", "--project", "--", "--json"],
+                ["read", "--project", "--", "--json", "c"],
+                ["post", "c", "--title", "--", "--json", "--body", "b"],
+                ["--update", "--project", "--json"],
+                ["--update", "--project", "--", "--json"],
+                ["watch", "c", "--", "--json"],
+                ["skill", "install", "--", "--json"]):
+            with self.subTest(non_trigger=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "", out)
+                self.assertTrue(err.startswith("ERROR "), err)
+        # --help / -h / --version always stay plain text and leave run.json_mode False
+        for argv, needle in (
+                (["--json", "--help"], "usage: vcharon"),
+                (["--help", "--json"], "usage: vcharon"),
+                (["--json", "--version"], VERSION),
+                (["--version", "--json"], VERSION),
+                (["read", "c", "--json", "--help"], "usage: vcharon read"),
+                (["watch", "c", "--json", "--help"], "usage: vcharon watch"),
+                (["skill", "install", "--json", "--help"], "usage: vcharon skill install"),
+                (["skill", "--json", "--help", "install"], "usage: vcharon skill"),
+                (["lead", "--json", "--help"], "usage: vcharon lead"),
+                (["lead", "--json", "--help", "offer"], "usage: vcharon lead")):
+            with self.subTest(plain=argv):
+                run = command.Run()
+                cli._preprocess_argv(argv, cli._parser(), run)
+                self.assertFalse(run.json_mode)
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, err), (0, ""), out + err)
+                self.assertIn(needle, out)
+
+    def test_internal_error_and_surrogates_in_json(self):
+        with mock.patch.object(ssh.Session, "echo", side_effect=RuntimeError("bad \udce2 path")):
+            doc = self.json_err("ping", "fake-dest", "--json", code=1)
+        self.assertEqual(doc["error"], "internal")
+        self.assertEqual(doc["fix"], "this is a bug in vcharon; see the log")
+        self.assertIn("log", doc)
+        # lone surrogate sanitized so JSON encodes cleanly as UTF-8
+        json.dumps(doc, ensure_ascii=False).encode("utf-8")
+
+    @unittest.skipUnless(os.name == "posix", "sends SIGINT")
+    def test_ctrl_c_in_json_mode_exits_130_with_single_json_object(self):
+        os.environ["FAKE_SSH_STALL"] = "30"
+        script = ("import signal, sys\n"
+                  "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+                  "sys.path[:0] = [%r]\n"
+                  "from vcharon import cli, ssh\n"
+                  "ssh.ssh_prefix = lambda settings: [sys.executable, %r]\n"
+                  "sys.exit(cli.main(['ping', 'fake-dest', '--json']))\n"
+                  % (VCHARON_DIR, FAKE_SSH))
+        proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True)
+        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, err), (130, ""), out + err)
+        self.assertEqual(json.loads(out), {
+            "schema": 1, "ok": False, "error": "interrupted",
+            "message": "interrupted", "fix": None})
+
+    def test_ping_json_and_warnings(self):
+        raw_id = "11223344556677889900aabbccddeeff"
+        os.environ["VCHARON_TEST_MACHINE_ID"] = raw_id
+        code, out, err = self.run_cli("ping", "fake-dest", "--json", "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), [
+            "bundle_sent", "connect_seconds", "distro", "echo_bytes", "echo_seconds", "home",
+            "machine", "ok", "os", "protocol", "python", "schema", "server", "total_seconds",
+            "user", "version", "warnings"])
+        self.assertEqual((doc["schema"], doc["ok"], doc["server"], doc["version"],
+                          doc["echo_bytes"], doc["warnings"]),
+                         (1, True, "fake-dest", VERSION, 256 + (1 << 20), []))
+        # machine id is hashed, never raw
+        self.assertEqual(doc["machine"], client_env.shown_machine(raw_id))
+        self.assertNotIn(raw_id, out)
+        # warnings: untested distro, missing machine id, shell junk output
+        os.environ["FAKE_SSH_JUNK_B64"] = "aGVsbG8K"
+        with (with_helper(NO_MACHINE),
+              mock.patch.object(client_env, "distro_warning", return_value="untested OS")):
+            code, out, err = self.run_cli("ping", "fake-dest", "--json")
+        del os.environ["FAKE_SSH_JUNK_B64"]
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertIsNone(doc["machine"])
+        self.assertEqual([w["code"] for w in doc["warnings"]],
+                         ["untested_distro", "no_machine_id", "shell_output"])
+        # connection failure under --json: exit 4, JSON envelope with tail and log, empty stderr
+        os.environ["FAKE_SSH_EXIT"] = "255"
+        os.environ["FAKE_SSH_STDERR"] = "Permission denied (publickey)."
+        doc = self.json_err("ping", "fake-dest", "--json", code=4)
+        self.assertEqual(doc["error"], "connect")
+        self.assertIn("Permission denied (publickey).", doc["tail"])
+        self.assertIn("log", doc)
 
 
 class ShowErrorTest(unittest.TestCase):

@@ -344,8 +344,9 @@ class RemoveIdleTest(ChannelCase):
         # a shared root of this test's own: the suite's may hold another test's channels
         os.environ["VCHARON_SHARED_ROOT"] = os.path.realpath(os.path.join(self.tmp, "shared"))
         doc = json.loads("\n".join(self.lines("--local", "--json", "--days", "19")))
-        self.assertEqual(sorted(doc), ["days", "idle_channels", "members", "root", "server",
-                                       "shared", "yes"])
+        self.assertEqual(sorted(doc), ["days", "idle_channels", "members", "ok", "root", "schema",
+                                       "server", "shared", "yes"])
+        self.assertEqual((doc["schema"], doc["ok"]), (1, True))
         self.assertEqual((doc["server"], doc["days"], doc["yes"], doc["root"],
                           doc["idle_channels"]), (None, 19, False, "both", []))
         # this machine's shared root, with nothing in it (on Linux; none elsewhere)
@@ -405,8 +406,8 @@ class RemoveIdleTest(ChannelCase):
                     "  channels: game, docs",
                     "  none"])
         self.assertEqual(json.loads("\n".join(self.lines(*flags, "--json"))), {
-            "server": None, "days": 21, "yes": False, "root": "home", "members": [],
-            "idle_channels": [], "shared": None})
+            "schema": 1, "ok": True, "server": None, "days": 21, "yes": False, "root": "home",
+            "members": [], "idle_channels": [], "shared": None})
         self.assertEqual(read_tree(self.root), before)
 
     def test_named_channels_only_and_one_unknown(self):
@@ -427,8 +428,8 @@ class RemoveIdleTest(ChannelCase):
         # duplicate channel names are deduplicated
         self.assertEqual(self.lines("--local", "docs", "docs"), only)
         selected = json.loads("\n".join(self.lines("--local", "--home", "docs", "--json")))
-        self.assertEqual(sorted(selected), ["days", "idle_channels", "members", "root",
-                                           "server", "shared", "yes"])
+        self.assertEqual(sorted(selected), ["days", "idle_channels", "members", "ok", "root",
+                                            "schema", "server", "shared", "yes"])
         self.assertEqual([(m["channel"], m["name"], m["action"])
                           for m in selected["members"]], [("docs", "linux-web", "remove")])
         self.assertEqual(read_tree(self.root), before)

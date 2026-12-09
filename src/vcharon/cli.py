@@ -26,6 +26,7 @@ from . import (
     pathrules,
     plan,
     platform,
+    proto,
     skill,
     ssh,
     sync,
@@ -181,6 +182,7 @@ def _parser():
                "vcharon setup --box laptop")
     one.add_argument("--box", metavar="NAME", help="this machine's part of every member name, "
                      "at most %d of a-z0-9_- (default: the OS: mac, win, linux)" % config.BOX_MAX)
+    as_json(one)
     ignored(one)
     key = verb("key", "unlock an ssh key into this OS's agent or keychain, so runs stop failing "
                "after a reboot", "vcharon key devbox")
@@ -197,6 +199,7 @@ def _parser():
     ping = verb("ping", "connect, echo 1 MiB, check the server's Python", "vcharon ping devbox")
     ping.add_argument("dest", metavar="ALIAS", help="an ~/.ssh/config alias, user@host, or "
                       "ssh://user@host:port")
+    as_json(ping)
     ignored(ping)
     upd = verb("update", "update this binary from GitHub releases, asking first (your user's "
                "only; agents may run --check)", "vcharon update --check")
@@ -252,6 +255,7 @@ def _parser():
         low, high = charter.BOUNDS[key]
         one.add_argument(flag, dest=key, metavar="N", type=_number(low, high, what),
                          help="%s; %d to %d" % (default, low, high))
+    as_json(one)
     one = verb("join", "join a channel as a member", "vcharon join myapp --server devbox")
     channel(one)
     where(one)
@@ -263,10 +267,12 @@ def _parser():
     one.add_argument("--takeover", action="store_true", help="with --rejoin: take the folder "
                      "though another machine's id holds it; only when the user confirms this "
                      "is that machine")
+    as_json(one)
     one = verb("leave", "leave a channel (a member; a work channel's leader closes it)",
                "vcharon leave myapp")
     channel(one)
     ident(one)
+    as_json(one)
     one = verb("close", "close and delete a work channel (its leader only)",
                "vcharon close myapp")
     channel(one)
@@ -274,6 +280,7 @@ def _parser():
                      "every member's folder; only on your user's word (ignored in a work "
                      "channel)")
     ident(one)
+    as_json(one)
     _lead, lead_actions = parent_verb("lead", "offer or take the lead of a work channel",
                                       "vcharon lead offer myapp @mac-web")
     one = subverb(lead_actions, "offer", "the leader only: offer the lead to a member",
@@ -284,6 +291,7 @@ def _parser():
     one.add_argument("target", metavar="@NAME",
                      help="the member to offer the lead to (@NAME or NAME)")
     ident(one)
+    as_json(one)
     one = subverb(lead_actions, "take", "take the lead of a work channel (on an offer, or --gone)",
                   "Take the lead of a work channel on the leader's offer naming you, or with "
                   "--gone once the leader has been inactive %d min (only on your user's word)."
@@ -294,6 +302,7 @@ def _parser():
                      "only on your user's word, and only once the leader has been inactive %d "
                      "min" % (channels.GONE_AFTER // 60))
     ident(one)
+    as_json(one)
     one = verb("whoami", "your name, folder, local or remote, server; without C, every "
                "channel you joined from this project", "vcharon whoami myapp --json")
     one.add_argument("channel", metavar="C", nargs="?", help="the channel's name")
@@ -326,6 +335,7 @@ def _parser():
     one.add_argument("--no-sync", action="store_true", help="a remote member: don't send the "
                      "entry to the server now; your watcher or the next sync sends it")
     ident(one)
+    as_json(one)
     one = verb("read", "every member's entries, in one order; with IDs, just those entries, "
                "whole", "vcharon read myapp mac-myapp#3")
     channel(one)
@@ -373,6 +383,7 @@ def _parser():
                "vcharon unwatch myapp")
     channel(one)
     ident(one)
+    as_json(one)
     one = verb("sync", "a remote member: push your folder, pull the others'",
                "vcharon sync myapp --full")
     channel(one)
@@ -441,12 +452,24 @@ def _subparsers_of(parser):
     return {}
 
 
+def _all_flags_of(parser):
+    flags = set()
+    for action in parser._actions:
+        flags.update(action.option_strings)
+    return flags
+
+
 def _value_flags_of(parser):
     flags = set()
     for action in parser._actions:
         if action.option_strings and action.nargs != 0:
             flags.update(action.option_strings)
     return flags
+
+
+def _set_json_mode(run, value):
+    if run is not None:
+        run.json_mode = bool(value)
 
 
 def _take_hoistable(words, start):
@@ -473,6 +496,10 @@ def _take_hoistable(words, start):
                 i += 2
                 continue
             kept.append(word)
+            if i + 1 < len(words) and words[i + 1] not in ("-h", "--help", "--version", "--"):
+                kept.append(words[i + 1])
+                i += 2
+                continue
             i += 1
             continue
         kept.append(word)
@@ -506,7 +533,7 @@ def _scan_verb_tokens(tokens, value_flags):
                 options.append((name, val))
                 i += 1
                 continue
-            if tok in value_flags and i + 1 < len(tokens):
+            if tok in value_flags and i + 1 < len(tokens) and tokens[i + 1] != "--":
                 options.append((tok, tokens[i + 1]))
                 i += 2
                 continue
@@ -514,7 +541,7 @@ def _scan_verb_tokens(tokens, value_flags):
             i += 1
             continue
         if tok.startswith("-") and len(tok) > 1:
-            if tok in value_flags and i + 1 < len(tokens):
+            if tok in value_flags and i + 1 < len(tokens) and tokens[i + 1] != "--":
                 options.append((tok, tokens[i + 1]))
                 i += 2
                 continue
@@ -526,10 +553,12 @@ def _scan_verb_tokens(tokens, value_flags):
     return has_help, options, positionals
 
 
-def _check_migration(verb, subparser, tail):
+def _check_migration(verb, subparser, tail, scanned=None):
     """Targeted exit-3 migration hints for removed 0.10.0 spellings and server-alias slips,
     run on normalized tokens before argparse and LISTS_AROUND_FLAGS."""
-    has_help, options, positionals = _scan_verb_tokens(tail, _value_flags_of(subparser))
+    has_help, options, positionals = (
+        scanned if scanned is not None
+        else _scan_verb_tokens(tail, _value_flags_of(subparser)))
     if has_help:
         return
     flags = {flag for flag, _ in options}
@@ -557,33 +586,60 @@ def _check_migration(verb, subparser, tail):
                      if target else PING_HELP_HINT)
 
 
-def _preprocess_argv(words, parser):
+def _preprocess_argv(words, parser, run=None):
     """Hoists global flags (-v/--verbose, --json, --project, --role) before a verb or between
-    a parent verb and its sub-action, and catches removed 0.10.0 spellings before argparse."""
+    a parent verb and its sub-action, enables run.json_mode when --json appears in option
+    position (outside --help/--version and option values), catches removed 0.10.0 spellings,
+    and refuses --json on text-only verbs with a JSON error envelope."""
     kept_lead, hoisted_lead, idx = _take_hoistable(words, 0)
     lead_help = "-h" in kept_lead or "--help" in kept_lead
-    if "--update" in kept_lead and not lead_help:
-        raise _usage("--update is now a command: vcharon update",
-                     "use vcharon update (or vcharon update --check)")
+    lead_ver = "--version" in kept_lead
+    lead_json = "--json" in hoisted_lead
+    if "--update" in kept_lead and not lead_help and not lead_ver:
+        tail_help, tail_opts, _ = _scan_verb_tokens(words[idx:], HOIST_VALUE)
+        if not tail_help and (lead_json or ("--json", None) in tail_opts):
+            _set_json_mode(run, True)
+        if not tail_help:
+            raise _usage("--update is now a command: vcharon update",
+                         "use vcharon update (or vcharon update --check)")
     if idx >= len(words) or words[idx] == "--":
         if lead_help and hoisted_lead and all(t in ("-h", "--help") for t in kept_lead):
             return ["--help"]
+        if lead_json and not lead_help and not lead_ver:
+            _set_json_mode(run, True)
         return words
     verb = words[idx]
     commands_map = _subparsers_of(parser)
     if verb not in commands_map:
+        tail_help, tail_opts, _ = _scan_verb_tokens(words[idx + 1:], HOIST_VALUE)
+        if (not lead_help and not lead_ver and not tail_help
+                and (lead_json or ("--json", None) in tail_opts)):
+            _set_json_mode(run, True)
         return words
     subparser = commands_map[verb]
     actions_map = _subparsers_of(subparser)
     if actions_map:
         kept_mid, hoisted_mid, act_idx = _take_hoistable(words, idx + 1)
         has_action = act_idx < len(words) and words[act_idx] in actions_map
+        mid_json = "--json" in hoisted_mid
         if has_action:
             action = words[act_idx]
-            return (kept_lead + [verb] + kept_mid + [action] + hoisted_lead + hoisted_mid
-                    + words[act_idx + 1:])
-        tail_help, _, _ = _scan_verb_tokens(words[idx + 1:], set())
+            leaf = actions_map[action]
+            tail = hoisted_lead + hoisted_mid + words[act_idx + 1:]
+            mid_help = "-h" in kept_mid or "--help" in kept_mid
+            tail_help, tail_opts, _ = _scan_verb_tokens(tail, _value_flags_of(leaf))
+            wants_json = ("--json", None) in tail_opts
+            if wants_json and not lead_help and not lead_ver and not mid_help and not tail_help:
+                _set_json_mode(run, True)
+                if not kept_lead and not kept_mid and "--json" not in _all_flags_of(leaf):
+                    raise _usage("--json is not supported by %s %s" % (verb, action),
+                                 "leave out --json")
+            return kept_lead + [verb] + kept_mid + [action] + tail
+        tail_help, tail_opts, _ = _scan_verb_tokens(words[idx + 1:], HOIST_VALUE)
         mid_help = lead_help or tail_help
+        wants_json = lead_json or mid_json or ("--json", None) in tail_opts
+        if wants_json and not mid_help and not lead_ver:
+            _set_json_mode(run, True)
         if verb == "lead" and not kept_lead and not mid_help:
             mid_flags = {tok.partition("=")[0] for tok in kept_mid}
             if ("--to" in mid_flags or "--gone" in mid_flags
@@ -594,9 +650,16 @@ def _preprocess_argv(words, parser):
         if not kept_lead and (hoisted_lead or hoisted_mid):
             return [verb] + kept_mid + words[act_idx:]
         return words
-    normalized = kept_lead + [verb] + hoisted_lead + words[idx + 1:]
-    if not kept_lead:
-        _check_migration(verb, subparser, normalized[1:])
+    tail = hoisted_lead + words[idx + 1:]
+    normalized = kept_lead + [verb] + tail
+    tail_help, tail_opts, positionals = _scan_verb_tokens(tail, _value_flags_of(subparser))
+    wants_json = ("--json", None) in tail_opts
+    if wants_json and not lead_help and not lead_ver and not tail_help:
+        _set_json_mode(run, True)
+    if not kept_lead and not lead_help and not lead_ver:
+        _check_migration(verb, subparser, tail, scanned=(tail_help, tail_opts, positionals))
+        if wants_json and not tail_help and "--json" not in _all_flags_of(subparser):
+            raise _usage("--json is not supported by %s" % verb, "leave out --json")
     return normalized
 
 
@@ -604,7 +667,7 @@ def _main(argv, run):
     def dispatch():
         words = sys.argv[1:] if argv is None else list(argv)
         parser = _parser()
-        words = _preprocess_argv(words, parser)
+        words = _preprocess_argv(words, parser, run)
         try:
             args, extra = parser.parse_known_args(words)
         except SystemExit as e:
@@ -721,22 +784,53 @@ def _unwatch(args, run):
         print("asked the watcher of %s in %s to stop; waiting up to %d s"
               % (name, channel, stop_mod.STOP_TIMEOUT), flush=True)
 
-    got = stop_mod.ask_stop(snapshot, asked=asked)
+    got = stop_mod.ask_stop(snapshot, asked=None if args.json else asked)
     if got is None:
+        if args.json:
+            return run.emit_json({
+                "ok": True,
+                "channel": channel,
+                "name": name,
+                "running": False,
+                "stopped": False,
+                "taken": False,
+                "pid": None,
+            })
         print("no watcher of %s in %s runs on this machine" % (name, channel))
         return 0
     pid, stopped, taken = got
     # the PID its lock named, when it wrote one (DESIGN, "Lock")
     held_by = " (PID %d)" % pid if pid else ""
     if stopped:
+        if args.json:
+            return run.emit_json({
+                "ok": True,
+                "channel": channel,
+                "name": name,
+                "running": True,
+                "stopped": True,
+                "taken": bool(taken),
+                "pid": pid,
+            })
         # its lock is free either way; only a watcher that took the request was stopped by it
         print("the watcher of %s in %s stopped%s" % (name, channel, held_by) if taken
               else stop_mod.STOP_NOT_TAKEN + held_by)
         return 0
-    raise channels.refused(
+    err = channels.refused(
         "the watcher of %s in %s didn't stop within %d s (%s.lock is still held)%s"
         % (name, channel, stop_mod.STOP_TIMEOUT, snapshot, held_by),
         stop_mod.STOP_FIX % (channel, " ".join(flags)))
+    if args.json:
+        run.emit_json(dict(
+            run.error_doc(err),
+            channel=channel,
+            name=name,
+            running=True,
+            stopped=False,
+            taken=False,
+            pid=pid,
+        ))
+    raise err
 
 
 def _watch_member(args, run, say, out):
@@ -888,14 +982,27 @@ def _setup(args, run):
     box in it. Prints the box this machine uses and where the config is. Never prompts."""
     wrote = config.setup_file(args.box)
     cfg = load_config()
+    notes = []
+    if args.box is None and cfg.box is None:
+        notes.append(client_env.runnable(
+            "to name this machine otherwise (laptop, a name each of your machines has its own "
+            "of): vcharon setup --box NAME"))
+    if args.box is not None and membership.records():
+        notes.append("your channels keep the names you joined with")
+    if args.json:
+        return run.emit_json({
+            "ok": True,
+            "config": cfg.path,
+            "written": bool(wrote),
+            "box": cfg.box_name,
+            "box_source": cfg.box_source,
+            "notes": notes,
+        })
     say("vcharon: setup")
     say("  config   %s%s" % (platform.tilde(cfg.path), " (written)" if wrote else ""))
     say("  box      %s" % platform.tilde_text(cfg.box_text()))
-    if args.box is None and cfg.box is None:
-        say(client_env.runnable("  note: to name this machine otherwise (laptop, a name each "
-                              "of your machines has its own of): vcharon setup --box NAME"))
-    if args.box is not None and membership.records():
-        say("  note: your channels keep the names you joined with")
+    for note in notes:
+        say("  note: %s" % note)
     say("OK")
     return 0
 
@@ -950,31 +1057,51 @@ def _ping(args, run):
     started = time.monotonic()
     cfg = load_config()
     ssh.check_dest(args.dest)
-    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
+    as_json = bool(args.json)
+    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"),
+                        console=not as_json and args.verbose)
     log.info("vcharon %s ping %s; Python %s (%s) on %s; config %s%s"
              % (VERSION, args.dest, platform.python_version(), sys.executable,
                 platform.os_name(), cfg.path, "" if cfg.exists else " (missing: defaults)"))
-    say("vcharon: ping %s" % args.dest)
+
+    def out(line):
+        if not as_json:
+            say(line)
+
+    out("vcharon: ping %s" % args.dest)
+    warnings = []
     with ssh.Session(cfg.settings, args.dest, log) as session:
         hello = session.open()
-        say("  helper   vcharon %s, protocol %s, Python %s"
+        out("  helper   vcharon %s, protocol %s, Python %s"
             % (hello.get("version"), hello.get("protocol"), hello.get("python")))
-        say("  server   %s, user %s, home %s"
+        out("  server   %s, user %s, home %s"
             % (hello.get("distro") or hello.get("os"), hello.get("user"), hello.get("home")))
         warning = client_env.distro_warning(hello)
         if warning is not None:
             # a warning, never a failure: other servers may work
-            say("  warn     %s" % warning)
+            out("  warn     %s" % warning)
+            warnings.append({"code": "untested_distro", "message": proto._printable(warning),
+                             "fix": None})
         if hello.get("machine"):
             # hashed, as doctor shows this machine's on the server
-            say("  machine  id %s (hashed)" % client_env.shown_machine(hello["machine"]))
+            machine = client_env.shown_machine(hello["machine"])
+            out("  machine  id %s (hashed)" % machine)
         else:
-            say("  machine  none (jobs that keep state won't run)")
-        say("  connect  %.2f s  (ssh start to hello, bundle %s)"
+            machine = None
+            out("  machine  none (jobs that keep state won't run)")
+            warnings.append({"code": "no_machine_id",
+                             "message": "server has no machine id (jobs that keep state won't "
+                                        "run)",
+                             "fix": None})
+        out("  connect  %.2f s  (ssh start to hello, bundle %s)"
             % (session.handshake_seconds, "sent" if session.bundle_sent else "cached"))
         if session.junk_bytes:
-            say("  warn     the server's shell printed %d bytes before vcharon started; see the "
-                "log" % session.junk_bytes)
+            junk_msg = ("the server's shell printed %d bytes before vcharon started; see the log"
+                        % session.junk_bytes)
+            out("  warn     %s" % junk_msg)
+            warnings.append({"code": "shell_output", "message": junk_msg, "fix": None})
+        connect_seconds = session.handshake_seconds
+        bundle_sent = bool(session.bundle_sent)
         data = bytes(range(256)) + os.urandom(1 << 20)
         echo_started = time.monotonic()
         back = session.echo(data)
@@ -984,10 +1111,29 @@ def _ping(args, run):
                                "received, first difference at byte %d"
                                % (len(data), len(back), _first_difference(data, back)),
                                hint="see the log; the connection isn't binary-safe")
-        say("  echo     %d bytes, byte-identical, %.2f s round trip" % (len(data), seconds))
+        out("  echo     %d bytes, byte-identical, %.2f s round trip" % (len(data), seconds))
     total = time.monotonic() - started
     log.info("ping OK in %.1f s" % total)
-    say("OK  (%.1f s)" % total)
+    out("OK  (%.1f s)" % total)
+    if as_json:
+        return run.emit_json({
+            "ok": True,
+            "server": args.dest,
+            "version": hello.get("version"),
+            "protocol": hello.get("protocol"),
+            "python": hello.get("python"),
+            "os": hello.get("os"),
+            "distro": hello.get("distro"),
+            "user": hello.get("user"),
+            "home": hello.get("home"),
+            "machine": machine,
+            "connect_seconds": round(connect_seconds, 3),
+            "bundle_sent": bundle_sent,
+            "echo_bytes": len(data),
+            "echo_seconds": round(seconds, 3),
+            "total_seconds": round(total, 3),
+            "warnings": warnings,
+        })
     return 0
 
 

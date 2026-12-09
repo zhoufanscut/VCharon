@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -136,6 +137,54 @@ class StopTest(WatchCase):
                 code, out, err = self.cli(*flags, verb="unwatch")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("unrecognized arguments: %s" % flags[0], err)
+
+    def test_unwatch_json(self):
+        show_pid(self)
+        # no watcher running
+        code, out, err = self.cli("--json", verb="unwatch")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {
+            "schema": 1, "ok": True, "channel": "mb", "name": "debian",
+            "running": False, "stopped": False, "taken": False, "pid": None})
+        # running watcher stopped: no "asked ..." progress text on stdout, empty stderr
+        lines = []
+        t, got = in_thread(self, lambda: watch.watch_dir(self.tree, "debian", 10,
+                                                         out=lines.append, rounds=3))
+        until_held(self, self.state() + ".lock")
+        with mock.patch.object(stop, "STOP_TIMEOUT", 5):
+            code, out, err = self.cli("--json", verb="unwatch")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+        doc = json.loads(out)
+        self.assertEqual(doc, {
+            "schema": 1, "ok": True, "channel": "mb", "name": "debian",
+            "running": True, "stopped": True, "taken": True, "pid": os.getpid()})
+        t.join(30)
+        self.assertEqual(got, [watch.EXIT_STOPPED])
+        # non-watcher holder releases lock on its own: taken is False
+        lk = snapshot.take_lock(self.state())
+        timer = threading.Timer(0.2, lk.release)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.addCleanup(lk.release)
+        code, out, err = self.cli("--json", verb="unwatch")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {
+            "schema": 1, "ok": True, "channel": "mb", "name": "debian",
+            "running": True, "stopped": True, "taken": False, "pid": os.getpid()})
+        # timeout partial error: single JSON object on stdout, empty stderr, exit 1
+        child, pid = take_in_child(self.state())
+        self.addCleanup(lambda: child.poll() is None and stop_child(child))
+        with mock.patch.object(stop, "STOP_TIMEOUT", 1):
+            code, out, err = self.cli("--json", verb="unwatch")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["channel"], doc["name"],
+                          doc["running"], doc["stopped"], doc["taken"], doc["pid"]),
+                         (1, False, "channel", "mb", "debian", True, False, False, pid))
+        self.assertIn("didn't stop within 1 s", doc["message"])
+        self.assertTrue(doc["fix"])
 
 
 class StopRemoteTest(StreamCase):

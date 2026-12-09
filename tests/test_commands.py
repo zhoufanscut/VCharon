@@ -195,6 +195,7 @@ class WhoamiTest(ChannelCase):
         doc = json.loads(out)
         members = doc.pop("members")
         self.assertEqual(doc, {
+            "schema": 1, "ok": True,
             "channel": "game", "name": "mac-web-b", "project": "web", "role": "b",
             "leader": "laptop-ui", "term": 1, "founder": None, "leads": False,
             "mode": "remote", "server": "fake-dest", "shared": False,
@@ -239,8 +240,9 @@ class WhoamiTest(ChannelCase):
         code, out, err = self.run_cli("whoami", "--json")
         self.assertEqual((code, err), (0, ""))
         doc = json.loads(out)
-        self.assertEqual(sorted(doc), ["box", "box_source", "channels", "name", "project",
-                                       "role"])
+        self.assertEqual(sorted(doc), ["box", "box_source", "channels", "name", "ok", "project",
+                                       "role", "schema"])
+        self.assertEqual((doc["schema"], doc["ok"]), (1, True))
         self.assertEqual((doc["box"], doc["box_source"], doc["project"], doc["role"],
                           doc["name"]), ("mac", "config", "web", None, "mac-web"))
         self.assertEqual([(c["channel"], c["name"]) for c in doc["channels"]],
@@ -261,8 +263,8 @@ class WhoamiTest(ChannelCase):
         with mock.patch.object(client_env, "os_word", return_value="win"):
             doc = json.loads(self.run_cli("whoami", "--json")[1])
             lines = self.run_cli("whoami")[1].splitlines()
-        self.assertEqual(doc, {"box": "win", "box_source": "os", "project": "web",
-                               "role": None, "name": "win-web", "channels": []})
+        self.assertEqual(doc, {"schema": 1, "ok": True, "box": "win", "box_source": "os",
+                               "project": "web", "role": None, "name": "win-web", "channels": []})
         self.assertEqual(lines[1], "  box      win (default, from the OS)")
 
 
@@ -546,6 +548,35 @@ class SetupTest(ChannelCase):
             "ERROR config: vcharon.ini [vcharon] compress"))
         self.assertEqual(self.text(), "[vcharon]\ncompress = maybe\n")
 
+    def test_setup_json(self):
+        with mock.patch.object(client_env, "os_word", return_value="win"):
+            code, out, err = self.run_cli("setup", "--json")
+            self.assertEqual((code, err), (0, ""))
+            doc = json.loads(out)
+            self.assertEqual(sorted(doc), ["box", "box_source", "config", "notes", "ok", "schema",
+                                           "written"])
+            self.assertEqual((doc["schema"], doc["ok"], doc["config"], doc["written"], doc["box"],
+                              doc["box_source"]),
+                             (1, True, self.ini, True, "win", "os"))
+            self.assertEqual(len(doc["notes"]), 1)
+            self.assertIn("setup --box NAME", doc["notes"][0])
+            # second bare run: written is False
+            code, out, err = self.run_cli("setup", "--json")
+            self.assertEqual((code, err), (0, ""))
+            self.assertFalse(json.loads(out)["written"])
+        # setting --box writes config and drops default-box note
+        code, out, err = self.run_cli("setup", "--box", "laptop", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {
+            "schema": 1, "ok": True, "config": self.ini, "written": True,
+            "box": "laptop", "box_source": "config", "notes": []})
+        # invalid box under --json: exit 3, single JSON error object, empty stderr
+        code, out, err = self.run_cli("setup", "--box", "Bad!", "--json")
+        self.assertEqual((code, err), (3, ""))
+        bad = json.loads(out)
+        self.assertEqual((bad["schema"], bad["ok"], bad["error"]), (1, False, "config"))
+        self.assertTrue(bad["fix"])
+
     @unittest.skipUnless(CAN_SYMLINK, "no symlinks here")
     def test_a_symlinked_config_stays_a_link(self):
         # a dotfiles manager's link: the file it points at is written, the link kept
@@ -652,8 +683,10 @@ class ListJsonTest(ChannelCase):
         self.assertEqual((code, err), (0, ""))
         [line] = out.splitlines()
         doc = json.loads(line)
-        self.assertEqual(sorted(doc), ["channels", "others", "root", "server", "shared"])
-        self.assertEqual((doc["server"], doc["root"]), ("fake-dest", "both"))
+        self.assertEqual(sorted(doc), ["channels", "ok", "others", "root", "schema", "server",
+                                       "shared"])
+        self.assertEqual((doc["schema"], doc["ok"], doc["server"], doc["root"]),
+                         (1, True, "fake-dest", "both"))
         # the shared root of the fake server (this box), empty here; none on macOS or Windows
         self.assertEqual(doc["shared"], {"channels": [], "others": []} if fsops.LINUX else None)
         [ch] = doc["channels"]
@@ -687,6 +720,12 @@ class ListJsonTest(ChannelCase):
         # --local: no server
         doc = json.loads(self.run_cli("list", "--local", "--json")[1])
         self.assertEqual(doc["server"], None)
+        # lone surrogates in stray names and unreadable-entry reasons are sanitized for UTF-8 JSON
+        surr_doc = list_cmd.list_json(mock.Mock(ssh=None), {
+            "channels": [{"name": "c", "leaders": [], "members": [], "strays": ["s\udce2"]}],
+            "others": [{"name": "o\udce2", "why": "can't be read: \udce2"}],
+        })
+        json.dumps(surr_doc, ensure_ascii=False).encode("utf-8")
         # one of --server and --local
         self.assertEqual(self.run_cli("list", "--json")[0], 3)
 
@@ -1022,8 +1061,8 @@ HINT_VALUES = {
     ('channel_cmd/join_cmd.py', '_claimed_elsewhere', 0):
         ('vcharon join game --local --rejoin --takeover ' + FLAGS,),
     ('channel_cmd/join_cmd.py', '_claimed_elsewhere.again', 0): ('game', '--server dev', FLAGS),
-    ('channel_cmd/join_cmd.py', '_create_held', 0): ('game', 'game', FLAGS),
-    ('channel_cmd/join_cmd.py', '_join_held', 0): ('game', 'game', FLAGS),
+    ('channel_cmd/join_cmd.py', '_create_held.sync_msg', 0): ('game', 'game', FLAGS),
+    ('channel_cmd/join_cmd.py', '_join_held.sync_msg', 0): ('game', 'game', FLAGS),
     ('channel_cmd/join_cmd.py', '_leader', 0): ('--server dev',),
     ('channel_cmd/lead_cmd.py', 'LEAD_NEXT', 0): ('game', 2, 'game', FLAGS),
     ('channel_cmd/lead_cmd.py', 'LEAD_UNFINISHED', 0): ('game', 2, 'game', FLAGS),
@@ -1034,7 +1073,7 @@ HINT_VALUES = {
     ('channel_cmd/leave_cmd.py', 'CLOSE_UNTOLD_NOTE', 0): ('game',),
     ('channel_cmd/leave_cmd.py', 'LEADER_LEAVE_FIX', 0): ('game',),
     ('channel_cmd/leave_cmd.py', '_close_work', 0): (),
-    ('channel_cmd/leave_cmd.py', '_leave_held', 0): ('game', FLAGS, 'game', FLAGS),
+    ('channel_cmd/leave_cmd.py', '_leave_held.msg', 0): ('game', FLAGS, 'game', FLAGS),
     ('channel_cmd/list_cmd.py', 'OWN_TEXT', 0): ('game', FLAGS),
     ('channel_cmd/list_cmd.py', 'REMOVE_NEXT', 0): ('--server dev --days 30 game',),
     ('channels.py', 'OFFER_HINT', 0): ('laptop-ui', 'game', 'mac-web'),
@@ -1070,7 +1109,7 @@ HINT_VALUES = {
     ('keys.py', '_tool', 1): (),
     ('keys.py', 'needs_terminal', 0): None,  # error message
     ('mailbox/post.py', 'SEND_LATER_HINT', 0): ('game ' + FLAGS,),
-    ('mailbox/post.py', 'send_post.summary', 0): None,  # error message
+    ('mailbox/post.py', 'send_post.summary_shown,summary_whole', 0): None,  # error message
     ('mailbox/read.py', 'READ_FULL_HINT', 0): ('game', '--last 5 ' + FLAGS),
     ('mailbox/read.py', 'READ_MISSING_HINT', 0): ('game', FLAGS),
     ('mailbox/read.py', 'READ_MISSING_SYNC_HINT', 0): ('game', FLAGS, 'game', FLAGS),
@@ -1109,6 +1148,7 @@ HINT_VALUES = {
     ('state.py', 'reset_hint', 0): ('game', 'up', FLAGS, 'game', FLAGS),
     ('sync.py', 'MAILBOX_DELETES_HINT', 0): ('game', FLAGS),
     ('sync.py', 'MAILBOX_DOWN_HINT', 0): ('removes or renames it',),
+    ('sync.py', 'sync_section', 0): None,  # error message
 }
 
 

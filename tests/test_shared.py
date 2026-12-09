@@ -293,13 +293,16 @@ class SharedMoreTest(SharedCase):
 
         def prune(root, *args, **kw):
             if not fsops.in_shared(root):
-                raise VCharonError("io", "the home's removal failed")
+                raise VCharonError("io", "the home's removal failed \udce2")
             return real(root, *args, **kw)
 
         with mock.patch.object(channels, "prune", prune):
             code, out, err = self.channel("prune", "--local", "--yes", "--json")
-        self.assertEqual(code, 1, out + err)
+        self.assertEqual((code, err), (1, ""), out + err)
         doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"]), (1, False, "io"))
+        self.assertIn("the home's removal failed", doc["message"])
+        json.dumps(doc, ensure_ascii=False).encode("utf-8")
         self.assertEqual([(m["name"], m["action"]) for m in doc["members"]],
                          [("linux-web", "failed")])
         self.assertEqual([(m["name"], m["action"]) for m in doc["shared"]["members"]],

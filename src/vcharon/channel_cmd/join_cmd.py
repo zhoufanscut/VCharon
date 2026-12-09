@@ -193,19 +193,68 @@ def create_limits(args):
     return limits
 
 
-def create(args, cfg, name, log, say):
+def create(args, cfg, name, log, say, run=None):
     # the watcher's lock, taken once the claim is made, is held through the sync to the end, as
     # join holds it
     return membership.held_to_the_end(
-        lambda take: _create_held(args, cfg, name, log, say, take), args.channel, name)
+        lambda take: _create_held(args, cfg, name, log, say, take, run), args.channel, name)
 
 
-def _create_held(args, cfg, name, log, say, take):
+def _join_doc(action, channel, name, ident, leader, term, founder, kind_name, server, own, info,
+              synced, entries_list, not_shown, next_items, notes):
+    return {
+        "ok": True,
+        "action": action,
+        "channel": channel,
+        "name": name,
+        "project": ident["project"],
+        "role": ident["role"],
+        "leader": leader,
+        "term": term,
+        "founder": founder,
+        "kind": kind_name,
+        "mode": "local" if server.ssh is None else "remote",
+        "server": server.ssh,
+        "shared": bool(server.shared),
+        "folder": own,
+        "format": info["format"],
+        "limits": dict(info["limits"]),
+        "synced": synced,
+        "entries": entries_list,
+        "not_shown": not_shown,
+        "next": next_items,
+        "notes": notes,
+    }
+
+
+def _emit_join_sync_error(run, code, sync_err, action, channel, name, ident, leader, term, founder,
+                          kind_name, server, own, info, entries_list, not_shown, notes,
+                          fallback_fix=None):
+    err_code, err_msg, err_hint, err_log = sync_err or ("failed", "sync failed", None, None)
+    fix = (proto._printable(client_env.runnable(str(err_hint))) if err_hint
+           else (None if err_code == "interrupted" else fallback_fix))
+    doc = _join_doc(action, channel, name, ident, leader, term, founder, kind_name, server, own,
+                    info, False, entries_list, not_shown, [], notes)
+    doc.update({
+        "ok": False,
+        "error": err_code or "failed",
+        "message": proto._printable(err_msg),
+        "fix": fix,
+    })
+    if err_log:
+        doc["log"] = proto._printable(err_log)
+    run.emit_json(doc)
+    return code
+
+
+def _create_held(args, cfg, name, log, say, take, run):
+    as_json = bool(getattr(args, "json", False))
     channel = args.channel
     section = "%s.%s" % (channel, name)
     info = {"format": charter.WORK_FORMAT, "limits": create_limits(args)}
     record = membership.read_record(channel, name)
     membership.check_record_collision(channel, name, record, args.ident)
+    notes = list(getattr(args, "extra_notes", ()))
     with contextlib.ExitStack() as stack:
         server = membership.connect_server(args, cfg, log, stack, _inherit_shared(args, record))
         membership.need_machine(server)
@@ -220,7 +269,9 @@ def _create_held(args, cfg, name, log, say, take):
                                            % (channel, server.where), "create")
         say("vcharon: create %s  as %s on %s" % (channel, name, server.where))
         if args.project_note is not None:
-            say(args.project_note(undo=not args.has_record))
+            pnote = args.project_note(undo=not args.has_record)
+            say(pnote)
+            notes.append(pnote.strip().removeprefix("note:").strip())
         got = server.claim(channel, name, True)
         made = []
         try:
@@ -243,30 +294,56 @@ def _create_held(args, cfg, name, log, say, take):
             raise
     _forget_version_note(section)
     say("  claimed %s/%s; you lead it" % (channel, name))
-    say(client_env.runnable(TRUST))
+    trust = client_env.runnable(TRUST)
+    say(trust)
+    notes.append(trust.strip().removeprefix("note:").strip())
     say("  format %d; limits per member folder %s, per entry file %s"
         % (info["format"], charter.limit_text(info["limits"]["max_mb"] * charter.MB,
                                               info["limits"]["max_files"]),
            charter.size_text(info["limits"]["max_entry_kb"] * charter.KB)))
     code = 0
+    sync_err = None
+    synced = None
     if server.ssh is not None:
-        code = sync.sync_section(section, full=True, verbose=args.verbose, brief=True)
+        if as_json:
+            code, sync_err = sync.sync_section(section, full=True, verbose=False, brief=True,
+                                               quiet=True, notes=notes)
+        else:
+            code = sync.sync_section(section, full=True, verbose=args.verbose, brief=True)
+        synced = code == 0
     if code != 130:
         # the leader's first watcher start then prints every member's JOIN, one the sync's
         # down brought already too; a Ctrl-C skips the save: the user stopped the command
-        _first_look(channel, name, section, say, log, created=True)
+        _first_look(channel, name, section, say, log, created=True, notes=notes)
     if code != 0:
-        say(client_env.runnable("vcharon: the sync failed; %s is created: run vcharon sync %s "
-                              "--full %s again" % (channel, channel,
-                                                   membership.name_flags(channel, name))))
+        sync_msg = client_env.runnable(
+            "vcharon: the sync failed; %s is created: run vcharon sync %s --full %s again"
+            % (channel, channel, membership.name_flags(channel, name)))
+        if as_json:
+            fallback = None
+            if code != 130:
+                fallback = sync_msg.removeprefix("vcharon: ")
+                notes.append(fallback)
+            return _emit_join_sync_error(
+                run, code, sync_err, "create", channel, name, args.ident, leader=name, term=1,
+                founder=None, kind_name=kinds.WORK.name, server=server, own=own, info=info,
+                entries_list=[], not_shown=[], notes=notes, fallback_fix=fallback)
+        say(sync_msg)
         return code
+    next_items = []
     _say_next(channel, name, say, plan=True, first=args.fields["agent"] != CHECK_SKIPPED,
-              agent=args.fields["agent"])
+              agent=args.fields["agent"], next_out=next_items, notes_out=notes)
     say("OK  created %s; your folder is %s" % (channel, platform.tilde(own)))
+    if as_json:
+        return run.emit_json(_join_doc(
+            "create", channel, name, args.ident, leader=name, term=1, founder=None,
+            kind_name=kinds.WORK.name, server=server, own=own, info=info, synced=synced,
+            entries_list=[], not_shown=[], next_items=next_items, notes=notes))
     return 0
 
 
-def _say_next(channel, name, say, plan=False, first=False, agent=None, lobby=False):
+def _say_next(channel, name, say, plan=False, first=False, agent=None, lobby=False,
+              next_out=None, notes_out=None):
     """The next steps, as this box runs vcharon, with the flags that find the membership from
     any folder; before them, the note for a skill copy of another version (skill.stale_note);
     first: FIRST_CHECK right after the watcher's line; KEEP_TURN after both, for Codex. lobby:
@@ -276,15 +353,31 @@ def _say_next(channel, name, say, plan=False, first=False, agent=None, lobby=Fal
     if note is not None:
         # escaped as the watcher's copy of it is: the part of a path below the home (or all
         # of it, for a home that is a root or a drive) may hold any character
-        say("  " + pathrules.printable(note))
+        shown_note = pathrules.printable(note)
+        say("  " + shown_note)
+        if notes_out is not None:
+            notes_out.append(shown_note.strip().removeprefix("note:").strip())
     flags_ = membership.name_flags(channel, name)
-    say(client_env.runnable((LOBBY_NEXT_WATCH if lobby else NEXT_WATCH) % (channel, flags_)))
+    watch_line = client_env.runnable((LOBBY_NEXT_WATCH if lobby else NEXT_WATCH)
+                                     % (channel, flags_))
+    say(watch_line)
+    if next_out is not None:
+        next_out.append(watch_line.strip().removeprefix("next:").strip())
     if first:
-        say(client_env.runnable(LOBBY_FIRST_CHECK if lobby else FIRST_CHECK))
+        first_line = client_env.runnable(LOBBY_FIRST_CHECK if lobby else FIRST_CHECK)
+        say(first_line)
+        if notes_out is not None:
+            notes_out.append(first_line.strip().removeprefix("note:").strip())
     if agent == KEEP_TURN_AGENT:
-        say(client_env.runnable(KEEP_TURN))
+        keep_line = client_env.runnable(KEEP_TURN)
+        say(keep_line)
+        if notes_out is not None:
+            notes_out.append(keep_line.strip().removeprefix("note:").strip())
     if plan:
-        say(client_env.runnable(NEXT_PLAN % (channel, flags_)))
+        plan_line = client_env.runnable(NEXT_PLAN % (channel, flags_))
+        say(plan_line)
+        if next_out is not None:
+            next_out.append(plan_line.strip())
 
 
 def _write_member(cfg, server, channel, name, leader, section, made, got, ident, fields,
@@ -380,18 +473,21 @@ def _undo(made):
             pass
 
 
-def join(args, cfg, name, log, say):
+def join(args, cfg, name, log, say, run=None):
     # the watcher's lock, once taken (step 2), is held to the very end: through the sync and
     # every early return or failure
     return membership.held_to_the_end(
-        lambda take: _join_held(args, cfg, name, log, say, take), args.channel, name)
+        lambda take: _join_held(args, cfg, name, log, say, take, run), args.channel, name)
 
 
-def _join_held(args, cfg, name, log, say, take):
+def _join_held(args, cfg, name, log, say, take, run):
+    as_json = bool(getattr(args, "json", False))
     channel = args.channel
     section = "%s.%s" % (channel, name)
     record = membership.read_record(channel, name)
     membership.check_record_collision(channel, name, record, args.ident)
+    notes = list(getattr(args, "extra_notes", ()))
+    term = None
     with contextlib.ExitStack() as stack:
         # a membership keeps the root it joined: a rejoin on the same server needs no --shared
         server = membership.connect_server(args, cfg, log, stack, _inherit_shared(args, record))
@@ -401,7 +497,9 @@ def _join_held(args, cfg, name, log, say, take):
         say("vcharon: join %s  as %s on %s" % (channel, name, server.where))
         if args.project_note is not None and args.has_record:
             # a name settled already: where it came from, no undo
-            say(args.project_note(undo=False))
+            pnote = args.project_note(undo=False)
+            say(pnote)
+            notes.append(pnote.strip().removeprefix("note:").strip())
         # 1. the leader, before any claim: a refused join leaves nothing behind. The root's
         # lobby, when there is none, is made by this join's claim below (DESIGN, "The lobby")
         found = membership.find_channel(server.list(), channel, server.where)
@@ -412,7 +510,7 @@ def _join_held(args, cfg, name, log, say, take):
                                            % (channel, server.where), "join")
         making = found is None and channel == kinds.LOBBY_NAME
         if not making:
-            found, leader, info = _leader(server, channel, found)
+            found, leader, term, info = _leader(server, channel, found)
         # 2. a live session already is <name>
         if server.ssh is None:
             snap = membership.watcher_snapshot(None, section, name,
@@ -428,10 +526,11 @@ def _join_held(args, cfg, name, log, say, take):
             got = _make_lobby(server, channel, name)
             if got is None:
                 # another first join made it meanwhile: this one joins that lobby
-                found, leader, info = _leader(
+                found, leader, term, info = _leader(
                     server, channel, membership.find_channel(server.list(), channel, server.where))
             else:
                 leader = name
+                term = None
                 info = {"format": charter.LOBBY_FORMAT, "kind": charter.LOBBY_KIND,
                         "limits": dict(charter.LOBBY_LIMITS)}
         if got is None:
@@ -455,7 +554,7 @@ def _join_held(args, cfg, name, log, say, take):
                                        "run the join again")
         except VCharonError:
             if not rejoin:
-                _release(server, channel, name, kind_, log)
+                _release(server, channel, name, kind_, log, quiet=as_json)
             raise
         # 4. a folder that was there: whose (its MEMBER.md's claimer:)
         takeover = rejoin and _claimed_elsewhere(args, server, got, name, record)
@@ -473,7 +572,9 @@ def _join_held(args, cfg, name, log, say, take):
             # once the claim says whether the folder was there: one taken back (a lobby's after
             # a leave, --rejoin) has its name settled, so no undo; still right after the join's
             # first line, which is all a claim prints before it
-            say(args.project_note(undo=not rejoin))
+            pnote = args.project_note(undo=not rejoin)
+            say(pnote)
+            notes.append(pnote.strip().removeprefix("note:").strip())
         if rejoin:
             # before the record: a MEMBER.md that is a link fails here, not halfway through
             _check_member_file(_own_path(server, got, channel, name, section))
@@ -486,7 +587,7 @@ def _join_held(args, cfg, name, log, say, take):
         except BaseException:
             if not rejoin:
                 _undo(made)
-                _release(server, channel, name, kind_, log)
+                _release(server, channel, name, kind_, log, quiet=as_json)
             raise
         _forget_version_note(section)
         if kind_ is kinds.LOBBY:
@@ -499,7 +600,10 @@ def _join_held(args, cfg, name, log, say, take):
                                                   name, leader))
         if channel == kinds.LOBBY_NAME and kind_ is not kinds.LOBBY:
             say(OLD_LOBBY_NOTE)
-        say(client_env.runnable(TRUST))
+            notes.append(OLD_LOBBY_NOTE.strip().removeprefix("note:").strip())
+        trust = client_env.runnable(TRUST)
+        say(trust)
+        notes.append(trust.strip().removeprefix("note:").strip())
         # 6. a rejoin pulls back what this box lacks of its own folder first: up from a folder
         # missing files it sent would delete them at the server, and posts would restart at #1
         if rejoin and server.ssh is not None and needs_pull(section, own):
@@ -518,50 +622,101 @@ def _join_held(args, cfg, name, log, say, take):
             # tied to either
             was = (_update_fields(own, name, args.fields, say) or {}).get("agent")
             if not args.rejoin and was and was != args.fields["agent"]:
-                say(client_env.runnable(OTHER_AGENT_NOTE % (
+                other_line = client_env.runnable(OTHER_AGENT_NOTE % (
                     channel, name, was, args.fields["agent"], channel,
                     membership.where_flag(server, join=True),
-                    args.ident["project"])))
+                    args.ident["project"]))
+                say(other_line)
+                notes.append(other_line.strip().removeprefix("note:").strip())
     # before the sync, which then sends it with MEMBER.md: the leader sees the JOIN when the
     # folder appears, not at this member's next sync
+    def announce_say(line):
+        say(line)
+        notes.append(proto._printable(line.strip()))
+
+    warn_cb = (lambda line: notes.append(
+        proto._printable(line.strip().removeprefix("note:").strip()))) if as_json else None
     membership.announce(own, name, leader, kind_, "REJOIN" if rejoin else "JOIN",
-                        "%s %s %s." % (name, "rejoined" if rejoin else "joined", channel), say)
+                        "%s %s %s." % (name, "rejoined" if rejoin else "joined", channel),
+                        announce_say if as_json else say, warn=warn_cb)
     code = 0
+    sync_err = None
+    synced = None
+    fallback_fix = None
+    action_name = "rejoin" if rejoin else "join"
+    lead_name = None if kind_ is kinds.LOBBY else leader
+    lead_term = None if kind_ is kinds.LOBBY else term
+    founder_name = leader if kind_ is kinds.LOBBY else None
     if server.ssh is not None:
-        code = sync.sync_section(section, full=True, verbose=args.verbose, brief=True)
+        if as_json:
+            code, sync_err = sync.sync_section(section, full=True, verbose=False, brief=True,
+                                               quiet=True, notes=notes)
+        else:
+            code = sync.sync_section(section, full=True, verbose=args.verbose, brief=True)
+        synced = code == 0
         if code == 130:
             # a Ctrl-C stops everything at once, as in vcharon sync
+            if as_json:
+                return _emit_join_sync_error(
+                    run, code, sync_err, action_name, channel, name, args.ident,
+                    leader=lead_name, term=lead_term, founder=founder_name,
+                    kind_name=kind_.name, server=server, own=own, info=info,
+                    entries_list=[], not_shown=[], notes=notes)
             return code
         if code != 0:
-            say(client_env.runnable("vcharon: the sync failed; you are in %s: run vcharon sync %s "
-                                  "--full %s again" % (channel, channel,
-                                                       membership.name_flags(channel, name))))
+            sync_msg = client_env.runnable(
+                "vcharon: the sync failed; you are in %s: run vcharon sync %s --full %s again"
+                % (channel, channel, membership.name_flags(channel, name)))
+            say(sync_msg)
+            fallback_fix = sync_msg.removeprefix("vcharon: ")
+            notes.append(fallback_fix)
     # 7. the watcher's snapshot, then the entries it takes as seen: the first start goes on
     # from there, so what lands after the look is printed by the watcher, once. A rejoin keeps
     # a usable snapshot (its start prints what came while no watcher ran) and lists the
     # eligible history without changing what the watcher has seen
     marks = _first_look(channel, name, section, say, log,
-                        keep=rejoin and record is not None)
+                        keep=rejoin and record is not None, notes=notes)
     tree = os.path.dirname(own)
     read_skip = (read_mod.over_limit(info["limits"], name)
                  if server.ssh is None and (kind_ is kinds.LOBBY or rejoin) else None)
+    entries_list = []
+    not_shown = []
     _print_entries(tree, name, leader, channel, say, marks=marks, kind_=kind_, rejoin=rejoin,
-                   read_skip=read_skip)
-    if code == 0 and kind_ is kinds.LOBBY:
+                   read_skip=read_skip, entries_out=entries_list, not_shown_out=not_shown,
+                   notes_out=notes)
+    if code != 0:
+        if as_json:
+            return _emit_join_sync_error(
+                run, code, sync_err, action_name, channel, name, args.ident,
+                leader=lead_name, term=lead_term, founder=founder_name,
+                kind_name=kind_.name, server=server, own=own, info=info,
+                entries_list=entries_list, not_shown=not_shown, notes=notes,
+                fallback_fix=fallback_fix)
+        return code
+    if kind_ is kinds.LOBBY:
         # whoami lobby's marks in one line: agents ran whoami right after a join to see them
-        _say_members(channel, name, say, log)
-    if code == 0:
-        _say_next(channel, name, say,
-                  first=not rejoin and args.fields["agent"] != CHECK_SKIPPED,
-                  agent=args.fields["agent"], lobby=kind_ is kinds.LOBBY)
-        if not rejoin:
-            # a first join only: a rejoin (a new session, the leader's too) had its answer
-            say(client_env.runnable(LOBBY_NOTE) if kind_ is kinds.LOBBY else ASK_USER)
-        say("OK  in %s as %s; your folder is %s" % (channel, name, platform.tilde(own)))
-    return code
+        _say_members(channel, name, say, log, notes=notes)
+    next_items = []
+    _say_next(channel, name, say,
+              first=not rejoin and args.fields["agent"] != CHECK_SKIPPED,
+              agent=args.fields["agent"], lobby=kind_ is kinds.LOBBY,
+              next_out=next_items, notes_out=notes)
+    if not rejoin:
+        # a first join only: a rejoin (a new session, the leader's too) had its answer
+        extra_note = client_env.runnable(LOBBY_NOTE) if kind_ is kinds.LOBBY else ASK_USER
+        say(extra_note)
+        notes.append(extra_note.strip().removeprefix("note:").strip())
+    say("OK  in %s as %s; your folder is %s" % (channel, name, platform.tilde(own)))
+    if as_json:
+        return run.emit_json(_join_doc(
+            action_name, channel, name, args.ident, leader=lead_name, term=lead_term,
+            founder=founder_name, kind_name=kind_.name, server=server, own=own, info=info,
+            synced=synced, entries_list=entries_list, not_shown=not_shown,
+            next_items=next_items, notes=notes))
+    return 0
 
 
-def _say_members(channel, name, say, log):
+def _say_members(channel, name, say, log, notes=None):
     """A lobby join's members line (read.join_presence); one that can't be made is logged,
     never an error: the join's work is done."""
     try:
@@ -571,14 +726,16 @@ def _say_members(channel, name, say, log):
         return
     if line is not None:
         say(line)
+        if notes is not None:
+            notes.append(line.strip())
 
 
 def _leader(server, channel, found):
-    """(the listing entry, the leader, the channel's {"format", "kind", "limits"}) of a join,
-    or refused: no such channel, no leader or several, a format or kind this vcharon can't
-    use (charter.check), all before any claim. A lobby listed without CHANNEL.md is listed
-    again for up to LOBBY_WAIT seconds: its first join's claim writes it a moment after the
-    mkdirs."""
+    """(the listing entry, the leader, its term, the channel's {"format", "kind", "limits"})
+    of a join, or refused: no such channel, no leader or several, a format or kind this
+    vcharon can't use (charter.check), all before any claim. A lobby listed without
+    CHANNEL.md is listed again for up to LOBBY_WAIT seconds: its first join's claim writes it
+    a moment after the mkdirs."""
     if found is not None and channel == kinds.LOBBY_NAME and not found["leaders"]:
         deadline = time.monotonic() + LOBBY_WAIT
         while found is not None and not found["leaders"] and time.monotonic() < deadline:
@@ -598,14 +755,14 @@ def _leader(server, channel, found):
         raise channels.refused("%s has no leader (no member's folder holds %s)"
                                % (channel, entries.CHANNEL_FILE), "ask the user")
     # by the charters' terms: a former leader's CHANNEL.md stays in its folder
-    leader = membership.leader_of(found)[0]
+    leader, term = membership.leader_of(found)
     if leader is None:
         raise membership.no_leader(channel, found)
     # the channel's format and limits, read at the server: a newer format, or none, is
     # refused before any claim
     info = {"format": found.get("format"), "kind": found.get("kind"),
             "limits": charter.check(channel, found)}
-    return found, leader, info
+    return found, leader, term, info
 
 
 def _make_lobby(server, channel, name):
@@ -620,7 +777,7 @@ def _make_lobby(server, channel, name):
         raise
 
 
-def _release(server, channel, name, kind_, log):
+def _release(server, channel, name, kind_, log, quiet=False):
     """Releases a claim a failed join made; a failure to is only logged. A lobby's founder
     keeps its folder when other members joined since its claim (channels.release's
     keep_charter): a note says so, before the join's error."""
@@ -630,11 +787,14 @@ def _release(server, channel, name, kind_, log):
         log.warn("couldn't release %s/%s after the failure: %s" % (channel, name, e))
         return
     if isinstance(got, dict) and got.get("kept"):
-        print(KEPT_NOTE % name, file=sys.stderr)
-        sys.stderr.flush()
+        if quiet:
+            log.info(KEPT_NOTE % name)
+        else:
+            print(KEPT_NOTE % name, file=sys.stderr)
+            sys.stderr.flush()
 
 
-def _first_look(channel, name, section, say, log, created=False, keep=False):
+def _first_look(channel, name, section, say, log, created=False, keep=False, notes=None):
     """watch.first_look for this membership, under the watcher's lock the command holds: the
     Marks it saved, or None (a usable snapshot kept, or the note when the save failed: the
     command is done either way, and the first start takes a baseline, as a start with no
@@ -645,8 +805,12 @@ def _first_look(channel, name, section, say, log, created=False, keep=False):
     except (OSError, VCharonError) as e:
         why = proto.why(e)
         log.warn("couldn't save the watcher's snapshot of %s in %s: %s" % (name, channel, why))
-        say(client_env.runnable(SNAPSHOT_NOT_SAVED % (platform.tilde_text(why), channel,
-                                                    membership.name_flags(channel, name))))
+        flags_ = membership.name_flags(channel, name)
+        say(client_env.runnable(SNAPSHOT_NOT_SAVED % (platform.tilde_text(why), channel, flags_)))
+        if notes is not None:
+            raw_note = client_env.runnable(SNAPSHOT_NOT_SAVED % (proto._printable(why), channel,
+                                                                 flags_))
+            notes.append(raw_note.strip().removeprefix("note:").strip())
         return None
 
 
@@ -965,7 +1129,7 @@ def _folder_read_items(tree, folder, path):
 
 
 def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WORK, rejoin=False,
-                   read_skip=None):
+                   read_skip=None, entries_out=None, not_shown_out=None, notes_out=None):
     """The entries already in the other members' folders addressed to name, or to @all from
     the leader's. An entry whose ID names another member is one line, `WARN entry <id> in
     <folder>/: not its folder's`, as the watcher's (DESIGN, "Trust and access"), printed after
@@ -1081,6 +1245,19 @@ def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WOR
                 if not shown:
                     say("entries for %s already in %s:" % (name, channel))
                 shown += 1
+                if entries_out is not None:
+                    entries_out.append({
+                        "time": e.time or None,
+                        "id": e.id,
+                        "name": e.name,
+                        "number": e.number,
+                        "to": list(e.to),
+                        "re": e.re or None,
+                        "title": e.title,
+                        "file": rel,
+                        "header": [[k or "", v] for k, v in e.header],
+                        "body": e.body,
+                    })
                 say("")
                 say("  %s" % rel)
                 say("  ## %s" % e.heading)
@@ -1117,24 +1294,36 @@ def _print_entries(tree, name, leader, channel, say, marks=None, kind_=kinds.WOR
                                                (NOT_SHOWN_ALL, left_out["all"])) if n]
             wider = (NOT_SHOWN_WIDER % (last_recent, len(recent), last_recent - len(recent))
                      if last_recent > len(recent) else "")
-            raw(client_env.runnable(NOT_SHOWN % (", ".join(counts), wider, channel, last_recent,
-                                               flags)))
+            ns_line = client_env.runnable(NOT_SHOWN % (", ".join(counts), wider, channel,
+                                                       last_recent, flags))
+            raw(ns_line)
+            if not_shown_out is not None:
+                not_shown_out.append(ns_line.strip())
         if left_out["old"]:
             # its read lists from the oldest of all counted on, so it counts both lines'
             line, wide = ((NOT_SHOWN_OLDER, NOT_SHOWN_WIDER_BOTH) if recent
                           else (NOT_SHOWN, NOT_SHOWN_WIDER))
             wider = (wide % (last_all, len(everyone), last_all - len(everyone))
                      if last_all > len(everyone) else "")
-            raw(client_env.runnable(line % (NOT_SHOWN_OLD % left_out["old"], wider, channel,
-                                          last_all, flags)))
+            ns_line = client_env.runnable(line % (NOT_SHOWN_OLD % left_out["old"], wider,
+                                                  channel, last_all, flags))
+            raw(ns_line)
+            if not_shown_out is not None:
+                not_shown_out.append(ns_line.strip())
     if old_work:
         [last] = _not_shown(read_items, name, chain, kind_, [old_work], now_time)
         wider = (NOT_SHOWN_WIDER % (last, len(old_work), last - len(old_work))
                  if last > len(old_work) else "")
-        raw(client_env.runnable(NOT_SHOWN % (NOT_SHOWN_WORK % len(old_work), wider, channel,
-                                           last, membership.name_flags(channel, name))))
+        ns_line = client_env.runnable(NOT_SHOWN % (NOT_SHOWN_WORK % len(old_work), wider,
+                                                   channel, last,
+                                                   membership.name_flags(channel, name)))
+        raw(ns_line)
+        if not_shown_out is not None:
+            not_shown_out.append(ns_line.strip())
     for line in warnings:
         say(line)
+        if notes_out is not None:
+            notes_out.append(pathrules.printable(line))
 
 
 def _not_shown(items, name, chain, kind_, wheres, now_time):

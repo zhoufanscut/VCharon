@@ -2057,5 +2057,141 @@ class ReviewTest(ChannelCase):
         self.assertNotIn("a member's all", out)
 
 
+class CreateJoinJsonTest(ChannelCase):
+    """create --json and join --json: schema-1 payloads, lobby founder, handoff term,
+    rejoin, sync failure partial JSON, and quiet stderr."""
+
+    KEYS = ("action", "channel", "entries", "folder", "format", "founder", "kind", "leader",
+            "limits", "mode", "name", "next", "not_shown", "notes", "ok", "project", "role",
+            "schema", "server", "shared", "synced", "term")
+
+    def test_create_and_join_json_local_and_remote(self):
+        # local create with -v --json: empty stderr, full schema-1 payload
+        self.use_box("laptop")
+        code, out, err = self.run_cli("create", "loc", "--local", "--project", "ui", "--json",
+                                      "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), list(self.KEYS))
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"], doc["name"],
+                          doc["project"], doc["role"], doc["leader"], doc["term"], doc["founder"],
+                          doc["kind"], doc["mode"], doc["server"], doc["shared"], doc["synced"],
+                          doc["entries"], doc["not_shown"]),
+                         (1, True, "create", "loc", "laptop-ui", "ui", None, "laptop-ui", 1, None,
+                          "work", "local", None, False, None, [], []))
+        self.assertEqual(doc["folder"], os.path.join(self.root, "loc", "laptop-ui"))
+        self.assertEqual(len(doc["next"]), 2)
+        # remote create + join + rejoin
+        code, out, err = self.run_cli("create", "rem", "--server", "fake-dest", "--project", "ui",
+                                      "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["action"], doc["mode"], doc["server"], doc["synced"], doc["term"]),
+                         ("create", "remote", "fake-dest", True, 1))
+        self.use_box("mac")
+        code, out, err = self.run_cli("join", "rem", "--server", "fake-dest", "--json", "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), list(self.KEYS))
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"], doc["name"],
+                          doc["leader"], doc["term"], doc["founder"], doc["kind"], doc["mode"],
+                          doc["server"], doc["synced"]),
+                         (1, True, "join", "rem", "mac-web", "laptop-ui", 1, None, "work",
+                          "remote", "fake-dest", True))
+        # entries use read --json's full entry object shape (with header & body)
+        self.assertEqual(len(doc["entries"]), 1)
+        e = doc["entries"][0]
+        self.assertEqual(sorted(e), ["body", "file", "header", "id", "name", "number", "re",
+                                     "time", "title", "to"])
+        self.assertEqual(e["id"], "laptop-ui#2")
+        self.assertIsInstance(e["header"], list)
+        self.assertIsInstance(e["body"], str)
+        # rejoin reports action="rejoin"
+        code, out, err = self.run_cli("join", "rem", "--server", "fake-dest", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["action"], "rejoin")
+
+    def test_lobby_and_handoff_term_in_join_json(self):
+        # lobby: founder set, leader and term are null
+        self.use_box("laptop")
+        code, out, err = self.run_cli("join", "lobby", "--local", "--project", "ui", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["kind"], doc["leader"], doc["term"], doc["founder"], doc["action"]),
+                         ("lobby", None, None, "laptop-ui", "join"))
+        self.use_box("mac")
+        code, out, err = self.run_cli("join", "lobby", "--local", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["kind"], doc["leader"], doc["term"], doc["founder"]),
+                         ("lobby", None, None, "laptop-ui"))
+        # work channel after handoff preserves term 2 on join --json
+        self.lead("hand", where=("--local",))
+        self.use_box("mac")
+        self.ok("join", "hand", "--local")
+        self.use_box("laptop")
+        self.ok("lead", "offer", "hand", "@mac-web", "--project", "ui")
+        self.use_box("mac")
+        self.ok("lead", "take", "hand")
+        self.use_box("pc")
+        code, out, err = self.run_cli("join", "hand", "--local", "--project", "api", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["leader"], doc["term"], doc["founder"]), ("mac-web", 2, None))
+
+    def test_remote_sync_failure_and_interrupted_emit_partial_json(self):
+        self.lead()
+        self.use_box("mac")
+        with mock.patch.object(sync, "sync_section",
+                               return_value=(4, ("connect", "ssh failed", "check ssh", None))):
+            code, out, err = self.run_cli("join", "game", "--server", "fake-dest", "--json")
+        self.assertEqual((code, err), (4, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"], doc["fix"],
+                          doc["action"], doc["channel"], doc["name"], doc["synced"]),
+                         (1, False, "connect", "ssh failed", "check ssh", "join", "game",
+                          "mac-web", False))
+        # real sync_section(..., quiet=True) failure via held up-job lock: exit 2, empty stderr
+        self.use_box("laptop")
+        held = state.lock("busy.laptop-ui.up")
+        try:
+            code, out, err = self.run_cli("create", "busy", "--server", "fake-dest",
+                                          "--project", "ui", "--json")
+        finally:
+            held.release()
+        self.assertEqual((code, err), (2, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["action"], doc["synced"]),
+                         (1, False, "busy", "create", False))
+        self.assertTrue(doc["message"])
+        self.assertTrue(doc["fix"])
+        # interrupted (code 130) on create --json emits interrupted partial JSON with empty stderr
+        with mock.patch.object(sync, "sync_section",
+                               return_value=(130, ("interrupted", "interrupted", None, None))):
+            code, out, err = self.run_cli("create", "cut", "--server", "fake-dest", "--project",
+                                          "ui", "--json")
+        self.assertEqual((code, err), (130, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"], doc["fix"],
+                          doc["action"], doc["synced"]),
+                         (1, False, "interrupted", "interrupted", None, "create", False))
+
+    def test_failed_lobby_founder_release_is_quiet_under_json(self):
+        # if another member joins before a lobby founder's join fails, KEPT_NOTE must NOT go to
+        # stderr under --json
+        self.use_box("laptop")
+
+        def fail_write(*a, **kw):
+            os.mkdir(os.path.join(self.root, "lobby", "other-member"))
+            raise VCharonError("io", "disk full")
+
+        with mock.patch.object(join_cmd, "_write_member", side_effect=fail_write):
+            code, out, err = self.run_cli("join", "lobby", "--local", "--project", "ui", "--json")
+        self.assertEqual((code, err), (1, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"]),
+                         (1, False, "io", "disk full"))
+
+
 if __name__ == "__main__":
     unittest.main()

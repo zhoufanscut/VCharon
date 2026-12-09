@@ -56,7 +56,7 @@ import zipfile
 import zlib
 
 from . import VERSION, client_env, command, install, platform, proc, proto, skill
-from .command import print_json, say
+from .command import say
 from .proto import VCharonError
 
 REPO = install.REPO
@@ -893,9 +893,10 @@ def main(args, run):
     when it's done, there is nothing newer, or the answer is no; 1 on every failure. --check
     stops once the release is read: it reports, never asks, never installs, exit 0.
 
-    --json prints one object on stdout, a failure's too: {"current", "install", "path", "rc",
-    "update_available"}, "rc" being whether pre-releases are counted and why ("flag",
-    "current" or false), "update_available" null until the release is read; then {"latest",
+    --json prints one schema-1 object on stdout with empty stderr, a failure's too: {"schema",
+    "current", "install", "path", "rc", "update_available"}, "rc" being whether pre-releases are
+    counted and why ("flag", "current" or false), "update_available" null until the release is
+    read; then {"latest",
     "tag", "prerelease", "url", "changed", "confirmed"}, "prerelease" being whether that
     release is one, and "update_available" true or false; "ok"; a failure's
     {"error", "message", "fix"}; a refusal for another install kind's "command"; an install's
@@ -915,7 +916,8 @@ def main(args, run):
         # --json's fix whole, the printed one as shown (proto.Hint)
         fix = proto.Hint(client_env.runnable(fix), client_env.runnable(proto.shown_hint(fix)))
         if as_json:
-            print_json(dict(doc, ok=False, error=kind, message=message, fix=str(fix)))
+            run.emit_json(dict(doc, ok=False, error=kind, message=proto._printable(message),
+                               fix=proto._printable(str(fix))))
         raise VCharonError("update", message, hint=fix)
 
     def guarded(fn):
@@ -949,11 +951,11 @@ def main(args, run):
     if args.check:
         # the read is all: an agent may run this without its user's word
         return _update_check(doc, release, inst, available, rc, as_json,
-                             compare(VERSION, release.version) == 0)
+                             compare(VERSION, release.version) == 0, run)
     if not available and not args.force:
         same = compare(VERSION, release.version) == 0
         if as_json:
-            return print_json(dict(doc, ok=True))
+            return run.emit_json(dict(doc, ok=True))
         # "ahead" when they differ: a build newer than the release isn't "the latest"
         what = "release or pre-release" if rc else "release"
         say("  %s is the latest %s" % (VERSION, what) if same
@@ -966,7 +968,7 @@ def main(args, run):
     if not _confirm_update(release, args.yes, as_json, args.force, available,
                            older, args.rc):
         if as_json:
-            return print_json(dict(doc, ok=True))
+            return run.emit_json(dict(doc, ok=True))
         return 0
     doc["confirmed"] = True
     # before the swap: what skill.installed reads (this build's skill text among it) is this
@@ -985,7 +987,7 @@ def main(args, run):
         skill_fix = client_env.runnable(skill.FIX % " ".join("--" + a for a, _ in skills))
     doc["skills"] = {"paths": [t for _, t in skills], "ok": why is None, "fix": skill_fix}
     if as_json:
-        return print_json(dict(doc, ok=True))
+        return run.emit_json(dict(doc, ok=True))
     say("  updated %s -> %s: %s" % (VERSION, result.version, platform.tilde(result.path)))
     if not result.verified:
         say("  note: the release has no checksum; the new binary passed its --version check")
@@ -1001,14 +1003,14 @@ def main(args, run):
     return 0
 
 
-def _update_check(doc, release, inst, available, rc, as_json, same):
+def _update_check(doc, release, inst, available, rc, as_json, same, run):
     """update --check's end, once the release is read: whether it is newer, and the command
     that would install it (another install kind's own, as "command" in --json too). same:
     whether the release is this version. Exit 0."""
     if as_json:
         if available and not inst.self_updatable:
             doc["command"] = inst.command_for(release.tag)
-        return print_json(dict(doc, ok=True))
+        return run.emit_json(dict(doc, ok=True))
     what = "release or pre-release" if rc else "release"
     if available:
         # a binary's spelling for a binary, as the question's line has it

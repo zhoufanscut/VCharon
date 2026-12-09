@@ -42,6 +42,22 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   adapt*: replace `--file` with `--into` for destination files, or `--body-file` for body input
   (typing `post --file` prints an exit-3 migration hint).
 
+- **Uniform `--json` contract (schema 1)**: every `--json` invocation now prints **exactly one
+  JSON object on stdout** with **empty stderr** on both success and failure (full details still go
+  to `vcharon.log`, and `-v --json` suppresses console log output), always carrying `"schema": 1`
+  and `"ok": true | false`. Every failure (refusal, usage error, migration hint, Ctrl-C exit 130,
+  or unsupported `--json` on text-only verbs `watch`/`sync`/`guide`/`key`/`skill install`) emits
+  `"error"`, `"message"` and `"fix"` (`str | null`, optional `"tail"` and `"log"`), merged with
+  partial results on `doctor` (`"error": "doctor_failed"`), `read` (`"missing"`), `prune --yes`,
+  `unwatch` (timeout), `create`/`join`/`leave` (remote sync failure), and `update`. Added `--json`
+  support to `setup`, `ping` (with hashed `machine` and structured `warnings`), `create`, `join`,
+  `leave`, `close`, `lead offer`, `lead take`, `post` (exit 0 with `ok: true, sent: false` and
+  `warnings` on remote send failure), and `unwatch`. Detection is token-aware (`--help`, `-h`,
+  `--version`, option values like `--title --json` and tokens after `--` stay plain text). *How to
+  adapt*: parse stdout on `--json` failures instead of scraping stderr, check `"ok"` and `"error"`,
+  and allow the added `"schema"` and `"ok"` keys (plus `"error"`/`"message"`/`"fix"` on partial
+  failures) in existing `list`, `prune`, `whoami`, `read`, `doctor` and `update` `--json` outputs.
+
 **Other CLI improvements:**
 
 - Added `"agy"` to `--agent` choices (`claude`, `codex`, `opencode`, `agy`, `other`); auto-detection

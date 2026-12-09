@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import unittest
@@ -476,6 +477,97 @@ class LeaderOnlyTest(ChannelCase):
         self.assertEqual(self.record("game.laptop-ui")["leader"], "laptop-ui")
         self.ok("close", "game", "--project", "ui")
         self.assertEqual(os.listdir(self.root), [])
+
+
+class LeaveCloseJsonTest(ChannelCase):
+    """leave --json and close --json: schema-1 payloads, gone channels, sync failure partial
+    JSON, and whole paths in removed."""
+
+    KEYS = ("action", "channel", "deleted", "leave_entry_id", "name", "notes", "ok", "removed",
+            "schema", "synced")
+
+    def test_local_leave_and_close_json(self):
+        self.lead("loc", where=("--local",), box="laptop", project="ui")
+        self.use_box("mac")
+        self.ok("join", "loc", "--local")
+        code, out, err = self.run_cli("leave", "loc", "--json", "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), list(self.KEYS))
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"], doc["name"],
+                          doc["synced"], doc["deleted"]),
+                         (1, True, "leave", "loc", "mac-web", None, None))
+        self.assertTrue(doc["leave_entry_id"].startswith("mac-web#"))
+        self.assertTrue(any(p.endswith("loc.mac-web.json") for p in doc["removed"]))
+        self.use_box("laptop")
+        code, out, err = self.run_cli("close", "loc", "--project", "ui", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), list(self.KEYS))
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"], doc["name"],
+                          doc["leave_entry_id"], doc["synced"]),
+                         (1, True, "close", "loc", "laptop-ui", None, None))
+        self.assertIsInstance(doc["deleted"], int)
+        self.assertGreater(doc["deleted"], 0)
+        self.assertTrue(any("CLOSED" in n for n in doc["notes"]))
+
+    def test_remote_leave_sync_failure_and_gone_json(self):
+        self.lead()
+        self.use_box("mac")
+        self.ok("join", "game", "--server", "fake-dest")
+        # real sync_section(..., quiet=True) failure: fail ssh only when sync runs (after list)
+        real_sync = sync.sync_section
+
+        def fail_sync(*a, **kw):
+            os.environ["FAKE_SSH_EXIT"] = "255"
+            os.environ["FAKE_SSH_STDERR"] = "Connection reset by peer\n"
+            try:
+                return real_sync(*a, **kw)
+            finally:
+                del os.environ["FAKE_SSH_EXIT"], os.environ["FAKE_SSH_STDERR"]
+
+        with mock.patch.object(sync, "sync_section", side_effect=fail_sync):
+            code, out, err = self.run_cli("leave", "game", "--json")
+        self.assertEqual((code, err), (4, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["action"], doc["channel"],
+                          doc["name"], doc["synced"], doc["removed"]),
+                         (1, False, "connect", "leave", "game", "mac-web", False, []))
+        self.assertTrue(doc["leave_entry_id"].startswith("mac-web#"))
+        self.assertTrue(doc["message"])
+        self.assertTrue(doc["fix"])
+        # retry succeeds without posting a second LEAVE
+        code, out, err = self.run_cli("leave", "game", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["synced"], doc["leave_entry_id"]), (True, True, None))
+        self.assertTrue(doc["removed"])
+        # leave on a gone channel: leave_entry_id and synced are null, notes explain it
+        self.use_box("pc")
+        self.ok("join", "game", "--local", "--project", "api")
+        shutil.rmtree(os.path.join(self.root, "game"))
+        code, out, err = self.run_cli("leave", "game", "--project", "api", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["action"], doc["leave_entry_id"], doc["synced"]),
+                         (True, "leave", None, None))
+        self.assertTrue(any("game is gone" in n for n in doc["notes"]))
+        # close when channel is already gone: deleted is null, notes explain it
+        self.use_box("laptop")
+        code, out, err = self.run_cli("close", "game", "--project", "ui", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["action"], doc["deleted"]), (True, "close", None))
+        self.assertTrue(any("there is no channel game" in n for n in doc["notes"]))
+        # close lobby --yes --json deletes the lobby
+        self.ok("join", "lobby", "--local", "--project", "ui")
+        code, out, err = self.run_cli("close", "lobby", "--yes", "--project", "ui", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"],
+                          doc["leave_entry_id"], doc["synced"]),
+                         (1, True, "close", "lobby", None, None))
+        self.assertGreater(doc["deleted"], 0)
 
 
 if __name__ == "__main__":

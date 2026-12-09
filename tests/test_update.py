@@ -1665,26 +1665,23 @@ class UpdateFlagTest(FakeSshCase):
         self.tty(AssertionError("nothing to ask: it can't install anyway"))
         command = 'pipx install --force "git+https://github.com/zhoufanscut/VCharon@v9.9.9"'
         code, doc, err = self.run_json("update", "--json")
-        self.assertEqual(code, 1)
-        self.assertEqual((doc["ok"], doc["error"], doc["command"], doc["fix"]),
-                         (False, "not_self_updatable", command, command))
-        self.assertEqual(err.splitlines(), [
-            "ERROR update: this vcharon was installed with pipx, so vcharon update can't "
-            "replace it (only the standalone binary)", "  fix: " + command])
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["command"], doc["fix"]),
+                         (1, False, "not_self_updatable", command, command))
+        self.assertIn("installed with pipx", doc["message"])
 
     def test_a_network_failure_is_1(self):
         self.serve(Net({update.API_LATEST: update.UpdateError("network", "couldn't reach "
                                                               "api.github.com: no route",
                                                               update.NETWORK_FIX)}))
         code, doc, err = self.run_json("update", "--json")
-        self.assertEqual((code, doc["ok"], doc["error"], doc["fix"]),
-                         (1, False, "network", update.NETWORK_FIX))
+        self.assertEqual((code, err, doc["schema"], doc["ok"], doc["error"], doc["fix"]),
+                         (1, "", 1, False, "network", update.NETWORK_FIX))
         # rc is known before the read; whether one is newer isn't
         self.assertEqual(sorted(doc), ["current", "error", "fix", "install", "message", "ok",
-                                       "path", "rc", "update_available"])
+                                       "path", "rc", "schema", "update_available"])
         self.assertEqual((doc["rc"], doc["update_available"]), (False, None))
-        self.assertEqual(err.splitlines(), ["ERROR update: couldn't reach api.github.com: no "
-                                            "route", "  fix: " + update.NETWORK_FIX])
+        self.assertEqual(doc["message"], "couldn't reach api.github.com: no route")
 
     def test_a_failed_install_is_1(self):
         # the failure's kind passes through unchanged; the exit code doesn't depend on it
@@ -1693,9 +1690,10 @@ class UpdateFlagTest(FakeSshCase):
 
         self.patch(update, "apply_update", new=fail)
         code, doc, err = self.run_json("update", "--yes", "--json")
-        self.assertEqual((code, doc["error"]), (1, "checksum_mismatch"))
-        self.assertTrue(err.startswith("ERROR update: it failed: "), err)
-        self.assertIn("\n  fix: ", err)
+        self.assertEqual((code, err, doc["schema"], doc["ok"], doc["error"]),
+                         (1, "", 1, False, "checksum_mismatch"))
+        self.assertEqual(doc["message"], "it failed: checksum_mismatch")
+        self.assertTrue(doc["fix"])
 
     def test_a_fix_naming_the_binary_in_prose(self):
         # printed with the home as ~; --json's fix whole
@@ -1709,9 +1707,11 @@ class UpdateFlagTest(FakeSshCase):
         self.patch(update, "apply_update", new=fail)
         with mock.patch.object(platform, "home", return_value=home):
             code, doc, err = self.run_json("update", "--yes", "--json")
-        self.assertEqual((code, doc["error"], doc["fix"]),
-                         (1, "install_failed", text % self.target))
-        self.assertIn("\n  fix: %s\n" % (text % ("~" + self.target[len(home):])), err)
+            t_code, _t_out, t_err = self.run_cli("update", "--yes")
+        self.assertEqual((code, err, doc["error"], doc["fix"]),
+                         (1, "", "install_failed", text % self.target))
+        self.assertEqual(t_code, 1)
+        self.assertIn("\n  fix: %s\n" % (text % ("~" + self.target[len(home):])), t_err)
 
     def test_a_bug_still_gives_one_object(self):
         def boom(*args, **kwargs):
@@ -1739,7 +1739,7 @@ class UpdateFlagTest(FakeSshCase):
         self.assert_untouched()
 
     BASE_KEYS = ("changed", "confirmed", "current", "install", "latest", "ok", "path",
-                 "prerelease", "rc", "tag", "update_available", "url")
+                 "prerelease", "rc", "schema", "tag", "update_available", "url")
 
     def test_end_to_end(self):
         code, doc, err = self.run_json("update", "--yes", "--json")
@@ -1895,10 +1895,10 @@ class UpdateFlagTest(FakeSshCase):
         self.serve(Net({update.API_LATEST: update.UpdateError("rate_limited", "GitHub said "
                                                               "403", "set GITHUB_TOKEN")}))
         code, doc, err = self.run_json("update", "--check", "--json")
-        self.assertEqual((code, doc["ok"], doc["error"], doc["rc"], doc["update_available"]),
-                         (1, False, "rate_limited", False, None))
-        self.assertEqual(err.splitlines(), ["ERROR update: GitHub said 403",
-                                            "  fix: set GITHUB_TOKEN"])
+        self.assertEqual((code, err, doc["schema"], doc["ok"], doc["error"], doc["rc"],
+                          doc["update_available"], doc["message"], doc["fix"]),
+                         (1, "", 1, False, "rate_limited", False, None, "GitHub said 403",
+                          "set GITHUB_TOKEN"))
 
     def test_old_flag_gives_migration_hint(self):
         for argv in (["--update"], ["--update", "--check"]):
@@ -1971,12 +1971,15 @@ class FlagRefusalTest(FakeSshCase):
                 self.assertIn("unrecognized arguments:", self.refused(*argv)[0])
 
     def test_check_never_goes_with_an_install(self):
-        for argv, flag in ((["update", "--check", "--yes"], "--yes"),
-                           (["update", "--force", "--check", "--json"], "--force")):
-            with self.subTest(argv=argv):
-                self.assertEqual(self.refused(*argv), [
-                    "ERROR config: --check never installs, so it doesn't go with " + flag,
-                    "  fix: leave out %s, or --check" % flag])
+        self.assertEqual(self.refused("update", "--check", "--yes"), [
+            "ERROR config: --check never installs, so it doesn't go with --yes",
+            "  fix: leave out --yes, or --check"])
+        code, out, err = self.run_cli("update", "--force", "--check", "--json")
+        self.assertEqual((code, err), (3, ""))
+        self.assertEqual(json.loads(out), {
+            "schema": 1, "ok": False, "error": "config",
+            "message": "--check never installs, so it doesn't go with --force",
+            "fix": "leave out --force, or --check"})
 
     def test_the_legitimate_ones_get_past_the_check(self):
         # the network is a test failure here: each gets as far as asking GitHub
@@ -1988,9 +1991,15 @@ class FlagRefusalTest(FakeSshCase):
                      ["--project=web", "update", "--role=b", "--check"],
                      ["--role", "b", "update"]):
             with self.subTest(argv=argv):
-                code, _, err = self.run_cli(*argv)
-                self.assertEqual(code, 1, err)
-                self.assertIn("AssertionError: network", err)
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual(code, 1, out + err)
+                if "--json" in argv:
+                    self.assertEqual(err, "")
+                    doc = json.loads(out)
+                    self.assertEqual((doc["schema"], doc["ok"]), (1, False))
+                    self.assertIn("AssertionError: network", doc["message"])
+                else:
+                    self.assertIn("AssertionError: network", err)
 
     def test_help_with_it_is_help(self):
         code, out, _ = self.run_cli("update", "--help")

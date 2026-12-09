@@ -2,9 +2,11 @@
 each (DESIGN, "Command line"); client. It only reads, apart from a temp file in the state and log
 dirs, and its log. It never prompts.
 
---json prints one object instead: {"version", "protocol", "format", "python", "executable", "os",
-"command", "install", "helper_bundle", "box", "box_source", "claimer_source", "dirs", "servers",
-"ok", "failed", "warnings", "checks"}. "dirs" is {"state", "logs", "joined", "channels"}: the
+--json prints one schema-1 object on stdout with empty stderr: {"schema", "ok", "version",
+"protocol", "format", "python", "executable", "os", "command", "install", "helper_bundle", "box",
+"box_source", "claimer_source", "dirs", "servers", "failed", "warnings", "checks"} (plus
+"error": "doctor_failed", "message", and "fix" when failed > 0). "dirs" is {"state", "logs",
+"joined", "channels"}: the
 folders vcharon writes here (joined: a remote member's copies of its channels; channels: the
 channel root of local members). "format" is the newest channel format this vcharon reads;
 "servers" one object for each server whose session opened and echoed: {"server", "python", "os",
@@ -29,7 +31,6 @@ when there is none."""
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sys
@@ -51,6 +52,7 @@ from . import (
     plan,
     platform,
     proc,
+    proto,
     sink,
     skill,
     source,
@@ -124,8 +126,12 @@ class Report:
         # prose as ~ (proto.Hint), unless the line is whole
         fix = client_env.runnable(hint) if level != "ok" and hint else None
         note = client_env.runnable(note) if level == "ok" and note else None
-        self.checks.append({"level": level, "subject": subject, "text": text, "fix": fix,
-                            "note": note})
+        self.checks.append({
+            "level": level, "subject": subject,
+            "text": proto._printable(text),
+            "fix": None if fix is None else proto._printable(fix),
+            "note": None if note is None else proto._printable(note),
+        })
         # the fix or the note starts under the text
         if fix:
             printed = fix if whole else client_env.runnable(shown_hint(hint))
@@ -676,7 +682,8 @@ def _made_by_the_run(job, level, message, fix):
 def main(args, run):
     """vcharon doctor [--server ALIAS] [--json]: exit 0 when no check failed, else 1."""
     started = time.monotonic()
-    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
+    log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"),
+                        console=not args.json and args.verbose)
     target = args.server
     try:
         cfg, cfg_err = config.load(), None
@@ -730,16 +737,20 @@ def main(args, run):
                 _job(rep, job, session if hello is not None else None, hello, log)
     say(rep.last_line(time.monotonic() - started))
     if args.json:
-        print(json.dumps({"version": VERSION, "protocol": PROTOCOL, "format": charter.FORMAT,
-                          "python": platform.python_version(), "executable": sys.executable,
-                          "os": platform.os_name(), "command": client_env.self_command(),
-                          "install": installed, "helper_bundle": helper_bundle,
-                          "box": cfg.box_name if cfg is not None else None,
-                          "box_source": cfg.box_source if cfg is not None else None,
-                          "claimer_source": claimer_source, "dirs": folders(),
-                          "servers": servers,
-                          "ok": not rep.failed, "failed": rep.failed,
-                          "warnings": rep.warnings, "checks": rep.checks},
-                         ensure_ascii=False))
-        sys.stdout.flush()
+        doc = {"version": VERSION, "protocol": PROTOCOL, "format": charter.FORMAT,
+               "python": platform.python_version(), "executable": sys.executable,
+               "os": platform.os_name(), "command": client_env.self_command(),
+               "install": installed, "helper_bundle": helper_bundle,
+               "box": cfg.box_name if cfg is not None else None,
+               "box_source": cfg.box_source if cfg is not None else None,
+               "claimer_source": claimer_source, "dirs": folders(),
+               "servers": servers,
+               "ok": not rep.failed, "failed": rep.failed,
+               "warnings": rep.warnings, "checks": rep.checks}
+        if rep.failed:
+            doc["error"] = "doctor_failed"
+            doc["message"] = "%d check(s) failed" % rep.failed
+            doc["fix"] = next((c["fix"] for c in rep.checks
+                               if c["level"] == "FAIL" and c["fix"]), None)
+        run.emit_json(doc)
     return 1 if rep.failed else 0

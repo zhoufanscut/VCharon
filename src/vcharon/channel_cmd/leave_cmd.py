@@ -15,6 +15,7 @@ from .. import (
     membership,
     plan,
     platform,
+    proto,
     state,
     sync,
 )
@@ -50,7 +51,7 @@ def _remove(path):
     return True
 
 
-def leave(args, cfg, record, log, say, close):
+def leave(args, cfg, record, log, say, close, run):
     channel = args.channel
     name = record["name"]
     section = membership.section_of(record)
@@ -78,10 +79,10 @@ def leave(args, cfg, record, log, say, close):
         # leader's answer is close, and a lock refusal first would have it stop the watcher of
         # a channel it still leads. The locks come before the removal
         taken = None if leads or close else take()
-        return _leave_held(args, cfg, record, log, say, close, take, taken)
+        return _leave_held(args, cfg, record, log, say, close, take, taken, run)
 
 
-def _close_work(cfg, record, section, server, found, say, take, taken):
+def _close_work(cfg, record, section, server, found, say, take, taken, notes):
     """Work-channel close on server: leader check, CLOSED note check, and server.remove."""
     channel, name = record["channel"], record["name"]
     leader = membership.leader_of(found)[0] if found is not None else record["leader"]
@@ -98,20 +99,25 @@ def _close_work(cfg, record, section, server, found, say, take, taken):
         taken = take()
     # read before the removal: a local leader's folder goes with the channel
     told = _told_closed(membership.own_of(cfg, record, section), name)
+    deleted = None
     try:
         done = server.remove(channel, name, lobby=False)
     except VCharonError as e:
         if e.code != "not_found":
             raise
         say("  note    %s" % platform.tilde_text(e.message))
+        notes.append(proto._printable(e.message))
     else:
-        say("  closed %s: %d files and folders deleted" % (channel, done["deleted"]))
+        deleted = done["deleted"]
+        say("  closed %s: %d files and folders deleted" % (channel, deleted))
         if told is False:
-            say(client_env.runnable(CLOSE_UNTOLD_NOTE % channel))
-    return taken
+            untold = client_env.runnable(CLOSE_UNTOLD_NOTE % channel)
+            say(untold)
+            notes.append(untold.strip().removeprefix("note").strip())
+    return taken, deleted
 
 
-def _close_lobby(record, server, found, say, take, taken):
+def _close_lobby(record, server, found, say, take, taken, notes):
     """Lobby close --yes on server: stale check and server.remove(lobby=True)."""
     channel, name = record["channel"], record["name"]
     stale = membership.stale_reason(found, name, record) if found is not None else None
@@ -121,18 +127,21 @@ def _close_lobby(record, server, found, say, take, taken):
                                        % (channel, server.where, stale), "close")
     if taken is None:
         taken = take()
+    deleted = None
     try:
         done = server.remove(channel, name, lobby=True)
     except VCharonError as e:
         if e.code != "not_found":
             raise
         say("  note    %s" % platform.tilde_text(e.message))
+        notes.append(proto._printable(e.message))
     else:
-        say("  closed %s: %d files and folders deleted" % (channel, done["deleted"]))
-    return taken
+        deleted = done["deleted"]
+        say("  closed %s: %d files and folders deleted" % (channel, deleted))
+    return taken, deleted
 
 
-def _check_leave(record, kind_, server, found, say):
+def _check_leave(record, kind_, server, found, say, notes):
     """Checks server state for leave; returns (leader, gone)."""
     channel, name = record["channel"], record["name"]
     leader = (membership.leader_of(found)[0] if found is not None and kind_.has_leader
@@ -142,11 +151,15 @@ def _check_leave(record, kind_, server, found, say):
     stale = membership.stale_reason(found, name, record) if found is not None else None
     gone = found is None or stale is not None
     if found is None:
-        say("  note    %s is gone %s" % (channel, where))
+        msg = "%s is gone %s" % (channel, where)
+        say("  note    " + msg)
+        notes.append(msg)
     elif stale is not None:
         # the own folder gone there (or a channel made again): a LEAVE would go
         # nowhere, and a sync fails on it, so the removal comes at once
-        say("  note    %s %s %s" % (channel, where, stale))
+        msg = "%s %s %s" % (channel, where, stale)
+        say("  note    " + msg)
+        notes.append(msg)
     if kind_.has_leader and leader == name and not gone:
         # only a live channel is the leader's to close; a gone or stale one's record is
         # left like a member's, since close can't remove a channel that isn't its own.
@@ -158,12 +171,17 @@ def _check_leave(record, kind_, server, found, say):
     return leader, gone
 
 
-def _leave_held(args, cfg, record, log, say, close, take, taken):
+def _leave_held(args, cfg, record, log, say, close, take, taken, run):
+    as_json = bool(getattr(args, "json", False))
     channel = args.channel
     name = record["name"]
     kind_ = kinds.of(record)
     section = membership.section_of(record)
     leader = record["leader"]
+    notes = []
+    deleted = None
+    leave_entry_id = None
+    synced = None
     with contextlib.ExitStack() as stack:
         server = membership.record_server(cfg, record, log, stack)
         say("vcharon: %s %s  as %s on %s" % ("close" if close else "leave", channel, name,
@@ -173,12 +191,13 @@ def _leave_held(args, cfg, record, log, say, close, take, taken):
         found = membership.find_channel(server.list(), channel, server.where)
         if close:
             if kind_.has_leader:
-                taken = _close_work(cfg, record, section, server, found, say, take, taken)
+                taken, deleted = _close_work(cfg, record, section, server, found, say, take, taken,
+                                             notes)
             else:
-                taken = _close_lobby(record, server, found, say, take, taken)
+                taken, deleted = _close_lobby(record, server, found, say, take, taken, notes)
             gone = True
         else:
-            leader, gone = _check_leave(record, kind_, server, found, say)
+            leader, gone = _check_leave(record, kind_, server, found, say, notes)
             if taken is None:
                 taken = take()
     watcher, snap = taken
@@ -194,30 +213,68 @@ def _leave_held(args, cfg, record, log, say, close, take, taken):
                                    membership.rejoin_hint(channel, record["ssh"], name))
             say("  note    %s has no %s: no LEAVE posted"
                 % (platform.tilde(own), entries.MEMBER_FILE))
+            notes.append(proto._printable("%s has no %s: no LEAVE posted"
+                                          % (own, entries.MEMBER_FILE)))
             own = None
         # a leave whose run failed and is tried again posts no second LEAVE
         if own is not None and not entries.has_left(own, name):
             # the cleanup's lines after the posted line, in post's order
             cleanup = []
+            warn_cb = (lambda line: notes.append(
+                proto._printable(line.strip().removeprefix("note:").strip()))) \
+                if as_json else None
             (entry_id, _), path = membership.announce(own, name, leader or record["leader"],
                                                       kind_, "LEAVE",
                                                       "%s left %s." % (name, channel),
-                                                      cleanup.append)
+                                                      cleanup.append, warn=warn_cb)
+            leave_entry_id = entry_id
             to = kind_.announce_to(name, leader or record["leader"])
             say("  posted LEAVE %s into %s, to %s%s"
                 % (entry_id, os.path.basename(path), to,
                    " (wakes no one)" if to == "@" + name else ""))
             for line in cleanup:
                 say(line)
+                notes.append(proto._printable(line.strip()))
         if record["ssh"] is not None:
-            code = sync.sync_section(section, full=False, verbose=args.verbose)
+            if as_json:
+                code, sync_err = sync.sync_section(section, full=False, verbose=False, quiet=True,
+                                                   notes=notes)
+            else:
+                code, sync_err = sync.sync_section(section, full=False, verbose=args.verbose), None
             if code != 0:
                 flags_ = membership.name_flags(channel, name, record)
-                say(client_env.runnable(
+                msg = client_env.runnable(
                     "vcharon: the sync failed, so nothing was removed: run vcharon leave %s %s "
-                    "again once vcharon sync %s %s works" % (channel, flags_, channel, flags_)))
+                    "again once vcharon sync %s %s works" % (channel, flags_, channel, flags_))
+                if as_json:
+                    err_code, err_msg, err_hint, err_log = (
+                        sync_err or ("failed", "sync failed", None, None))
+                    fix = (proto._printable(client_env.runnable(str(err_hint))) if err_hint
+                           else (None if err_code == "interrupted"
+                                 else msg.removeprefix("vcharon: ")))
+                    doc = {
+                        "ok": False,
+                        "error": err_code or "failed",
+                        "message": proto._printable(err_msg),
+                        "fix": fix,
+                        "action": "leave",
+                        "channel": channel,
+                        "name": name,
+                        "leave_entry_id": leave_entry_id,
+                        "synced": False,
+                        "deleted": None,
+                        "removed": [],
+                        "notes": notes,
+                    }
+                    if err_log:
+                        doc["log"] = proto._printable(err_log)
+                    run.emit_json(doc)
+                    return code
+                say(msg)
                 return code
-    _remove_membership(cfg, record, section, say, (watcher, snap))
+            synced = True
+    removed = []
+    _remove_membership(cfg, record, section, say, (watcher, snap), removed=removed, notes=notes)
     if gone:
         # what an agent would otherwise ask its user about: there is nothing more to delete for
         # this membership; another one of the channel on this box is that one's to leave
@@ -226,10 +283,24 @@ def _leave_held(args, cfg, record, log, say, close, take, taken):
         except VCharonError:
             # a record that can't be read: the removal is done, and the note mustn't fail it
             others = ["(a record that can't be read)"]
-        say("  note    nothing of %s as %s is left on this machine%s"
-            % (channel, name, "; still here: %s (leave each on its own)" % ", ".join(others)
-               if others else ""))
+        msg = ("nothing of %s as %s is left on this machine%s"
+               % (channel, name, "; still here: %s (leave each on its own)" % ", ".join(others)
+                  if others else ""))
+        say("  note    " + msg)
+        notes.append(msg)
     say("OK  %s %s" % ("closed" if close else "left", channel))
+    if as_json:
+        return run.emit_json({
+            "ok": True,
+            "action": "close" if close else "leave",
+            "channel": channel,
+            "name": name,
+            "leave_entry_id": leave_entry_id,
+            "synced": synced,
+            "deleted": deleted,
+            "removed": removed,
+            "notes": notes,
+        })
     return 0
 
 
@@ -250,7 +321,7 @@ def _told_closed(own, name):
     return False
 
 
-def _remove_membership(cfg, record, section, say, watcher):
+def _remove_membership(cfg, record, section, say, watcher, removed=None, notes=None):
     """leave's and close's removal on this box: a remote member's local tree (only when its
     mailbox.local is exactly the computed joined/ path), its jobs' state, log and lock files;
     the watcher snapshot (a server member's keyed by the channel folder, as the local member's
@@ -269,6 +340,8 @@ def _remove_membership(cfg, record, section, say, watcher):
             return
         if _remove(path):
             say("  removed %s" % platform.tilde(path))
+            if removed is not None:
+                removed.append(path)
 
     own = membership.own_of(cfg, record, section)
     # the post lock's key, from the own folder before it goes
@@ -281,9 +354,14 @@ def _remove_membership(cfg, record, section, say, watcher):
             if os.path.lexists(local):
                 _remove_tree(local)
                 say("  removed %s" % platform.tilde(local))
+                if removed is not None:
+                    removed.append(local)
         elif jobs:
             say("  note    left %s in place: it isn't %s"
                 % (platform.tilde(jobs[0].mailbox.local), platform.tilde(computed)))
+            if notes is not None:
+                notes.append(proto._printable("left %s in place: it isn't %s"
+                                              % (jobs[0].mailbox.local, computed)))
         for suffix in config.MAILBOX_JOBS:
             job = section + suffix
             for path in (state.path(job), os.path.join(client_env.log_dir(), job + ".log"),
@@ -303,6 +381,8 @@ def _remove_membership(cfg, record, section, say, watcher):
         drop(membership.section_path(cfg, section))
     if snapshot.drop_held(lk, snap + ".lock"):
         say("  removed %s" % platform.tilde(snap + ".lock"))
+        if removed is not None:
+            removed.append(snap + ".lock")
 
 
 def _remove_tree(path):

@@ -14,6 +14,8 @@ from . import client_env, config, install, platform, proto
 from .log import Log
 from .proto import VCharonError
 
+# JSON contract schema version (DESIGN, "Output").
+JSON_SCHEMA = 1
 # a Ctrl-C's exit code, and a SIGTERM's in watch and sync --repeat (Run.stoppable): the
 # shell's 128 + the signal's number
 EXIT_INTERRUPTED = 130
@@ -77,7 +79,12 @@ def guarded(fn, run):
         code = run.stop_code or EXIT_INTERRUPTED
         run.log_line("error", "interrupted" if code == EXIT_INTERRUPTED
                      else "stopped by SIGTERM")
-        sys.stderr.write("vcharon: interrupted\n")
+        if run.json_mode:
+            if not run.json_emitted:
+                run.emit_json({"schema": JSON_SCHEMA, "ok": False, "error": "interrupted",
+                               "message": "interrupted", "fix": None})
+        elif run.out is None:
+            sys.stderr.write("vcharon: interrupted\n")
         if run.stop_say is not None and not run.exit_said:
             # their last line, as for every other way they end; not after one they printed
             # already (a stop that came while the watch stopped its child after EXIT change)
@@ -146,6 +153,36 @@ class Run:
         self.stop_code = None
         # whether this run printed an EXIT line (noting_exit)
         self.exit_said = False
+        # --json mode: guarded() emits a single JSON object on stdout and keeps stderr silent
+        self.json_mode = False
+        self.json_emitted = False
+
+    def emit_json(self, doc):
+        """Prints one JSON object on stdout (carrying schema: 1) and marks json_emitted so
+        guarded() won't emit a second object after a partial-result error."""
+        if "schema" not in doc:
+            doc = {"schema": JSON_SCHEMA, **doc}
+        print_json(doc)
+        self.json_emitted = True
+        return 0
+
+    def error_doc(self, err):
+        """Uniform schema-1 JSON error envelope for err (paths kept whole, text sanitized)."""
+        hint = err.hint
+        if not hint and err.code == "internal":
+            hint = "this is a bug in vcharon; see the log"
+        doc = {
+            "schema": JSON_SCHEMA,
+            "ok": False,
+            "error": err.code,
+            "message": proto._printable(err.message),
+            "fix": None if not hint else proto._printable(client_env.runnable(str(hint))),
+        }
+        if err.tail:
+            doc["tail"] = [proto._printable(line) for line in err.tail]
+        if self.log is not None:
+            doc["log"] = proto._printable(self.log.path)
+        return doc
 
     def noting_exit(self, out, skip=0):
         """out, noting in exit_said each line that is an EXIT line once its first skip
@@ -239,6 +276,10 @@ class Run:
                 self.log_line("error", err.detail)
             if self.done_line:
                 self.log_line("error", self.done_line.strip())
+        if self.json_mode:
+            if not self.json_emitted:
+                self.emit_json(self.error_doc(err))
+            return
         # The log is the job's own, so only the console line names the job. The paths in the
         # message with the home as ~: agents quote this line into channel entries; the log
         # keeps them whole. The fix line keeps its commands whole, as they must run as

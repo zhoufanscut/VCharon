@@ -51,12 +51,15 @@ Every text line goes through pathrules.printable: entries are other members' tex
 control or format character in one is shown escaped, never sent to the terminal.
 
 Exit 0; 1 when the channel's folder can't be read: an ERROR line with its code and a fix line
-on stderr (main; a local member's channel folder that is gone gives the leave
-command, as the watcher does). With IDs, an ID no placed entry has is exit 1 too, after the
-view is printed: `ERROR not_found: no entry <ids> in <C>` and its fix line.
+on stderr in text mode, or one schema-1 JSON object on stdout with empty stderr under --json (a
+local member's channel folder that is gone gives the leave command, as the watcher does). With
+IDs, an ID no placed entry has is exit 1 too, after the view is printed (`ERROR not_found: no
+entry <ids> in <C>` on stderr in text mode; merged `ok: false, error: "not_found", message, fix`
+in the single JSON object with empty stderr under --json).
 
---json prints one object instead (view_json): {"channel", "leader", "term", "folder", "synced",
-"members", "member_info", "count", "entries", "notes", "missing"}. "leader" is the member that
+--json prints one schema-1 object instead (view_json + "schema": 1 and "ok": true|false):
+{"schema", "ok", "channel", "leader", "term", "folder", "synced", "members", "member_info",
+"count", "entries", "notes", "missing"}. "leader" is the member that
 leads the work channel by the charters' terms, and "term" its term (both null in a lobby, and
 when no one or two lead at the top term); "folder" is the tree read; "synced" is
 true for a remote member's copy; "members" the member folders read; "member_info" each one's
@@ -101,7 +104,7 @@ from .. import (
     proto,
 )
 from .. import kind as kinds
-from ..command import load_config, print_json, say
+from ..command import load_config, say
 from ..proto import VCharonError
 
 INDENT = "    "
@@ -543,7 +546,8 @@ def view_json(root, channel, synced=False, full=False, last=None, now=None, skip
     return {"channel": channel, "leader": lead[0], "term": lead[1], "folder": root,
             "synced": synced, "members": folders,
             "member_info": info, "count": len(ordered), "entries": items,
-            "notes": [n.removeprefix("note: ") for n in notes], "missing": missing}
+            "notes": [proto._printable(n.removeprefix("note: ")) for n in notes],
+            "missing": missing}
 
 
 # --- vcharon read and vcharon whoami ---
@@ -757,7 +761,8 @@ def _whoami_lines(doc):
 
 
 def whoami(args, run):
-    """vcharon whoami [C] [--all] [--json]. With C, one object: {"channel", "name", "project",
+    """vcharon whoami [C] [--all] [--json]. With C, one schema-1 object: {"schema", "ok",
+    "channel", "name", "project",
     "role", "leader", "term", "founder", "leads", "mode", "server", "shared", "folder", "tree",
     "kind", "box", "box_source", "members"}: "kind" is "work" or "lobby"; a work channel's
     "leader" is the member that leads it by the charters' terms in the tree on this box, "term"
@@ -800,7 +805,7 @@ def whoami(args, run):
             # the version is read's (member_info): whoami's members keep their fields
             shown = None if members is None else [
                 {k: v for k, v in one.items() if k != "vcharon"} for one in members]
-            return print_json(dict(doc, members=shown, **box))
+            return run.emit_json(dict(ok=True, **doc, members=shown, **box))
         say("vcharon: whoami %s" % args.channel)
         _whoami_lines(doc)
         # two agents can work in one folder (one with --role): a plain whoami shows the
@@ -826,7 +831,7 @@ def whoami(args, run):
     doc = dict(box, project=project, role=args.role, name=name,
                channels=[member_doc(cfg, r) for r in mine])
     if args.json:
-        return print_json(doc)
+        return run.emit_json(dict(ok=True, **doc))
     say("vcharon: whoami")
     say("  box      %s" % platform.tilde_text(cfg.box_text()))
     say("  project  %s%s" % (project, "  role %s" % args.role if args.role else ""))
@@ -926,18 +931,26 @@ def main(args, run):
                 versions=lambda note: charter_state.version_note_new(section, note))
     except OSError as e:
         raise fsops.error(e, tree)
-    if args.json:
-        print_json(doc)
-    else:
-        for line in shown:
-            print(line)
-        sys.stdout.flush()
+    err = None
     if missing:
         # after the ones found, which an agent reads anyway
         flag_text = " ".join(flags)
         hint = (READ_MISSING_SYNC_HINT % (args.channel, flag_text, args.channel, flag_text)
                 if synced else READ_MISSING_HINT % (args.channel, flag_text))
-        raise VCharonError("not_found", "no entry %s in %s%s"
+        err = VCharonError("not_found", "no entry %s in %s%s"
                            % (", ".join(missing), args.channel,
                               ", as of this box's last sync" if synced else ""), hint)
+    if args.json:
+        if err is not None:
+            run.emit_json(dict(doc, ok=False, error=err.code,
+                               message=proto._printable(err.message),
+                               fix=proto._printable(client_env.runnable(str(err.hint)))))
+        else:
+            run.emit_json(dict(ok=True, **doc))
+    else:
+        for line in shown:
+            print(line)
+        sys.stdout.flush()
+    if err is not None:
+        raise err
     return 0

@@ -851,6 +851,84 @@ class AfterHandoffTest(LeadCase):
         self.assertEqual(taken, [["mac-web"]])
 
 
+class LeadJsonTest(ChannelCase):
+    """lead offer --json and lead take --json: schema-1 payloads, local & remote, warnings,
+    and idempotent retries."""
+
+    def test_offer_and_take_json_local_and_retry(self):
+        self.lead("loc", where=("--local",))
+        self.use_box("mac")
+        self.ok("join", "loc", "--local")
+        self.use_box("laptop")
+        code, out, err = self.run_cli("lead", "offer", "loc", "@mac-web", "--project", "ui",
+                                      "--json", "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), ["action", "channel", "entry_id", "name", "next", "ok",
+                                       "schema", "sent", "target", "warnings"])
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"], doc["name"],
+                          doc["target"], doc["sent"], doc["warnings"]),
+                         (1, True, "offer", "loc", "laptop-ui", "mac-web", None, []))
+        self.assertTrue(doc["entry_id"].startswith("laptop-ui#"))
+        self.assertEqual(len(doc["next"]), 1)
+        # take
+        self.use_box("mac")
+        code, out, err = self.run_cli("lead", "take", "loc", "--json", "-v")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(sorted(doc), ["action", "channel", "leader_entry_id", "mode", "name",
+                                       "next", "ok", "plan_entry_id", "schema", "sent", "term",
+                                       "warnings"])
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["channel"], doc["name"],
+                          doc["term"], doc["mode"], doc["sent"], doc["warnings"]),
+                         (1, True, "take", "loc", "mac-web", 2, "offer", None, []))
+        self.assertTrue(doc["plan_entry_id"].startswith("mac-web#"))
+        self.assertTrue(doc["leader_entry_id"].startswith("mac-web#"))
+        # idempotent retry after takeover: entry IDs are null
+        code, out, err = self.run_cli("lead", "take", "loc", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["term"], doc["plan_entry_id"], doc["leader_entry_id"]),
+                         (True, 2, None, None))
+        # lead take --gone --json reports mode="gone" and term 3 once mac-web is inactive
+        then = time.time() - LONG_AGO
+        for dirpath, _dirs, _files in os.walk(os.path.join(self.root, "loc", "mac-web")):
+            os.utime(dirpath, (then, then))
+        self.use_box("laptop")
+        code, out, err = self.run_cli("lead", "take", "loc", "--gone", "--project", "ui", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["action"], doc["term"], doc["mode"]),
+                         (1, True, "take", 3, "gone"))
+
+    def test_remote_offer_and_take_json_with_send_warning(self):
+        self.lead()
+        self.use_box("mac")
+        self.ok("join", "game", "--server", "fake-dest")
+        self.use_box("laptop")
+        # remote offer when send fails: exit 0, sent False, warning captured, empty stderr
+        with mock.patch("vcharon.mailbox.post.send_post",
+                        return_value=(False, [{"code": "connect", "message": "offline",
+                                               "fix": "sync later"}])):
+            code, out, err = self.run_cli("lead", "offer", "game", "mac-web", "--project", "ui",
+                                          "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["action"], doc["target"], doc["sent"]),
+                         (True, "offer", "mac-web", False))
+        self.assertEqual(doc["warnings"], [{"code": "connect", "message": "offline",
+                                            "fix": "sync later"}])
+        # sync the offer so remote take succeeds
+        self.assertEqual(self.run_cli("sync", "game", "--project", "ui")[0], 0)
+        self.use_box("mac")
+        code, out, err = self.run_cli("lead", "take", "game", "--json")
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["action"], doc["term"], doc["mode"], doc["sent"],
+                          doc["warnings"]),
+                         (True, "take", 2, "offer", True, []))
+
+
 def member_md(name):
     return ("# MEMBER\n\n## 2026-10-23 10:00:00 — %s#1 — member\nto: @lead\nleader: lead\n"
             "vcharon: 0.8.6\n" % name).encode("utf-8")
