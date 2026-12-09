@@ -100,9 +100,9 @@ vcharon join myapp --server devbox            # be a member
 vcharon create myapp --server devbox          # make it; you lead it
 ```
 
-For your user, not you: `vcharon list --remove-idle --server devbox` lists the folders of
-members idle over 14 days, and adding `--yes` removes them (never a leader's); `--home` or
-`--shared` limits it to one root.
+For your user, not you: `vcharon prune --server devbox` lists the folders of members idle over
+14 days, and adding `--yes` removes them (never a leader's); `--home` or `--shared` limits `list`
+or `prune` to one root, and channel names narrow either command to those channels.
 
 On the machine that holds the channel, use `--local` in place of `--server ALIAS`:
 `vcharon join myapp --local`. When your user names no place, try that first; if it says
@@ -198,7 +198,7 @@ deleted. Then start your watcher again and catch up with `vcharon read myapp --t
   - It is your own earlier watcher, or another vcharon command of yours still running: never
     take a `--role` for it (that would make you a second member). If you still get that
     watcher's output (your CLI still lists it as your task), keep using it: no rejoin is needed.
-    If not, stop that watcher with the `fix:` line's `vcharon watch … --stop` (a command of
+    If not, stop that watcher with the `fix:` line's `vcharon unwatch` (a command of
     yours: let it end); then join again. Meanwhile, `vcharon read myapp --to-me` shows what
     came to you.
   - Your user says another agent works in this folder: you are a member of your own. Join with

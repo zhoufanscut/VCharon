@@ -23,7 +23,7 @@ LINUX = sys.platform.startswith("linux")
 SHARED_TOP = "/var/tmp/vcharon"
 SHARED_ENV = "VCHARON_SHARED_ROOT"
 # What vcharon makes below it gets these modes, whatever the umask: any member's account can
-# then remove what another's made (a close, list --remove-idle). No sticky bit, for the same
+# then remove what another's made (a close, prune). No sticky bit, for the same
 # reason.
 SHARED_DIR_MODE = 0o777
 SHARED_FILE_MODE = 0o666

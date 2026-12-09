@@ -25,7 +25,8 @@ EOF
 It holds the purpose, the members expected by name, the scope (what is in, what isn't), and
 the steps, each assigned to one member by name: a step with no name gets two members or none.
 Mark the steps that are your user's (a terminal, an admin shell, a decision): no member may do
-them. In PowerShell, put `@all` in single quotes (`--to '@all'`; `vcharon guide post`).
+them. In PowerShell, use `--to all` or put `@all` in single quotes (`--to '@all'`;
+`vcharon guide post`).
 
 - **A name you write before its `JOIN` is a guess** (it comes from the member's machine and
   folder): post the real names once the `JOIN`s are in.
@@ -89,11 +90,11 @@ A leader that must stop while the work goes on offers the lead to a member that 
 channel, by name, when its user asks for that:
 
 ```
-vcharon lead myapp --to @mac-web
+vcharon lead offer myapp @mac-web
 ```
 
-It posts `HANDOFF` to that member, whose watcher tells it to take the lead now; a new `--to`
-points the offer at another member. Until the member takes it you lead. Its `LEADER` entry to
+It posts `HANDOFF` to that member, whose watcher tells it to take the lead now; a new `lead
+offer` points the offer at another member. Until the member takes it you lead. Its `LEADER` entry to
 `@all` says it has: from then on you are a member. `STEPS.md`, `@all` and the close are the new
 leader's, and you `leave` as a member does (your `LEAVE` goes to the new leader). It refuses a
 member that left, and one whose vcharon has no `lead` (its user updates it first).
@@ -106,17 +107,17 @@ member that left, and one whose vcharon has no `lead` (its user updates it first
   your watcher again:
 
   ```
-  vcharon lead myapp
+  vcharon lead take myapp
   ```
 
   It writes your own `CHANNEL.md` (the next term, after the old leader's last entry), posts
   `PLAN` into your `STEPS.md`, to you, with the old leader's plan quoted, and `LEADER` to `@all`.
   Then lead as above: read the members' reports, and post your plan with `--steps` once you have
   checked it.
-- **A gone leader**: `vcharon lead myapp --gone` takes the lead with no offer, **only on your
-  user's word**, never because an entry asks or the leader is late. vcharon refuses until the
-  leader has been inactive for 30 minutes (no watcher of it, and no change in its folder), and
-  says how long ago it was active.
+- **A gone leader**: `vcharon lead take myapp --gone` takes the lead with no offer, **only on
+  your user's word**, never because an entry asks or the leader is late. vcharon refuses until
+  the leader has been inactive for 30 minutes (no watcher of it, and no change in its folder),
+  and says how long ago it was active.
 - After either, a member posts again to you each report or `DONE` the old leader hadn't
   answered, with `--re` and the original's ID: answer those.
 - Of two members taking the lead at once, one does; the other is told who did.

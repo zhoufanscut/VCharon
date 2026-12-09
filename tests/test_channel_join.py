@@ -64,7 +64,7 @@ WATCHER_LOCKED = ("ERROR another watcher is running on this mailbox (%s.lock), o
 WATCHER_LOCKED_FIX = ("  fix: the PID, if shown, holds the lock: this membership's watcher, or "
                       "its create, join, leave or close. Your watcher you still see: keep using "
                       "it. A command of yours: let it end. Not yours: ask your user. Your watcher "
-                      "you lost: stop it, then start yours: vcharon watch game --stop %s")
+                      "you lost: stop it, then start yours: vcharon unwatch game %s")
 
 
 def watcher_locked(snapshot, flags):
@@ -427,7 +427,7 @@ class CreateJoinTest(ChannelCase):
                                                 os.path.join(self.root, "game")) + ".lock")
         # with this server's record, the fix can offer the stop, which finds that membership
         fix = ("your own earlier watcher: keep using it, or if you no longer get its output, "
-               "stop it with vcharon watch game --stop %s (a command of yours: let it end); "
+               "stop it with vcharon unwatch game %s (a command of yours: let it end); "
                "another agent's (your user says so): join with --role R; unsure: ask your user")
         self.assertEqual(self.refusal("join", "game", "--local"), (
             "ERROR channel: a live session holds mac-web in game (this machine's record: the "
@@ -1031,9 +1031,9 @@ class WorkRejoinPrintTest(ChannelCase):
         self.join()
         self.join("linux", "api")
         self.use_box("laptop")
-        self.ok("lead", "game", "--to", "@linux-api", "--project", "ui")
+        self.ok("lead", "offer", "game", "@linux-api", "--project", "ui")
         self.use_box("linux")
-        self.ok("lead", "game", "--project", "api")
+        self.ok("lead", "take", "game", "--project", "api")
         self.ok("post", "game", "--steps", "--to", "@all", "--title", "current plan",
                 "--body", "work now", "--project", "api")
         # Each new leader has its own charter and an inherited PLAN addressed to itself.

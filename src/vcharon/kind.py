@@ -43,7 +43,7 @@ class Work:
         return chain.counts_all(folder, number)
 
     def day_file(self, when):
-        """The file a post with no --file goes into, from its heading's time; None for
+        """The file a post with no --into goes into, from its heading's time; None for
         RESULTS.md."""
         return
 

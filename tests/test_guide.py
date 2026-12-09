@@ -99,9 +99,10 @@ class GuideCommandTest(FakeSshCase):
 
     def test_every_verb_takes_the_identity_flags(self):
         verbs = verb_options(cli._parser(), "", {})
-        # 'skill' alone is no command; '' is the top level (--update, --version)
-        del verbs[""], verbs["skill"]
-        self.assertIn("skill install", verbs)
+        # 'skill' and 'lead' alone are parent verbs; '' is the top level (--version)
+        del verbs[""], verbs["skill"], verbs["lead"]
+        self.assertLessEqual({"skill install", "lead offer", "lead take", "update", "prune",
+                              "unwatch"}, set(verbs))
         for verb, options in sorted(verbs.items()):
             with self.subTest(verb=verb):
                 self.assertLessEqual({"--project", "--role"}, options)
@@ -161,6 +162,11 @@ def guide_commands(text):
         if len(words) == 2 and words[0] == "vcharon" and not words[1].startswith("-"):
             out.append((span, words[1:], True))
             continue
+        if (len(words) == 3 and words[0] == "vcharon"
+                and tuple(words[1:3]) in (("lead", "offer"), ("lead", "take"),
+                                          ("skill", "install"))):
+            out.append((span, words[1:3], True))
+            continue
         out += [(span, argv, False) for argv in commands(span)]
     return out
 
@@ -169,7 +175,7 @@ def check(case, argv, name_only):
     """argv parses (or, for a command's name, its verb exists), and every guide topic it names
     exists."""
     if name_only:
-        case.assertIn(argv[0], client_env.COMMANDS)
+        case.assertIn(argv[0], client_env.COMMANDS + ("update",))
     else:
         parse(case, argv)
     if argv[0] == "guide":
@@ -237,8 +243,8 @@ class GuideFlagsTest(unittest.TestCase):
 
 def synopsis():
     """DESIGN's "Command line" block as {verb path: its text}, the continuation lines joined; a
-    sub-verb is keyed by its full path ('skill install') and the top-level flags (--version,
-    --update) are under ''."""
+    sub-verb is keyed by its full path ('skill install') and the top-level flags (--version)
+    are under ''."""
     with open(os.path.join(REPO, "DESIGN.md"), encoding="utf-8") as f:
         text = f.read()
     block = text.split("\n## Command line\n", 1)[1].split("```\n", 2)[1]
@@ -635,7 +641,7 @@ L3_TRIGGERS = {
         "a leader's leave refused: a refusal's fix line",
     ("membership.py", "GONE_STEPS", "end"):
         "the channel-gone fix line: the channel closed, or the own folder removed",
-    ("mailbox/stop.py", "STOP_FIX", "watch"): "watch --stop's refusal when the watcher didn't "
+    ("mailbox/stop.py", "STOP_FIX", "watch"): "unwatch's refusal when the watcher didn't "
                                               "stop: each CLI's own way to stop it",
     ("guide/__init__.py", "index", "start"): "the index points to setup and new-session cases",
 }

@@ -1,4 +1,4 @@
-"""vcharon --update: version maths, the install kind, the release, the swap and the flag
+"""vcharon update: version maths, the install kind, the release, the swap and the command
 (DESIGN, "Self-update").
 
 Nothing here touches the network: update._open is the module's one network call, and every
@@ -220,7 +220,7 @@ class VersionTest(unittest.TestCase):
                 self.assertIs(update.is_newer(candidate, current), want)
 
     def test_which_builds_are_pre_releases(self):
-        # what makes a plain --update count pre-releases: a post-release is a final's
+        # what makes a plain update count pre-releases: a post-release is a final's
         for text, want in (("0.5.0rc1", True), ("v0.5.0b2", True), ("0.5.0.dev1", True),
                            ("0.5.0", False), ("0.5.0.post1", False), ("nightly", False)):
             with self.subTest(text=text):
@@ -1044,7 +1044,7 @@ class SmokeArgvTest(unittest.TestCase):
 
 
 class PackedReleaseTest(UpdateCase):
-    """The assets tests/pack.py makes for a release, as --update downloads them: the release
+    """The assets tests/pack.py makes for a release, as update downloads them: the release
     workflow packs with pack.py and the updater reads with update.py, so a change to either
     alone must fail here, not in a user's update."""
 
@@ -1446,7 +1446,7 @@ class WindowsSwapTest(unittest.TestCase):
 # --- the flag ---
 
 class UpdateFlagTest(FakeSshCase):
-    """vcharon --update through the command line: a binary install of a stand-in, GitHub
+    """vcharon update through the command line: a binary install of a stand-in, GitHub
     faked."""
 
     maxDiff = None
@@ -1485,11 +1485,11 @@ class UpdateFlagTest(FakeSshCase):
 
     def test_up_to_date(self):
         self.serve(Net({update.API_LATEST: json.dumps(release_json(tag="v" + vcharon.VERSION))}))
-        code, doc, err = self.run_json("--update", "--json")
+        code, doc, err = self.run_json("update", "--json")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual((doc["ok"], doc["update_available"], doc["changed"]),
                          (True, False, False))
-        code, out, err = self.run_cli("--update")
+        code, out, err = self.run_cli("update")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines(), [
             "vcharon: update", "  current  %s (binary, %s)" % (vcharon.VERSION, self.target),
@@ -1499,13 +1499,13 @@ class UpdateFlagTest(FakeSshCase):
 
     def test_ahead_of_the_release(self):
         self.serve(Net({update.API_LATEST: json.dumps(release_json(tag="v0.0.1"))}))
-        code, out, _ = self.run_cli("--update")
+        code, out, _ = self.run_cli("update")
         self.assertEqual(code, 0)
         self.assertIn("  %s is ahead of the latest release" % vcharon.VERSION, out.splitlines())
 
     def test_json_reports_without_installing(self):
         self.patch(update, "apply_update", new=never_called)
-        code, doc, err = self.run_json("--update", "--json")
+        code, doc, err = self.run_json("update", "--json")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual({k: doc[k] for k in ("update_available", "latest", "tag", "changed",
                                               "confirmed", "ok")},
@@ -1537,10 +1537,10 @@ class UpdateFlagTest(FakeSshCase):
         self.as_build("1.0.0")
         self.patch(update, "apply_update", new=never_called)
         net = self.serve_list(release_json("v99.0.0rc1", prerelease=True))
-        code, doc, _ = self.run_json("--update", "--json")
+        code, doc, _ = self.run_json("update", "--json")
         self.assertEqual((code, doc["latest"], doc["prerelease"], doc["rc"]),
                          (0, "9.9.9", False, False))
-        code, out, _ = self.run_cli("--update")
+        code, out, _ = self.run_cli("update")
         self.assertEqual(code, 0)
         self.assertIn("  latest   9.9.9 (https://github.com/%s/releases/tag/v9.9.9)"
                       % update.REPO, out.splitlines())
@@ -1551,34 +1551,34 @@ class UpdateFlagTest(FakeSshCase):
         self.patch(update, "apply_update", new=never_called)
         net = self.serve_list(release_json("v9.9.9"),
                               release_json("v99.0.0rc1", prerelease=True))
-        code, doc, _ = self.run_json("--update", "--rc", "--json")
+        code, doc, _ = self.run_json("update", "--rc", "--json")
         self.assertEqual({k: doc[k] for k in ("latest", "tag", "prerelease", "rc",
                                               "update_available", "changed")},
                          {"latest": "99.0.0rc1", "tag": "v99.0.0rc1", "prerelease": True,
                           "rc": "flag", "update_available": True, "changed": False})
         self.assertEqual(sorted(doc), list(self.BASE_KEYS))
-        code, out, err = self.run_cli("--update", "--rc")
+        code, out, err = self.run_cli("update", "--rc")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines()[1:], [
             "  current  %s (binary, %s)" % (vcharon.VERSION, self.target),
             "  latest   99.0.0rc1 (pre-release, %s)" % self.RC_URL,
-            "  99.0.0rc1 is available; to install it: vcharon --update --rc --yes"])
+            "  99.0.0rc1 is available; to install it: vcharon update --rc --yes"])
         self.assertEqual(net.urls, [update.API_RELEASES] * 2)
         self.assert_untouched()
 
     def test_rc_installs_with_yes_and_force(self):
         self.serve_list(release_json("v99.0.0rc1", prerelease=True),
                         binary_version="99.0.0rc1")
-        code, doc, err = self.run_json("--update", "--rc", "--yes", "--json")
+        code, doc, err = self.run_json("update", "--rc", "--yes", "--json")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual((doc["changed"], doc["installed"], doc["rc"]), (True, "99.0.0rc1", "flag"))
         self.assertEqual(read(self.target), fake_binary("99.0.0rc1"))
         # --force with --rc: an older pre-release can be installed
         self.serve_list(release_json("v0.0.1rc1", prerelease=True), binary_version="0.0.1rc1")
-        code, out, _ = self.run_cli("--update", "--rc", "--force")
+        code, out, _ = self.run_cli("update", "--rc", "--force")
         self.assertEqual((code, out.splitlines()[-1]),
-                         (0, "  0.0.1rc1 can be installed: vcharon --update --rc --force --yes"))
-        code, doc, _ = self.run_json("--update", "--force", "--rc", "--yes", "--json")
+                         (0, "  0.0.1rc1 can be installed: vcharon update --rc --force --yes"))
+        code, doc, _ = self.run_json("update", "--force", "--rc", "--yes", "--json")
         self.assertEqual((code, doc["installed"], doc["prerelease"]), (0, "0.0.1rc1", True))
 
     def test_a_pre_release_build_counts_pre_releases(self):
@@ -1586,41 +1586,41 @@ class UpdateFlagTest(FakeSshCase):
         self.patch(update, "apply_update", new=never_called)
         rc2 = release_json("v0.5.0rc2", prerelease=True)
         net = self.serve_list(release_json("v0.4.2"), rc2)
-        code, doc, _ = self.run_json("--update", "--json")
+        code, doc, _ = self.run_json("update", "--json")
         self.assertEqual((code, doc["latest"], doc["prerelease"], doc["rc"],
                           doc["update_available"]), (0, "0.5.0rc2", True, "current", True))
-        code, out, _ = self.run_cli("--update")
+        code, out, _ = self.run_cli("update")
         self.assertEqual(out.splitlines()[2:4], [
             "  note: this build is a pre-release, so pre-releases count too",
             "  latest   0.5.0rc2 (pre-release, https://github.com/%s/releases/tag/v0.5.0rc2)"
             % update.REPO])
         # with the flag too, the flag is the reason given
-        code, doc, _ = self.run_json("--update", "--rc", "--json")
+        code, doc, _ = self.run_json("update", "--rc", "--json")
         self.assertEqual((doc["latest"], doc["rc"]), ("0.5.0rc2", "flag"))
-        code, out, _ = self.run_cli("--update", "--rc")
+        code, out, _ = self.run_cli("update", "--rc")
         self.assertNotIn("  note: this build", out)
         # the final, once out, is newer than every rc
         net = self.serve_list(release_json("v0.5.0"), rc2)
-        code, doc, _ = self.run_json("--update", "--json")
+        code, doc, _ = self.run_json("update", "--json")
         self.assertEqual((doc["latest"], doc["prerelease"], doc["rc"]), ("0.5.0", False, "current"))
         self.assertEqual(net.urls, [update.API_RELEASES])
 
     def test_a_pre_release_build_up_to_date(self):
         self.as_build("0.5.0rc2")
         self.serve_list(release_json("v0.5.0rc2", prerelease=True))
-        code, out, _ = self.run_cli("--update")
+        code, out, _ = self.run_cli("update")
         self.assertEqual((code, out.splitlines()[-2:]),
                          (0, ["  0.5.0rc2 is the latest release or pre-release", "OK"]))
         self.serve_list(release_json("v0.5.0rc1", prerelease=True))
-        code, out, _ = self.run_cli("--update")
+        code, out, _ = self.run_cli("update")
         self.assertIn("  0.5.0rc2 is ahead of the latest release or pre-release",
                       out.splitlines())
 
     def test_no_terminal_reports_and_says_how(self):
         self.patch(update, "apply_update", new=never_called)
-        code, out, err = self.run_cli("--update")
+        code, out, err = self.run_cli("update")
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("  9.9.9 is available; to install it: vcharon --update --yes",
+        self.assertIn("  9.9.9 is available; to install it: vcharon update --yes",
                       out.splitlines())
         self.assert_untouched()
 
@@ -1629,7 +1629,7 @@ class UpdateFlagTest(FakeSshCase):
         for answer in ("", "n", "no", "N", "later", "Y ES", EOFError(), KeyboardInterrupt()):
             with self.subTest(answer=answer):
                 self.tty(answer)
-                code, out, err = self.run_cli("--update")
+                code, out, err = self.run_cli("update")
                 self.assertEqual((code, err), (0, ""))
                 self.assertEqual(out.splitlines()[-1], "  cancelled; nothing was changed")
         self.assert_untouched()
@@ -1640,7 +1640,7 @@ class UpdateFlagTest(FakeSshCase):
                 with open(self.target, "wb") as f:
                     f.write(OLD)
                 self.tty(answer)
-                code, out, err = self.run_cli("--update")
+                code, out, err = self.run_cli("update")
                 self.assertEqual((code, err), (0, ""))
                 self.assertIn("  updated %s -> 9.9.9: %s" % (vcharon.VERSION, self.target),
                               out.splitlines())
@@ -1649,7 +1649,7 @@ class UpdateFlagTest(FakeSshCase):
 
     def test_yes_skips_the_question(self):
         self.tty(AssertionError("--yes must not ask"))
-        code, out, err = self.run_cli("--update", "--yes")
+        code, out, err = self.run_cli("update", "--yes")
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
         self.assertTrue(any(line.startswith("  downloading ") for line in lines), lines)
@@ -1664,19 +1664,19 @@ class UpdateFlagTest(FakeSshCase):
         self.patch(update, "apply_update", new=never_called)
         self.tty(AssertionError("nothing to ask: it can't install anyway"))
         command = 'pipx install --force "git+https://github.com/zhoufanscut/VCharon@v9.9.9"'
-        code, doc, err = self.run_json("--update", "--json")
+        code, doc, err = self.run_json("update", "--json")
         self.assertEqual(code, 1)
         self.assertEqual((doc["ok"], doc["error"], doc["command"], doc["fix"]),
                          (False, "not_self_updatable", command, command))
         self.assertEqual(err.splitlines(), [
-            "ERROR update: this vcharon was installed with pipx, so vcharon --update can't "
+            "ERROR update: this vcharon was installed with pipx, so vcharon update can't "
             "replace it (only the standalone binary)", "  fix: " + command])
 
     def test_a_network_failure_is_1(self):
         self.serve(Net({update.API_LATEST: update.UpdateError("network", "couldn't reach "
                                                               "api.github.com: no route",
                                                               update.NETWORK_FIX)}))
-        code, doc, err = self.run_json("--update", "--json")
+        code, doc, err = self.run_json("update", "--json")
         self.assertEqual((code, doc["ok"], doc["error"], doc["fix"]),
                          (1, False, "network", update.NETWORK_FIX))
         # rc is known before the read; whether one is newer isn't
@@ -1692,7 +1692,7 @@ class UpdateFlagTest(FakeSshCase):
             raise update.UpdateError("checksum_mismatch", "it failed: checksum_mismatch")
 
         self.patch(update, "apply_update", new=fail)
-        code, doc, err = self.run_json("--update", "--yes", "--json")
+        code, doc, err = self.run_json("update", "--yes", "--json")
         self.assertEqual((code, doc["error"]), (1, "checksum_mismatch"))
         self.assertTrue(err.startswith("ERROR update: it failed: "), err)
         self.assertIn("\n  fix: ", err)
@@ -1708,7 +1708,7 @@ class UpdateFlagTest(FakeSshCase):
 
         self.patch(update, "apply_update", new=fail)
         with mock.patch.object(platform, "home", return_value=home):
-            code, doc, err = self.run_json("--update", "--yes", "--json")
+            code, doc, err = self.run_json("update", "--yes", "--json")
         self.assertEqual((code, doc["error"], doc["fix"]),
                          (1, "install_failed", text % self.target))
         self.assertIn("\n  fix: %s\n" % (text % ("~" + self.target[len(home):])), err)
@@ -1718,7 +1718,7 @@ class UpdateFlagTest(FakeSshCase):
             raise RuntimeError("something nobody predicted")
 
         self.patch(update, "apply_update", new=boom)
-        code, doc, _ = self.run_json("--update", "--yes", "--json")
+        code, doc, _ = self.run_json("update", "--yes", "--json")
         self.assertEqual((code, doc["ok"], doc["error"]), (1, False, "failed"))
         self.assertIn("RuntimeError", doc["message"])
         # the traceback is in the log, never on stdout
@@ -1726,14 +1726,14 @@ class UpdateFlagTest(FakeSshCase):
                   encoding="utf-8") as f:
             self.assertIn("Traceback", f.read())
         self.patch(update, "latest_release", new=boom)
-        code, doc, _ = self.run_json("--update", "--json")
+        code, doc, _ = self.run_json("update", "--json")
         self.assertEqual((code, doc["error"]), (1, "failed"))
 
     def test_impossible_updates_refuse_before_the_question(self):
         self.tty(AssertionError("must not ask about an impossible update"))
         self.patch(update, "platform_asset", return_value=None)
         self.patch(update, "apply_update", new=never_called)
-        code, _, err = self.run_cli("--update")
+        code, _, err = self.run_cli("update")
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines()[1], "  fix: " + update.PIPX_FIX)
         self.assert_untouched()
@@ -1742,7 +1742,7 @@ class UpdateFlagTest(FakeSshCase):
                  "prerelease", "rc", "tag", "update_available", "url")
 
     def test_end_to_end(self):
-        code, doc, err = self.run_json("--update", "--yes", "--json")
+        code, doc, err = self.run_json("update", "--yes", "--json")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(sorted(doc), sorted(self.BASE_KEYS + ("installed", "previous",
                                                                "skills", "verified")))
@@ -1783,7 +1783,7 @@ class UpdateFlagTest(FakeSshCase):
 
     def test_the_new_binary_rewrites_vcharons_skill_copies(self):
         self.skill_release()
-        code, out, err = self.run_cli("--update", "--yes")
+        code, out, err = self.run_cli("update", "--yes")
         self.assertEqual((code, err), (0, ""))
         # the installed binary, for vcharon's copies alone: the user's own file isn't named
         with open(self.ran, encoding="utf-8") as f:
@@ -1792,14 +1792,14 @@ class UpdateFlagTest(FakeSshCase):
         self.assertIn("  skill rewritten by 9.9.9: %s, %s"
                       % (platform.tilde(skill.path("claude")), platform.tilde(skill.path("agy"))),
                       out.splitlines())
-        code, doc, err = self.run_json("--update", "--yes", "--force", "--json")
+        code, doc, err = self.run_json("update", "--yes", "--force", "--json")
         self.assertEqual((code, doc["skills"]),
                          (0, {"paths": [skill.path("claude"), skill.path("agy")],
                               "ok": True, "fix": None}))
 
     def test_a_failed_rewrite_is_a_note(self):
         self.skill_release(rc=1, err="ERROR refused: no\n")
-        code, out, err = self.run_cli("--update", "--yes")
+        code, out, err = self.run_cli("update", "--yes")
         # the update is done: exit 0, with the command to run
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(read(self.target)[:6], b"import")
@@ -1807,7 +1807,7 @@ class UpdateFlagTest(FakeSshCase):
         self.assertIn("  note: the skill wasn't rewritten for 9.9.9 (it exited 1: ERROR refused: "
                       "no); run: %s" % fix, out.splitlines())
         self.assertEqual(out.splitlines()[-1], "OK")
-        code, doc, err = self.run_json("--update", "--yes", "--force", "--json")
+        code, doc, err = self.run_json("update", "--yes", "--force", "--json")
         self.assertEqual((code, doc["ok"], doc["skills"]),
                          (0, True, {"paths": [skill.path("claude"), skill.path("agy")],
                                     "ok": False, "fix": fix}))
@@ -1819,16 +1819,16 @@ class UpdateFlagTest(FakeSshCase):
                         DOWNLOAD: read(tarball),
                         SUMS: "%s  %s\n" % (sha256(tarball), TARBALL)}))
         self.tty("n")
-        code, out, _ = self.run_cli("--update", "--force")
+        code, out, _ = self.run_cli("update", "--force")
         self.assertEqual((code, out.splitlines()[-1]), (0, "  cancelled; nothing was changed"))
         self.assert_untouched()
         # no terminal: the line that says how keeps the --force
         self.patch(command, "stdin_is_terminal", return_value=False)
-        code, out, _ = self.run_cli("--update", "--force")
+        code, out, _ = self.run_cli("update", "--force")
         self.assertEqual((code, out.splitlines()[-1]),
-                         (0, "  %s can be reinstalled: vcharon --update --force --yes" % version))
+                         (0, "  %s can be reinstalled: vcharon update --force --yes" % version))
         self.assert_untouched()
-        code, doc, _ = self.run_json("--update", "--force", "--yes", "--json")
+        code, doc, _ = self.run_json("update", "--force", "--yes", "--json")
         self.assertEqual((code, doc["changed"]), (0, True))
         self.assertEqual(read(self.target), fake_binary(version))
 
@@ -1838,22 +1838,22 @@ class UpdateFlagTest(FakeSshCase):
         self.serve(Net({update.API_LATEST: json.dumps(release_json(tag="v0.0.1")),
                         DOWNLOAD: read(tarball),
                         SUMS: "%s  %s\n" % (sha256(tarball), TARBALL)}))
-        code, out, _ = self.run_cli("--update", "--force")
+        code, out, _ = self.run_cli("update", "--force")
         self.assertEqual((code, out.splitlines()[-1]),
-                         (0, "  0.0.1 can be installed: vcharon --update --force --yes"))
-        code, doc, _ = self.run_json("--update", "--force", "--yes", "--json")
+                         (0, "  0.0.1 can be installed: vcharon update --force --yes"))
+        code, doc, _ = self.run_json("update", "--force", "--yes", "--json")
         self.assertEqual((code, doc["changed"], doc["installed"]), (0, True, "0.0.1"))
 
     def test_check_reports_and_never_asks(self):
         self.patch(update, "apply_update", new=never_called)
         self.tty(AssertionError("--check never asks"))
-        code, out, err = self.run_cli("--update", "--check")
+        code, out, err = self.run_cli("update", "--check")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines(), [
             "vcharon: update", "  current  %s (binary, %s)" % (vcharon.VERSION, self.target),
             "  latest   9.9.9 (https://github.com/%s/releases/tag/v9.9.9)" % update.REPO,
-            "  9.9.9 is newer; your user can install it: vcharon --update", "OK"])
-        code, doc, err = self.run_json("--update", "--check", "--json")
+            "  9.9.9 is newer; your user can install it: vcharon update", "OK"])
+        code, doc, err = self.run_json("update", "--check", "--json")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(sorted(doc), list(self.BASE_KEYS))
         self.assertEqual((doc["ok"], doc["update_available"], doc["changed"], doc["confirmed"],
@@ -1862,22 +1862,22 @@ class UpdateFlagTest(FakeSshCase):
 
     def test_check_up_to_date_and_ahead(self):
         self.serve(Net({update.API_LATEST: json.dumps(release_json(tag="v" + vcharon.VERSION))}))
-        code, out, _ = self.run_cli("--update", "--check")
+        code, out, _ = self.run_cli("update", "--check")
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines()[-2:], ["  %s is the latest release" % vcharon.VERSION,
                                                  "OK"])
         self.serve(Net({update.API_LATEST: json.dumps(release_json(tag="v0.0.1"))}))
-        code, doc, _ = self.run_json("--update", "--check", "--json")
+        code, doc, _ = self.run_json("update", "--check", "--json")
         self.assertEqual((code, doc["ok"], doc["update_available"]), (0, True, False))
 
     def test_check_with_rc_counts_pre_releases(self):
         self.patch(update, "apply_update", new=never_called)
         self.serve_list(release_json("v99.0.0rc1", prerelease=True))
-        code, out, _ = self.run_cli("--update", "--check", "--rc")
+        code, out, _ = self.run_cli("update", "--check", "--rc")
         self.assertEqual(code, 0)
-        self.assertIn("  99.0.0rc1 is newer; your user can install it: vcharon --update --rc",
+        self.assertIn("  99.0.0rc1 is newer; your user can install it: vcharon update --rc",
                       out.splitlines())
-        code, doc, _ = self.run_json("--update", "--rc", "--check", "--json")
+        code, doc, _ = self.run_json("update", "--rc", "--check", "--json")
         self.assertEqual((doc["rc"], doc["prerelease"], doc["update_available"]),
                          ("flag", True, True))
 
@@ -1885,50 +1885,53 @@ class UpdateFlagTest(FakeSshCase):
         # nothing is refused: only an install would be
         self.patch(install, "detect", return_value=install.Install("pipx"))
         command = 'pipx install --force "git+https://github.com/zhoufanscut/VCharon@v9.9.9"'
-        code, out, err = self.run_cli("--update", "--check")
+        code, out, err = self.run_cli("update", "--check")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("  9.9.9 is newer; your user can install it: " + command, out.splitlines())
-        code, doc, _ = self.run_json("--update", "--check", "--json")
+        code, doc, _ = self.run_json("update", "--check", "--json")
         self.assertEqual((code, doc["ok"], doc["command"]), (0, True, command))
 
     def test_check_failed_read_is_1(self):
         self.serve(Net({update.API_LATEST: update.UpdateError("rate_limited", "GitHub said "
                                                               "403", "set GITHUB_TOKEN")}))
-        code, doc, err = self.run_json("--update", "--check", "--json")
+        code, doc, err = self.run_json("update", "--check", "--json")
         self.assertEqual((code, doc["ok"], doc["error"], doc["rc"], doc["update_available"]),
                          (1, False, "rate_limited", False, None))
         self.assertEqual(err.splitlines(), ["ERROR update: GitHub said 403",
                                             "  fix: set GITHUB_TOKEN"])
 
-    def test_it_isnt_a_verb(self):
-        code, _, err = self.run_cli("update")
-        self.assertEqual(code, 3)
-        self.assertTrue(err.startswith("ERROR config: argument <command>: invalid choice: "
-                                       "'update'"), err)
+    def test_old_flag_gives_migration_hint(self):
+        for argv in (["--update"], ["--update", "--check"]):
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, out), (3, ""))
+                self.assertEqual(err.splitlines(), [
+                    "ERROR config: --update is now a command: vcharon update",
+                    "  fix: use vcharon update (or vcharon update --check)"])
 
     def test_the_guide_never_tells_an_agent_to_run_it(self):
         from vcharon import guide
         for topic in guide.TOPICS:
             text = guide.text(topic)
             for line in text.splitlines():
-                # --update --check only reads: the one an agent may run
-                if re.search(r"--update(?! --check)", line):
+                # update --check only reads: the one an agent may run
+                if re.search(r"vcharon update(?! --check)", line):
                     with self.subTest(topic=topic, line=line):
-                        self.assertRegex(line, r"(?i)never run `vcharon --update` yourself|"
+                        self.assertRegex(line, r"(?i)never run `vcharon update` yourself|"
                                          r"ask your user")
         # and the rule names that one
-        self.assertIn("`vcharon --update --check`", guide.text("rules"))
+        self.assertIn("`vcharon update --check`", guide.text("rules"))
 
     def test_it_is_in_the_help(self):
         code, out, _ = self.run_cli("--help")
         self.assertEqual(code, 0)
-        self.assertIn("--update", out)
+        self.assertIn("update", out)
+        self.assertNotIn("--update", out)
         self.assertIn("14 vcharon was updated (start it again)", out)
 
 
 class FlagRefusalTest(FakeSshCase):
-    """--update runs alone; --yes, --force, --json and --rc before a verb mean something only with
-    it: each other way is a usage error (3) with a fix line, never ignored."""
+    """update subcommand flags, mutual exclusions, and ignored identity flags."""
 
     def setUp(self):
         FakeSshCase.setUp(self)
@@ -1944,66 +1947,32 @@ class FlagRefusalTest(FakeSshCase):
         self.assertTrue(lines[1].startswith("  fix: "), err)
         return lines
 
-    def test_update_with_anything_else(self):
-        for argv, rest in ((["--update", "doctor"], "doctor"),
-                           (["--update", "list", "--local"], "list --local"),
-                           (["--update", "--yes", "read", "c"], "read c"),
-                           (["--update", "--version"], "--version")):
-            with self.subTest(argv=argv):
-                self.assertEqual(self.refused(*argv), [
-                    "ERROR config: --update runs on its own, with only --yes, --force, --json, "
-                    "--rc and --check (--project P and --role R are ignored): not with " + rest,
-                    "  fix: run vcharon --update by itself; then the rest"])
-
-    def test_project_and_role_take_their_value_and_nothing_more(self):
-        # a word after an ignored flag's value is still refused, as is a flag with no value
-        for argv, rest in ((["--update", "--project", "x", "somethingelse"], "somethingelse"),
-                           (["--update", "--role=b", "doctor"], "doctor"),
-                           (["--project", "x", "--update", "list"], "list"),
-                           (["--update", "--check", "--project"], "--project"),
-                           (["--update", "--role", "--json"], "--role")):
-            with self.subTest(argv=argv):
-                self.assertEqual(self.refused(*argv)[0],
-                                 "ERROR config: --update runs on its own, with only --yes, "
-                                 "--force, --json, --rc and --check (--project P and --role R "
-                                 "are ignored): not with " + rest)
-
     def test_project_and_role_leave_the_other_flags_in_force(self):
-        lines = self.refused("--update", "--project", "x", "--check", "--role=b", "--yes")
+        lines = self.refused("update", "--project", "x", "--check", "--role=b", "--yes")
         self.assertEqual(lines[0], "ERROR config: --check never installs, so it doesn't go "
                                    "with --yes")
 
     def test_project_and_role_with_help(self):
-        # left in, the top parser would read the value as the verb
-        for argv in (["--update", "--project", "x", "--help"], ["--update", "--role", "b", "-h"],
-                     ["--update", "--check", "--project", "x", "--help"]):
+        for argv in (["update", "--project", "x", "--help"], ["update", "--role", "b", "-h"],
+                     ["update", "--check", "--project", "x", "--help"]):
             with self.subTest(argv=argv):
                 code, out, err = self.run_cli(*argv)
                 self.assertEqual(code, 0, err)
-                self.assertIn("usage: vcharon", out)
+                self.assertIn("usage: vcharon update", out)
 
-    def test_after_a_verb_its_unknown(self):
+    def test_after_another_verb_its_unknown(self):
         lines = self.refused("doctor", "--update")
         self.assertEqual(lines[0], "ERROR config: unrecognized arguments: --update")
 
-    def test_its_options_without_it(self):
-        for argv, want in ((["--yes"], "--yes goes only with --update"),
-                           (["--force"], "--force goes only with --update"),
-                           (["--json"], "--json goes only with --update"),
-                           (["--rc"], "--rc goes only with --update"),
-                           (["--rc", "doctor"], "--rc goes only with --update"),
-                           (["--yes", "doctor"], "--yes goes only with --update"),
-                           (["--force", "whoami"], "--force goes only with --update"),
-                           (["--check"], "--check goes only with --update"),
-                           (["--check", "doctor"], "--check goes only with --update"),
-                           (["--json", "doctor"], "--json goes after the verb: vcharon doctor "
-                                                  "... --json")):
+    def test_update_options_without_verb_are_refused(self):
+        for argv in (["--yes"], ["--force"], ["--rc"], ["--rc", "doctor"], ["--yes", "doctor"],
+                     ["--force", "whoami"], ["--check"], ["--check", "doctor"]):
             with self.subTest(argv=argv):
-                self.assertEqual(self.refused(*argv)[0], "ERROR config: " + want)
+                self.assertIn("unrecognized arguments:", self.refused(*argv)[0])
 
     def test_check_never_goes_with_an_install(self):
-        for argv, flag in ((["--update", "--check", "--yes"], "--yes"),
-                           (["--update", "--force", "--check", "--json"], "--force")):
+        for argv, flag in ((["update", "--check", "--yes"], "--yes"),
+                           (["update", "--force", "--check", "--json"], "--force")):
             with self.subTest(argv=argv):
                 self.assertEqual(self.refused(*argv), [
                     "ERROR config: --check never installs, so it doesn't go with " + flag,
@@ -2011,27 +1980,27 @@ class FlagRefusalTest(FakeSshCase):
 
     def test_the_legitimate_ones_get_past_the_check(self):
         # the network is a test failure here: each gets as far as asking GitHub
-        for argv in (["--update"], ["--update", "--yes", "--json"], ["--update", "--force"],
-                     ["--json", "--update"], ["--update", "--rc", "--yes", "--force", "--json"],
-                     ["--rc", "--update"], ["--update", "--check", "--rc", "--json"],
+        for argv in (["update"], ["update", "--yes", "--json"], ["update", "--force"],
+                     ["--json", "update"], ["update", "--rc", "--yes", "--force", "--json"],
+                     ["update", "--check", "--rc", "--json"],
                      # ignored, as by the verbs that act on no membership
-                     ["--update", "--check", "--project", "vcharon", "--role", "codex"],
-                     ["--project=web", "--update", "--role=b", "--check"],
-                     ["--role", "b", "--update"]):
+                     ["update", "--check", "--project", "vcharon", "--role", "codex"],
+                     ["--project=web", "update", "--role=b", "--check"],
+                     ["--role", "b", "update"]):
             with self.subTest(argv=argv):
                 code, _, err = self.run_cli(*argv)
                 self.assertEqual(code, 1, err)
                 self.assertIn("AssertionError: network", err)
 
     def test_help_with_it_is_help(self):
-        code, out, _ = self.run_cli("--update", "--help")
+        code, out, _ = self.run_cli("update", "--help")
         self.assertEqual(code, 0)
-        self.assertIn("usage: vcharon", out)
+        self.assertIn("usage: vcharon update", out)
 
 
 class AgentFixTest(unittest.TestCase):
     """An agent never updates: the newer-format refusal's fix is advice for its user, and
-    runnable() never turns `vcharon --update` into another install's spelling."""
+    runnable() never turns `vcharon update` into another install's spelling."""
 
     def test_runnable_leaves_it(self):
         for cmd in ("/home/u/.venv/bin/python -P -m vcharon", "python3 -P -m vcharon",
@@ -2039,9 +2008,9 @@ class AgentFixTest(unittest.TestCase):
             with self.subTest(command=cmd):
                 self.assertEqual(client_env.runnable(charter.UPDATE_HINT, command=cmd),
                                  charter.UPDATE_HINT)
-                self.assertEqual(client_env.runnable("run vcharon --update by itself; then "
+                self.assertEqual(client_env.runnable("run vcharon update by itself; then "
                                                    "vcharon doctor", command=cmd),
-                                 "run vcharon --update by itself; then %s doctor" % cmd)
+                                 "run vcharon update by itself; then %s doctor" % cmd)
 
 
 class DownloadWriteTest(unittest.TestCase):

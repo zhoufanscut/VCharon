@@ -230,8 +230,8 @@ class DoctorTest(DoctorCase):
         self.assertEqual(lines.pop(1), "  ok    vcharon    %s, protocol 5, reads channel "
                          "formats up to 2; runs as %s"
                          % (vcharon.VERSION, client_env.self_command()))
-        # how it was installed: what vcharon --update touches
-        self.assertEqual(lines.pop(1), "  ok    install    a checkout, %s: vcharon --update "
+        # how it was installed: what vcharon update touches
+        self.assertEqual(lines.pop(1), "  ok    install    a checkout, %s: vcharon update "
                          "prints the git commands that update it" % checkout)
         # the bundle a session would send, built here: the helper is in it
         self.assertRegex(lines.pop(1), r"\A  ok    bundle     the helper's bundle: \d+ modules, "
@@ -357,17 +357,17 @@ class DoctorTest(DoctorCase):
         self.assertFalse([p for p in read_tree(self.tmp) if ".vcharon-doctor-" in p])
 
     def test_install_kind(self):
-        # what vcharon --update would touch, for each install kind; no network call
+        # what vcharon update would touch, for each install kind; no network call
         self.write_config("")
         target = os.path.join(self.tmp, "bin", "vcharon")
         for inst, text in (
-                (install.Install("binary", target), "a standalone binary, %s: vcharon --update "
+                (install.Install("binary", target), "a standalone binary, %s: vcharon update "
                  "replaces this file" % target),
-                (install.Install("pipx"), "with pipx: vcharon --update prints the command that "
+                (install.Install("pipx"), "with pipx: vcharon update prints the command that "
                  "updates it"),
-                (install.Install("uv"), "with uv: vcharon --update prints the command that "
+                (install.Install("uv"), "with uv: vcharon update prints the command that "
                  "updates it"),
-                (install.Install("pip"), "with pip: vcharon --update prints the command that "
+                (install.Install("pip"), "with pip: vcharon update prints the command that "
                  "updates it")):
             with self.subTest(kind=inst.kind), \
                     mock.patch.object(install, "detect", return_value=inst), \
@@ -381,7 +381,7 @@ class DoctorTest(DoctorCase):
         with mock.patch.object(install, "detect", return_value=inst), \
                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             self.assertEqual(self.of(self.doctor(code=0), "install"), [("ok", (
-                "a standalone binary, %s: vcharon --update replaces this file" % target))])
+                "a standalone binary, %s: vcharon update replaces this file" % target))])
             _, out, _ = self.run_cli("doctor", "--json")
         self.assertEqual(json.loads(out)["install"], {"kind": "binary", "path": target})
 

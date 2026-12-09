@@ -96,7 +96,7 @@ class ServerCallsTest(ChannelCase):
                                          "project": None, "claimer": "a" * 16,
                                          "vcharon": want})
         # vcharon list shows its four fields, never the version; the listing carries it for
-        # vcharon lead --to (charter.lacks_lead)
+        # vcharon lead offer (charter.lacks_lead)
         write_tree(self.root, {"game/a/MEMBER.md": (text % "0.1.0").encode("utf-8")})
         [ch] = channels.list_channels(self.root)["channels"]
         self.assertEqual(ch["fields"]["a"], {"box": "aaa", "os": None, "agent": None,
@@ -165,6 +165,29 @@ class ServerCallsTest(ChannelCase):
         self.assertTrue(any(l.startswith("  docs  leader laptop-ui") for l in lines), out)
         self.assertEqual(self.ok("list", "--local"), out.replace("(fake-dest)",
                                                                  "(this machine)"))
+
+    def test_list_selected_channels_and_root_flags(self):
+        import json
+        self.lead("game", where=("--local",))
+        self.lead("docs", where=("--local",), box="win", project="d")
+        out = self.ok("list", "--local", "docs", "docs")
+        self.assertIn("  docs  ", out)
+        self.assertNotIn("  game  ", out)
+        # duplicate names appear once
+        self.assertEqual(sum(1 for l in out.splitlines() if l.startswith("  docs  ")), 1)
+        doc = json.loads(self.ok("list", "--local", "docs", "--home", "--json"))
+        self.assertEqual(doc["root"], "home")
+        self.assertEqual([c["name"] for c in doc["channels"]], ["docs"])
+        self.assertIsNone(doc["shared"])
+        # unknown named channel fails with not_found
+        with mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
+            self.assertEqual(self.refusal("list", "--local", "docs", "nope"),
+                             ("ERROR not_found: there is no channel nope",
+                              "check the name: %s list --local" % SPELLED))
+        # --home and --shared are mutually exclusive
+        self.assertEqual(self.refusal("list", "--local", "--home", "--shared", code=3),
+                         ("ERROR config: argument --shared: not allowed with argument --home",
+                          client_env.runnable("vcharon list --help")))
 
 
 class ListFixTest(ChannelCase):
@@ -238,9 +261,9 @@ class ListFixTest(ChannelCase):
         self.assertEqual((cm.exception.code, cm.exception.hint),
                          ("not_found", "check the name: vcharon list --local"))
 
-    def test_the_unknown_channel_of_remove_idle(self):
+    def test_the_unknown_channel_of_prune(self):
         self.lead()
-        self.assertEqual(self.refusal("list", "--remove-idle", "--server", "fake-dest", "nope"),
+        self.assertEqual(self.refusal("prune", "--server", "fake-dest", "nope"),
                          ("ERROR not_found: there is no channel nope",
                           "check the name: %s list --server fake-dest" % SPELLED))
 

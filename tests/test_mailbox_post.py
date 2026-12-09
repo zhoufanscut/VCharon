@@ -89,12 +89,13 @@ class PostCase(unittest.TestCase):
 
     def post_at(self, path, me="windows", to=("@debian",), body="b", t=T0):
         """A post into path as me: (the ID, stderr), or the refusal, a VCharonError. A path in
-        windows's own folder goes through the command line, as --file; any other path (another
+        windows's own folder goes through the command line, as --into; any other path (another
         member's folder, outside every one) only post() itself can be given."""
         rel = os.path.relpath(path, self.folder)
         if me == "windows" and not rel.startswith(os.pardir) and not os.path.isabs(rel):
-            argv = POST + ["--file", rel.replace(os.sep, "/"), "--title", "t", "--body", body,
-                           "--to"] + list(to)
+            to_args = [x for one in to for x in ("--to", one)]
+            argv = POST + ["--into", rel.replace(os.sep, "/"), "--title", "t", "--body", body]
+            argv += to_args
             code, out, err = self.main(argv, t=t)
             if code == 0:
                 return out.split()[1], err
@@ -138,10 +139,19 @@ class PostTest(PostCase):
         self.assertEqual(self.content(),
                          first + "\n## 2026-10-01 09:07:51 — windows#3 — to debian\n"
                          "to: @debian @mac\nre: debian#3\n\na\n\nb\n")
-        # --to takes several arguments too
-        code, out, err = self.post("--to", "@debian", "@mac")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(entries.parse_file(self.file)[-1].to, ("@debian", "@mac"))
+        # --to is repeatable, splits on commas/whitespace, and works before C
+        for extra in (("--to", "@debian", "--to", "@mac"),
+                      ("--to", "@debian,@mac"),
+                      ("--to", " @debian , @mac ")):
+            with self.subTest(extra=extra):
+                code, out, err = self.post(*extra)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(entries.parse_file(self.file)[-1].to, ("@debian", "@mac"))
+        # --to before the channel name doesn't swallow C
+        code, out, err = self.main(["post", "--to", "@debian", "mb", "--project", "p",
+                                    "--title", "before", "--body", "b"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("— before into", out)
 
     def test_a_file_without_a_last_newline(self):
         with open(self.file, "wb") as f:
@@ -181,6 +191,8 @@ class PostTest(PostCase):
                             (["--title", "t", "--body", "b", "--to", "Debian"], None),
                             (["--title", "t", "--body", "b", "--to", "@Debian"], None),
                             (["--title", "t", "--body", "b", "--to", "@a @"], None),
+                            (["--title", "t", "--body", "b", "--to", ", ,"], None),
+                            (["--title", "t", "--body", "b", "--to", "ALL"], None),
                             (["--title", "t", "--body", "b", "--re", "debian"] + TO, None),
                             (["--title", "t", "--body", "b", "--re", "debian#0"] + TO, None)):
             with self.subTest(argv=argv, stdin=stdin):
@@ -217,7 +229,7 @@ class PostTest(PostCase):
         bad = "x\udcff"
         for flag, argv in (("--title", ["--title", bad]),
                            ("--body", ["--body", bad]),
-                           ("--file", ["--file", bad + ".md"]),
+                           ("--into", ["--into", bad + ".md"]),
                            ("--to", ["--to", "@" + bad]),
                            ("--re", ["--re", bad])):
             with self.subTest(flag=flag):
@@ -243,14 +255,14 @@ class PostTest(PostCase):
         self.assertEqual(headings, ["## 2026-10-01 09:05:46 — windows#2 — t"])
         self.assertEqual([e.id for e in entries.parse_file(self.file)], ["windows#2"])
 
-    def test_the_file_option(self):
+    def test_the_into_option(self):
         # a .md file of the own folder, a subfolder's too; RESULTS.md without it
-        code, out, err = self.post("--file", "NOTES.md")
+        code, out, err = self.post("--into", "NOTES.md")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, "posted windows#2 — t into windows/NOTES.md, to @debian at "
                               "2026-10-01 09:05:46\n")
         os.makedirs(os.path.join(self.folder, "logs"))
-        code, out, err = self.post("--file", "logs/run.md")
+        code, out, err = self.post("--into", "logs/run.md")
         self.assertEqual(out, "posted windows#3 — t into windows/logs/run.md, to @debian at "
                               "2026-10-01 09:05:46\n")
         # never outside the own folder, nor a name it can't be
@@ -259,37 +271,103 @@ class PostTest(PostCase):
                      "con.md", "aux.md", "logs/NUL.md", "a?.md", "notes./x.md", "z/x:y.md",
                      "a /x.md", "a<b.md"):
             with self.subTest(name=name):
-                code, out, err = self.post("--file", name)
+                code, out, err = self.post("--into", name)
                 self.assertEqual((code, out), (3, ""))
-                self.assertTrue(err.startswith("ERROR config: --file "), err)
+                self.assertTrue(err.startswith("ERROR config: --into "), err)
                 self.assertIn("\n  fix: ", err)
-        # a body file given as --file: the fix says where a body comes from
-        self.assertIn("the body comes from --body or stdin, never from --file",
-                      self.post("--file", "/tmp/x.md")[2])
+        # a body file given as --into: the fix says where a body comes from
+        self.assertIn("the body comes from --body, --body-file or stdin, never from --into",
+                      self.post("--into", "/tmp/x.md")[2])
         self.assertEqual(sorted(os.listdir(self.folder)), ["MEMBER.md", "NOTES.md", "logs"])
         # a subfolder that isn't there: make it first (never a rejoin, which wakes the leader)
-        code, out, err = self.post("--file", "nope/x.md")
+        code, out, err = self.post("--into", "nope/x.md")
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines()[:2], [
             "ERROR channel: nope/ isn't in your own folder %s" % self.folder,
             "  fix: make nope/ in your own folder first, or post into RESULTS.md"])
-        code, out, err = self.post("--file", "logs/deep/x.md")
+        code, out, err = self.post("--into", "logs/deep/x.md")
         self.assertTrue(err.startswith("ERROR channel: logs/deep/ isn't in your own folder "),
                         err)
         # a file or folder of the wrong kind on the way
         write_tree(self.folder, {"plain": b"p", "dir.md/": None})
         for name in ("plain/x.md", "dir.md"):
             with self.subTest(name=name):
-                code, out, err = self.post("--file", name)
+                code, out, err = self.post("--into", name)
                 self.assertEqual(code, 1)
                 self.assertTrue(err.startswith("ERROR unsafe_path: "), err)
-        # --steps is the leader's --file STEPS.md: not both
-        code, out, err = self.main(LEADER + ["--steps", "--file", "STEPS.md", "--to", "@all",
+        # --steps and --into are mutually exclusive
+        code, out, err = self.main(LEADER + ["--steps", "--into", "STEPS.md", "--to", "@all",
                                              "--title", "t", "--body", "b"])
         self.assertEqual((code, out), (3, ""))
-        self.assertEqual(err.splitlines()[:2], [
-            "ERROR config: --steps is --file STEPS.md: give one of them",
-            "  fix: leave out --file, or --steps"])
+        self.assertEqual(err.splitlines()[0],
+                         "ERROR config: argument --into: not allowed with argument --steps")
+
+    def test_body_file(self):
+        # normal file with UTF-8 and BOM stripped
+        body_path = os.path.join(self.tmp, "body.md")
+        with open(body_path, "wb") as f:
+            f.write(b"\xef\xbb\xbffirst line\nsecond line\n")
+        with mock.patch.object(command, "stdin_is_terminal", return_value=True):
+            code, out, err = self.post("--body-file", body_path, body=None)
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(self.content().endswith("\n\nfirst line\nsecond line\n"))
+        # --body-file - reads stdin
+        code, out, err = self.post("--body-file", "-", body=None, stdin=b"from dash\n")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(self.content().endswith("\n\nfrom dash\n"))
+        # --body-file - refuses when stdin is a terminal
+        with mock.patch.object(command, "stdin_is_terminal", return_value=True):
+            code, out, err = self.post("--body-file", "-", body=None)
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("no --body or --body-file, and stdin is a terminal", err)
+        # mutually exclusive with --body
+        code, out, err = self.post("--body-file", body_path, body="inline")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("not allowed with argument --body-file", err)
+        # empty path, whitespace-only file, directory, invalid UTF-8, missing file
+        empty_path = os.path.join(self.tmp, "empty.md")
+        with open(empty_path, "wb") as f:
+            f.write(b"   \n")
+        bad_utf8 = os.path.join(self.tmp, "bad.md")
+        with open(bad_utf8, "wb") as f:
+            f.write(b"\xff\xfe")
+        for arg, want_code, want_msg in (
+                ("", 3, "--body-file is empty"),
+                (self.tmp, 3, "is a directory"),
+                (empty_path, 3, "the body is empty"),
+                (bad_utf8, 3, "the body in --body-file isn't UTF-8"),
+                (os.path.join(self.tmp, "nope.md"), 1, "doesn't exist")):
+            with self.subTest(arg=arg):
+                code, out, err = self.post("--body-file", arg, body=None)
+                self.assertEqual((code, out), (want_code, ""))
+                self.assertIn(want_msg, err)
+        # oversized file (> max_entry_kb * 1000) fails cleanly with too_big even when a
+        # multi-byte UTF-8 sequence crosses the read cap
+        big_path = os.path.join(self.tmp, "big.md")
+        max_entry = util.LIMITS["max_entry_kb"] * 1000
+        with open(big_path, "wb") as f:
+            f.write(b"a" * (max_entry + 2) + "中".encode() + b"z" * 100)
+        code, out, err = self.post("--body-file", big_path, body=None)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("ERROR too_big:", err)
+        # BOM + max_entry bytes (max_entry + 3 raw bytes) is accepted by _read_body_file;
+        # BOM + max_entry + 1 (max_entry + 4 == cap) is rejected with too_big
+        bom_ok = os.path.join(self.tmp, "bom-ok.md")
+        with open(bom_ok, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + b"a" * 100)
+        self.assertEqual(post_mod._read_body_file(bom_ok, 100), "a" * 100)
+        bom_over = os.path.join(self.tmp, "bom-over.md")
+        with open(bom_over, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + b"a" * 101)
+        with self.assertRaises(VCharonError) as cm:
+            post_mod._read_body_file(bom_over, 100)
+        self.assertEqual(cm.exception.code, "too_big")
+        # POSIX non-UTF-8 path isn't rejected by check_utf8() and formats safely
+        if os.name != "nt":
+            raw_path = os.path.join(self.tmp, "bad-\udcff.md")
+            code, out, err = self.post("--body-file", raw_path, body=None)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("doesn't exist", err)
 
     @unittest.skipUnless(util.CAN_SYMLINK, "no symlinks here")
     def test_never_through_a_link(self):
@@ -301,7 +379,7 @@ class PostTest(PostCase):
         os.symlink(os.path.join(outside, "f.md"), os.path.join(self.folder, "linked.md"))
         for name, path in (("linkdir/x.md", "linkdir"), ("linked.md", "linked.md")):
             with self.subTest(name=name):
-                code, out, err = self.post("--file", name)
+                code, out, err = self.post("--into", name)
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err.splitlines()[:2], [
                     "ERROR unsafe_path: %s is a symlink: a post never writes through one"
@@ -310,20 +388,20 @@ class PostTest(PostCase):
         self.assertEqual(os.listdir(outside), [])
 
     def test_steps_md_is_the_leaders_by_any_name(self):
-        # --file STEPS.md from a member is --steps: refused alike, in any case at the top
+        # --into STEPS.md from a member is --steps: refused alike, in any case at the top
         for name in ("STEPS.md", "steps.md"):
             with self.subTest(name=name):
-                code, out, err = self.post("--file", name)
+                code, out, err = self.post("--into", name)
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err.splitlines()[:2], [
                     "ERROR channel: STEPS.md is the leader's (debian): its plan",
-                    "  fix: leave out --file %s: your entries go into RESULTS.md" % name])
+                    "  fix: leave out --into %s: your entries go into RESULTS.md" % name])
         self.assertEqual(os.listdir(self.folder), ["MEMBER.md"])
         # below the top it's any other file
         os.makedirs(os.path.join(self.folder, "old"))
-        self.assertEqual(self.post("--file", "old/STEPS.md")[0], 0)
-        # the leader's own --file STEPS.md is its plan
-        code, out, err = self.main(LEADER + ["--file", "STEPS.md", "--to", "@all", "--title",
+        self.assertEqual(self.post("--into", "old/STEPS.md")[0], 0)
+        # the leader's own --into STEPS.md is its plan
+        code, out, err = self.main(LEADER + ["--into", "STEPS.md", "--to", "@all", "--title",
                                              "plan", "--body", "b"])
         self.assertEqual((code, err), (0, ""))
 
@@ -333,9 +411,9 @@ class PostTest(PostCase):
             code, out, err = self.post(body=None)
         self.assertEqual((code, out), (3, ""))
         self.assertEqual(err.splitlines()[:2], [
-            "ERROR config: no --body, and stdin is a terminal",
-            "  fix: give --body TEXT, or the body on stdin: a file, or a quoted heredoc "
-            "(<<'EOF')"])
+            "ERROR config: no --body or --body-file, and stdin is a terminal",
+            "  fix: give --body TEXT, --body-file PATH, or the body on stdin: a file, or a "
+            "quoted heredoc (<<'EOF')"])
         self.assertFalse(os.path.exists(self.file))
         # --body is fine there
         with mock.patch.object(command, "stdin_is_terminal", return_value=True):
@@ -609,7 +687,7 @@ class ChannelTest(PostCase):
                               "2026-10-01 09:05:46\n")
 
     def test_an_unknown_name_is_a_note(self):
-        code, _out, err = self.post("--to", "@debian", "@mac-x")
+        code, _out, err = self.post("--to", "@debian", "--to", "@mac-x")
         self.assertEqual(code, 0)
         self.assertEqual(err, "note: @mac-x has no folder in %s yet: posted anyway (it may not "
                               "have synced)\n" % self.tree)
@@ -630,17 +708,22 @@ class ChannelTest(PostCase):
         self.assertEqual((entry.to, entry.re), (("@debian",), "debian#3"))
 
     def test_a_bare_name_that_isnt_a_member(self):
-        code, out, err = self.post("--to", "@debian", "mac-x")
+        code, out, err = self.post("--to", "@debian", "--to", "mac-x")
         self.assertEqual((code, out), (1, ""))
         self.assertEqual(err.splitlines()[:2], [
             "ERROR channel: --to mac-x: not a member of mb (members: debian, windows)",
             "  fix: address one of the members above, by name or as @<name>; @all is the "
             "leader's"])
         self.assertFalse(os.path.exists(self.file))
-        # all without its @ is no one's name here either
+        # bare "all" normalizes to "@all" (PowerShell splats @all): refused for a member,
+        # accepted for the leader
         code, out, err = self.post("--to", "all")
         self.assertEqual(code, 1)
-        self.assertIn("--to all: not a member of mb", err)
+        self.assertIn("@all is the leader's (debian)", err)
+        code, out, err = self.main(LEADER + ["--to", "all", "--title", "hi", "--body", "b"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(entries.parse_file(os.path.join(self.tree, "debian",
+                                                         "RESULTS.md"))[-1].to, ("@all",))
 
     def test_two_posts_at_once(self):
         # real processes, each posting in a loop: one number each, no entry lost

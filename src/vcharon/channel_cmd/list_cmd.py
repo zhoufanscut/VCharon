@@ -1,4 +1,4 @@
-"""vcharon list and vcharon list --remove-idle (DESIGN, "Removing idle members"); client."""
+"""vcharon list and vcharon prune (DESIGN, "Removing idle members"); client."""
 
 from __future__ import annotations
 
@@ -28,45 +28,93 @@ KEPT_TEXT = {
                           "their watchers have synced" % channels.PRUNE_MAX_ITEMS}
 OWN_TEXT = "this machine's own membership; to end it: vcharon leave %s %s"
 # "idle over" here and in IDLE_CHANNEL_NOTE takes days_text: "1 day", not "1 days"
-IDLE_HEAD = "vcharon: list --remove-idle  (%s)  members idle over %s"
-REMOVE_NEXT = "  to remove them, your user runs: vcharon list --remove-idle --yes %s"
+IDLE_HEAD = "vcharon: prune  (%s)  members idle over %s"
+REMOVE_NEXT = "  to remove them, your user runs: vcharon prune --yes %s"
 IDLE_CHANNEL_NOTE = ("  note: %s: every member is idle over %s, its leader too: nothing of "
                      "it is removed; its leader closes it, or your user deletes it at the server")
 
 
-def run_list(args, cfg, log, say):
-    """vcharon list; with --json one object (list_json). With --remove-idle, _remove_idle."""
-    if not args.remove_idle and (args.days is not None or args.yes or args.channels
-                                 or args.home or args.shared):
-        raise VCharonError("config", "--days, --yes, --home, --shared and channel names go "
-                           "with --remove-idle", hint="vcharon list --help")
-    if args.remove_idle:
-        for channel in args.channels:
-            membership.check_channel(channel)
-        return _remove_idle(args, cfg, log, say)
-    with contextlib.ExitStack() as stack:
-        server = membership.connect_server(args, cfg, log, stack)
-        listing = server.list()
-        # the shared root's channels too, on a Linux server, with no flag: a separate group
+def _root_listings(args, cfg, log, stack):
+    """(server, [(root_server, listing), ...], shared_problem): inspects home, shared, or
+    both roots according to args.home / args.shared."""
+    server = membership.connect_server(args, cfg, log, stack)
+    problem = None
+    if args.shared:
+        if not server.has_shared():
+            raise VCharonError("config", channels.SHARED_NOT_LINUX, channels.SHARED_NOT_LINUX_FIX)
+        twin = server.shared_root()
+        return server, [(twin, twin.list())], None
+    listings = [(server, server.list())]
+    if not args.home:
         twin, shared, problem = membership.shared_listing(server)
+        if twin is not None:
+            listings.append((twin, shared))
+    return server, listings, problem
+
+
+def _check_selected(server, listings, selected):
+    """Checks that each requested channel exists as a usable channel in at least one
+    inspected root. A stray of that name in one root doesn't block a valid channel in
+    another; if no root holds it as a channel, a stray's refusal wins over not_found."""
+    for channel in selected:
+        found = False
+        unusable = None
+        for one, listing in listings:
+            try:
+                if membership.find_channel(listing, channel, one.where) is not None:
+                    found = True
+                    break
+            except VCharonError as e:
+                if unusable is None:
+                    unusable = e
+        if not found:
+            if unusable is not None:
+                raise unusable
+            raise membership.list_fixed(server, channels.no_channel(channel))
+
+
+def _filter_listing(listing, wanted):
+    if not wanted:
+        return listing
+    return {"channels": [ch for ch in listing["channels"] if ch["name"] in wanted],
+            "others": []}
+
+
+def run_list(args, cfg, log, say):
+    """vcharon list [C ...] (--server ALIAS | --local) [--home | --shared] [--json]."""
+    selected = list(dict.fromkeys(args.channels))
+    for channel in selected:
+        membership.check_channel(channel)
+    with contextlib.ExitStack() as stack:
+        server, listings, problem = _root_listings(args, cfg, log, stack)
+    if selected:
+        _check_selected(server, listings, selected)
+    wanted = set(selected)
+    filtered = [(one, _filter_listing(listing, wanted)) for one, listing in listings]
     if args.json:
-        doc = list_json(server, listing)
-        doc["shared"] = None if shared is None else {
-            k: v for k, v in list_json(server, shared).items() if k != "server"}
-        if problem is not None:
-            doc["shared"] = {"error": _error_json(problem)}
+        root = "shared" if args.shared else "home" if args.home else "both"
+        if args.shared:
+            doc = {"server": server.ssh, "root": root, "channels": None, "others": None,
+                   "shared": {k: v for k, v in list_json(server, filtered[0][1]).items()
+                              if k != "server"}}
+        else:
+            doc = list_json(server, filtered[0][1])
+            doc["root"] = root
+            doc["shared"] = None if len(filtered) < 2 else {
+                k: v for k, v in list_json(server, filtered[1][1]).items() if k != "server"}
+            if problem is not None:
+                doc["shared"] = {"error": _error_json(problem)}
         print(json.dumps(doc, ensure_ascii=False))
         sys.stdout.flush()
         return 0
     # the ages are of headings' times, which are local with no zone
     now = datetime.datetime.now()  # noqa: DTZ005
-    say("vcharon: list  (%s)" % server.where)
-    if not listing["channels"] and not listing["others"]:
-        say("  no channels")
-    _say_listing(listing, say, now)
-    if shared is not None and (shared["channels"] or shared["others"]):
-        say("vcharon: list  (%s)" % twin.where)
-        _say_listing(shared, say, now)
+    for i, (one, listing) in enumerate(filtered):
+        if i == 0 or listing["channels"] or listing["others"]:
+            say("vcharon: list  (%s)" % one.where)
+            if i == 0 and not listing["channels"] and not listing["others"]:
+                say("  no channels")
+            _say_listing(listing, say, now)
     if problem is not None:
         say(_shared_note(server, problem))
     return 0
@@ -325,8 +373,8 @@ def _record_or_none(channel, name):
         return None
 
 
-def _remove_idle(args, cfg, log, say):
-    """vcharon list --remove-idle [--yes]: the members idle over --days, each to remove or
+def run_prune(args, cfg, log, say):
+    """vcharon prune [--yes]: the members idle over --days, each to remove or
     kept with why; with --yes each removal is channel.prune's, which checks again at the
     server. Without --yes nothing changes. A removal that fails doesn't stop the others; the
     first failure is raised at the end (exit 1), after the lines or the --json object. On a
@@ -336,29 +384,19 @@ def _remove_idle(args, cfg, log, say):
     the root in the home alone, the shared root never read; --shared: the shared root alone,
     its group always printed, refused where there can be none, and a shared folder that fails
     its checks is the command's error: the user asked for that root."""
+    selected = list(dict.fromkeys(args.channels))
+    for channel in selected:
+        membership.check_channel(channel)
     days = args.days if args.days is not None else channels.IDLE_DAYS
     with contextlib.ExitStack() as stack:
-        server = membership.connect_server(args, cfg, log, stack)
-        twin = shared = problem = None
-        if args.shared:
-            if not server.has_shared():
-                raise VCharonError("config", channels.SHARED_NOT_LINUX,
-                                   channels.SHARED_NOT_LINUX_FIX)
-            twin = server.shared_root()
-            listings = [(twin, twin.list())]
-        else:
-            if not args.home:
-                twin, shared, problem = membership.shared_listing(server)
-            listings = ([(server, server.list())]
-                        + ([(twin, shared)] if twin is not None else []))
-        for channel in args.channels:
-            if all(membership.find_channel(listing, channel, one.where) is None
-                   for one, listing in listings):
-                raise membership.list_fixed(server, channels.no_channel(channel))
+        server, listings, problem = _root_listings(args, cfg, log, stack)
+        if selected:
+            _check_selected(server, listings, selected)
         failed = None
         groups = []
+        wanted = set(selected)
         for one, listing in listings:
-            plan, whole, items = _idle_plan(one, listing, set(args.channels), days)
+            plan, whole, items = _idle_plan(one, listing, wanted, days)
             if args.yes:
                 # every group's removals run; the first failure is raised at the end
                 got = _prune_idle(one, plan, items, days)
@@ -382,7 +420,7 @@ def _remove_idle(args, cfg, log, say):
             # the shared root's group whenever list shows it (run_list), so its "none" says
             # that root was checked too; with --shared it is the only group
             if i == 0 or listing["channels"] or listing["others"]:
-                _say_idle(one, plan, whole, days, args.channels, say)
+                _say_idle(one, plan, whole, days, selected, say)
         if problem is not None:
             say(_shared_note(server, problem))
         if not args.yes and any(m["action"] == "remove" for g in groups for m in g[1]):
@@ -391,7 +429,7 @@ def _remove_idle(args, cfg, log, say):
                 flags_.append("--home" if args.home else "--shared")
             if args.days is not None:
                 flags_.append("--days %d" % days)
-            flags_ += args.channels
+            flags_ += selected
             say(client_env.runnable(REMOVE_NEXT % " ".join(flags_)))
     if failed is not None:
         raise failed

@@ -1,5 +1,5 @@
-"""vcharon lead: offering and taking the lead of a work channel (DESIGN, "Leader handoff");
-client."""
+"""vcharon lead offer / take: offering and taking the lead of a work channel (DESIGN, "Leader
+handoff"); client."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ LEAD_NEXT = ("  next: tell your user you lead %s now (term %d); then start your 
 # a take that stopped after the server wrote the charter: the lead is taken, and a re-run
 # (the server's same reply) finishes the record, MEMBER.md, PLAN, LEADER and the sync
 LEAD_UNFINISHED = ("  note: you lead %s at the server now (term %d), but the takeover stopped "
-                   "before its end: once the error below is dealt with, run: vcharon lead %s %s "
-                   "again")
+                   "before its end: once the error below is dealt with, run: vcharon lead take %s "
+                   "%s again")
 
 
 def _listed(server, channel):
@@ -54,16 +54,12 @@ def _own_checked(cfg, record, section):
 
 
 def lead(args, cfg, record, log, say):
-    """vcharon lead C: with --to @NAME the leader offers the lead (_offer); without, a member
-    takes it (_take): on the leader's offer naming it, or with --gone once the leader has been
+    """vcharon lead offer / take: offer offers the lead to TARGET (_offer); take takes it
+    (_take) on the leader's offer naming the caller, or with --gone once the leader has been
     inactive channels.GONE_AFTER."""
     if not kinds.of(record).has_leader:
         raise VCharonError("config", "a lobby has no leader", hint=LOBBY_LEAD_HINT)
-    if args.to is not None and args.gone:
-        raise VCharonError("config", "--to and --gone don't go together",
-                           hint="--to @NAME offers the lead (the leader); --gone takes it, on "
-                           "your user's word only")
-    if args.to is not None:
+    if args.action == "offer":
         return _offer(args, cfg, record, log, say)
     return _take(args, cfg, record, log, say)
 
@@ -74,15 +70,16 @@ def _offer(args, cfg, record, log, say):
     whose MEMBER.md says a vcharon without lead (charter.lacks_lead)."""
     channel, name = args.channel, record["name"]
     section = membership.section_of(record)
-    target = args.to.removeprefix("@")
+    target = args.target.removeprefix("@")
     if pathrules.writer_problem(target) is not None:
-        raise VCharonError("config", "--to %s isn't a member's name" % pathrules.show(args.to),
-                           hint="give --to @NAME, the name of a member of the channel")
+        raise VCharonError("config", "%s isn't a member's name" % pathrules.show(args.target),
+                           hint="give @NAME, the name of a member of the channel")
     if target == name:
-        raise VCharonError("config", "--to names you", hint="give another member's name")
+        raise VCharonError("config", "%s names you" % pathrules.show(args.target),
+                           hint="give another member's name")
     with contextlib.ExitStack() as stack:
         server = membership.record_server(cfg, record, log, stack)
-        say("vcharon: lead %s --to @%s  as %s on %s" % (channel, target, name, server.where))
+        say("vcharon: lead offer %s @%s  as %s on %s" % (channel, target, name, server.where))
         found = _listed(server, channel)
         leader = membership.leader_of(found)[0]
         if leader != name:
@@ -201,8 +198,8 @@ def _take_steps(args, cfg, record, log, say, mode, taken):
         locks.enter_context(watcher)
         with contextlib.ExitStack() as stack:
             server = membership.record_server(cfg, record, log, stack)
-            say("vcharon: lead %s%s  as %s on %s" % (channel, " --gone" if args.gone else "",
-                                                     name, server.where))
+            say("vcharon: lead take %s%s  as %s on %s" % (channel, " --gone" if args.gone else "",
+                                                          name, server.where))
             own = _own_checked(cfg, record, section)
             limits = membership.channel_limits(record)
             with entries.lock(own):

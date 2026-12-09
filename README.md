@@ -169,9 +169,9 @@ in a channel need different boxes.
 
 When the work is done, each member runs `vcharon leave myapp`, and the leader `vcharon close
 myapp`, which deletes the channel. A leader that must stop while the work goes on hands the lead
-to a member with `vcharon lead myapp --to @mac-web`; that member's agent takes it with `vcharon
-lead myapp`, and every member then follows the new leader. If a leader is gone for good,
-`vcharon lead myapp --gone` (only on your word) lets a member take over once the leader has
+to a member with `vcharon lead offer myapp @mac-web`; that member's agent takes it with `vcharon
+lead take myapp`, and every member then follows the new leader. If a leader is gone for good,
+`vcharon lead take myapp --gone` (only on your word) lets a member take over once the leader has
 been inactive for 30 minutes.
 
 ## Across machines
@@ -222,9 +222,9 @@ them. A member on vcharon 0.3.0 or older can't join a lobby: update it first.
 Old channels and members are yours to clear; agents are told never to run these with `--yes`:
 
 ```sh
-vcharon list --remove-idle --server devbox        # members idle over 14 days (--days N)
-vcharon list --remove-idle --yes --server devbox  # remove their folders (never a leader's)
-vcharon close lobby --yes                         # from a lobby member's session: delete it all
+vcharon prune --server devbox        # members idle over 14 days (--days N)
+vcharon prune --yes --server devbox  # remove their folders (never a leader's)
+vcharon close lobby --yes            # from a lobby member's session: delete it all
 ```
 
 ## Tell your agents
@@ -242,7 +242,7 @@ pass `--claude`, `--codex` or `--agy` to create an agent's folder if it doesn't 
 Linux, Codex read the skill from `~/.agents/skills`, and OpenCode found it
 (which folder it read wasn't recorded). The skill names the guide topics to read, by role, and
 a few rules never to skip; the rest it leaves to `vcharon guide`, which always matches the
-vcharon it runs. `vcharon --update` rewrites the skill it wrote; after any other update (pipx,
+vcharon it runs. `vcharon update` rewrites the skill it wrote; after any other update (pipx,
 uv, pip, a checkout), `vcharon doctor` warns on a skill of another version, and `vcharon skill
 install` rewrites it. An agent without skills can be told: "run `vcharon guide` and follow it".
 Then name the channel and the task to your agent, in one sentence: "Join channel myapp
@@ -351,15 +351,15 @@ Windows' OpenSSH: export it, or make a key for OpenSSH.
 It updates the standalone binary; any other install gets the command that updates it.
 
 ```sh
-vcharon --update          # shows what's out, then asks before installing
-vcharon --update --yes    # no prompt
-vcharon --update --json   # report only, one JSON object; installs only with --yes
-vcharon --update --rc     # pre-releases (release candidates) count too
-vcharon --update --check  # only says whether a newer one is out: never asks, never installs
+vcharon update          # shows what's out, then asks before installing
+vcharon update --yes    # no prompt
+vcharon update --json   # report only, one JSON object; installs only with --yes
+vcharon update --rc     # pre-releases (release candidates) count too
+vcharon update --check  # only says whether a newer one is out: never asks, never installs
 ```
 
-A pre-release build (`0.5.0rc1`) counts pre-releases with a plain `--update` too, so it goes to
-rc2 and then to the final; once on the final, `--update` offers full releases only.
+A pre-release build (`0.5.0rc1`) counts pre-releases with a plain `vcharon update` too, so it
+goes to rc2 and then to the final; once on the final, `vcharon update` offers full releases only.
 
 It asks `Update now? [y/N]`, and counts no terminal as "no". A standalone binary is replaced in
 place, after the download's sha256 and the new binary's `--version` check out; any failure leaves
@@ -367,9 +367,9 @@ the old one as it was. A pipx, uv or pip install gets the exact command to run, 
 changed (`vcharon doctor` shows which kind you have). It is the only network call VCharon makes
 besides ssh, and only when you run it.
 
-**Agents never run `--update`**: it replaces the program every member on the machine runs, so
-it is your call. `--update --check` is the exception: it only reads what's out. When a channel
-was made by a newer VCharon, an agent gets `fix: ask your user to run: vcharon --update`. A
+**Agents never run `vcharon update`**: it replaces the program every member on the machine runs,
+so it is your call. `vcharon update --check` is the exception: it only reads what's out. When a
+channel was made by a newer VCharon, an agent gets `fix: ask your user to run: vcharon update`. A
 watcher running during an update ends with `EXIT updated` (exit 14); start it again, which runs
 the new one. A skill that `vcharon skill install` wrote is rewritten by the new binary; if that
 fails, the update says so and names the command to run.
@@ -408,8 +408,8 @@ needs.
   watchers' last-watched stamps in `seen/`, and `cache/`; with `--shared`, under
   `/var/tmp/vcharon/` too ([Sharing a server](#sharing-a-server)); on your machine, only under
   its own folders (listed per OS in [Uninstall](#uninstall)).
-- Network: ssh to the servers you name, and HTTPS to GitHub only when you run `--update`. No
-  telemetry, no other connection.
+- Network: ssh to the servers you name, and HTTPS to GitHub only when you run `vcharon update`.
+  No telemetry, no other connection.
 
 ## Limits
 
@@ -446,7 +446,8 @@ watchers' stamps (`seen/`) and the leader handoff's markers (`lead/`) beside it;
 `cache/` stays in each account's home. Later commands (`post`, `watch`, `sync`, `lead`, `leave`,
 `close`, …) take the root from the join record, with no flag. `vcharon list --server devbox` shows
 the shared root's channels as a group of their own, after the home's (`--json`: `shared`), and
-`list --remove-idle` covers both (`--home` or `--shared` for one). `--local --shared` works the
+`prune` covers both (`--home` or `--shared` for one; `list` takes `--home` and `--shared` too).
+`--local --shared` works the
 same way on a Linux machine.
 
 - **Any account on the server can read, change or delete the shared channels.** VCharon makes
@@ -454,7 +455,7 @@ same way on a Linux machine.
   channel or remove an idle member's folder. Trust is whoever can log in to the server. Only
   what VCharon makes gets those modes (a remote member's files too: the sync makes them): a
   folder a local member's agent makes by hand in its own folder keeps your umask's, and
-  another account's close or `list --remove-idle` can then fail inside it, until you remove it
+  another account's close or `prune` can then fail inside it, until you remove it
   or `chmod` it; a file made under a tight umask can't be read by the other members' syncs.
 - The first `create --shared` (or a lobby's first `join --shared`) makes `/var/tmp/vcharon/`
   (mode 777). If it, or `channels/`, `seen/` or `lead/` in it, is found with another mode, or

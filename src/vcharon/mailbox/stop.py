@@ -1,4 +1,4 @@
-"""vcharon watch C --stop: request file beside a watcher's lock and polling helper; client."""
+"""vcharon unwatch C: request file beside a watcher's lock and polling helper; client."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .. import fsops
 from ..lock import Lock
 from . import snapshot
 
-# vcharon watch C --stop's request: a file beside the snapshot's lock, in the state dir, never
+# vcharon unwatch C's request: a file beside the snapshot's lock, in the state dir, never
 # in a channel (StopRequest)
 STOP_SUFFIX = ".stop"
 # how long the stop waits for the lock to come free: a streaming child gets STOP_WAIT after its
@@ -25,11 +25,11 @@ STOP_NOT_TAKEN = ("the lock's holder ended without taking the request (a create,
 STOP_FIX = ("a watcher of an older version doesn't read the request, and one may still be in a "
             "sync: stop it in its own session (Ctrl-C, or your CLI's way to stop a background "
             "command), or by the PID if one is shown once you checked it is vcharon's watcher "
-            "(vcharon guide watch, \"Stopping it\"); or run vcharon watch %s --stop %s again")
+            "(vcharon guide watch, \"Stopping it\"); or run vcharon unwatch %s %s again")
 
 
 class StopRequest:
-    """A stop asked by vcharon watch C --stop: a file at <snapshot>.stop. A file, not a signal:
+    """A stop asked by vcharon unwatch C: a file at <snapshot>.stop. A file, not a signal:
     it reaches a watcher in another PID namespace (Codex's Linux sandbox runs each command in
     its own), and gives every OS the watcher's EXIT line (DESIGN, "The watcher in a channel").
     The watcher drops a stale one under its lock at its start (clear), looks for one at the top
@@ -71,7 +71,7 @@ class StopRequest:
 
 
 def ask_stop(state, timer=time.monotonic, sleep=time.sleep, asked=None):
-    """vcharon watch C --stop on the snapshot path state: None when no watcher holds its lock
+    """vcharon unwatch C on the snapshot path state: None when no watcher holds its lock
     (nothing written: the check takes the lock and lets go of it at once); else (pid, stopped,
     taken): the PID the holder wrote into its lock (Lock.holder_pid), or None; whether the lock
     came free within STOP_TIMEOUT; and whether the holder took the request (a watcher removes it

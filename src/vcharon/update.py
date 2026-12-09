@@ -1,7 +1,7 @@
-"""vcharon --update: replace this binary with the latest GitHub release (DESIGN, "Self-update");
+"""vcharon update: replace this binary with the latest GitHub release (DESIGN, "Self-update");
 client. Only that command imports this module.
 
-The only network call vcharon makes besides ssh, and only when --update is given: there is no
+The only network call vcharon makes besides ssh, and only when update is run: there is no
 version check at start-up. Standard library only (urllib, tarfile, zipfile, hashlib): a
 dependency would go into the binary this replaces.
 
@@ -131,7 +131,7 @@ def parse_version(text):
     (2, n), above it ("0.1.0.post1" -> ((0, 1, 0), (2, 1))). None when nothing numeric is
     there. Lenient, since a tag is typed by a person: a leading v, a +build tail and a short 0.4
     are taken. A release candidate is tagged before the final, so 0.1.0rc1 < 0.1.0rc2 < 0.1.0
-    must each sort as newer than the one before (--update --rc goes rc1, rc2, final)."""
+    must each sort as newer than the one before (update --rc goes rc1, rc2, final)."""
     if not isinstance(text, str):
         return None
     m = _VERSION.match(text.strip().split("+")[0])
@@ -477,7 +477,7 @@ def preflight(inst, release=None):
                else "see %s for the latest release, then update with %s"
                % (RELEASES_URL, inst.kind))
         raise UpdateError("not_self_updatable", "this vcharon was installed with %s, so "
-                          "vcharon --update can't replace it (only the standalone binary)"
+                          "vcharon update can't replace it (only the standalone binary)"
                           % inst.kind, fix)
     base = platform_asset()
     if base is None:
@@ -640,7 +640,7 @@ def _why(error):
 
 def sweep_stale(folder):
     """Removes the temp folders a killed run left in folder, once they are STALE_AFTER old;
-    never a newer one, which may be another --update's download under way."""
+    never a newer one, which may be another update's download under way."""
     try:
         names = os.listdir(folder)
     except OSError:
@@ -886,7 +886,7 @@ def _smoke_test(binary, expected):
 # --- the command ---
 
 def main(args, run):
-    """vcharon --update [--yes] [--force] [--json] [--rc] [--check] (DESIGN, "Self-update"):
+    """vcharon update [--yes] [--force] [--json] [--rc] [--check] (DESIGN, "Self-update"):
     the latest release from GitHub, and this binary replaced with it once the user says yes.
     With --rc, or when this build is a pre-release, the newest pre-release counts too. A pipx,
     uv, pip or source install gets the command that updates it, and nothing changes. Exit 0
@@ -902,11 +902,11 @@ def main(args, run):
     {"previous", "installed", "verified", "skills"}, "skills" being {"paths", "ok", "fix"}: the
     skill copies the new binary was run for, whether that worked, and the command to run when it
     didn't."""
-    as_json = args.update_json
+    as_json = args.json
     inst = install.detect()
     # pre-releases count with --rc, and on a pre-release build: rc1 goes to rc2, then to the
-    # final, with a plain --update; a final build reads full releases only
-    rc = "flag" if args.update_rc else "current" if is_prerelease(VERSION) else False
+    # final, with a plain update; a final build reads full releases only
+    rc = "flag" if args.rc else "current" if is_prerelease(VERSION) else False
     # rc is known before the read, so a failed read's object has it too
     doc = {"current": VERSION, "install": inst.kind, "path": inst.path, "rc": rc,
            "update_available": None}
@@ -946,11 +946,11 @@ def main(args, run):
         say("  latest   %s (%s%s)" % (release.version,
                                       "pre-release, " if release.prerelease else "",
                                       release.url))
-    if args.update_check:
+    if args.check:
         # the read is all: an agent may run this without its user's word
         return _update_check(doc, release, inst, available, rc, as_json,
                              compare(VERSION, release.version) == 0)
-    if not available and not args.update_force:
+    if not available and not args.force:
         same = compare(VERSION, release.version) == 0
         if as_json:
             return print_json(dict(doc, ok=True))
@@ -963,8 +963,8 @@ def main(args, run):
     # everything that makes it impossible (other install kinds included), before the question
     archive = guarded(lambda: preflight(inst, release))
     older = compare(release.version, VERSION) == -1
-    if not _confirm_update(release, args.update_yes, as_json, args.update_force, available,
-                           older, args.update_rc):
+    if not _confirm_update(release, args.yes, as_json, args.force, available,
+                           older, args.rc):
         if as_json:
             return print_json(dict(doc, ok=True))
         return 0
@@ -1002,7 +1002,7 @@ def main(args, run):
 
 
 def _update_check(doc, release, inst, available, rc, as_json, same):
-    """--update --check's end, once the release is read: whether it is newer, and the command
+    """update --check's end, once the release is read: whether it is newer, and the command
     that would install it (another install kind's own, as "command" in --json too). same:
     whether the release is this version. Exit 0."""
     if as_json:
@@ -1012,7 +1012,7 @@ def _update_check(doc, release, inst, available, rc, as_json, same):
     what = "release or pre-release" if rc else "release"
     if available:
         # a binary's spelling for a binary, as the question's line has it
-        cmd = ("%s --update%s" % (client_env.self_command(), " --rc" if rc == "flag" else "")
+        cmd = ("%s update%s" % (client_env.self_command(), " --rc" if rc == "flag" else "")
                if inst.self_updatable else inst.command_for(release.tag))
         # the install is the user's to decide (the guide's rule), so the line says whose
         say("  %s is newer; your user can install it: %s" % (release.version, cmd))
@@ -1037,9 +1037,9 @@ def _confirm_update(release, yes, as_json, force=False, available=True, older=Fa
     if as_json or not command.stdin_is_terminal():
         if not as_json:
             # a binary's spelling: only a binary gets here
-            cmd = "%s --update%s%s --yes" % (client_env.self_command(),
-                                             " --rc" if rc else "",
-                                             " --force" if force else "")
+            cmd = "%s update%s%s --yes" % (client_env.self_command(),
+                                           " --rc" if rc else "",
+                                           " --force" if force else "")
             if available:
                 say("  %s is available; to install it: %s" % (release.version, cmd))
             elif older:

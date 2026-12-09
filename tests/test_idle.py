@@ -1,5 +1,5 @@
 """Old channels and cleanup: a member's idle time by the server's clock, channel.prune, vcharon
-list --remove-idle and list's idle column (DESIGN, "Removing idle members")."""
+prune and list's idle column (DESIGN, "Removing idle members")."""
 
 from __future__ import annotations
 
@@ -272,7 +272,7 @@ class PruneTest(unittest.TestCase):
 
 
 class RemoveIdleTest(ChannelCase):
-    """vcharon list --remove-idle: laptop-ui leads game on this machine's root, mac-web (this
+    """vcharon prune: laptop-ui leads game on this machine's root, mac-web (this
     box's own membership) and linux-web are members; the server's clock is SHIFT ahead, and
     the leader's stamp keeps it active."""
 
@@ -291,7 +291,7 @@ class RemoveIdleTest(ChannelCase):
         channels.stamp_seen(self.root, channel, name, "local 10", now=time.time() + SHIFT)
 
     def lines(self, *argv, code=0):
-        got, out, err = self.channel("list", "--remove-idle", *argv)
+        got, out, err = self.channel("prune", *argv)
         self.assertEqual(got, code, out + err)
         return out.splitlines()
 
@@ -302,11 +302,11 @@ class RemoveIdleTest(ChannelCase):
         before = read_tree(self.root)
         lines = self.lines("--local")
         self.assertEqual(lines, [
-            "vcharon: list --remove-idle  (this machine)  members idle over 14 days",
+            "vcharon: prune  (this machine)  members idle over 14 days",
             "  game",
             "    remove  linux-web  idle 20 d",
             "    keep  mac-web  idle 20 d: " + self.own(),
-            client_env.runnable("  to remove them, your user runs: vcharon list --remove-idle "
+            client_env.runnable("  to remove them, your user runs: vcharon prune "
                               "--yes --local")])
         self.assertEqual(read_tree(self.root), before)
 
@@ -366,29 +366,27 @@ class RemoveIdleTest(ChannelCase):
     def test_days(self):
         # more days than the members are idle: none
         self.assertEqual(self.lines("--local", "--days", "21"), [
-            "vcharon: list --remove-idle  (this machine)  members idle over 21 days", "  none"])
+            "vcharon: prune  (this machine)  members idle over 21 days", "  none"])
         self.assertEqual(self.lines("--local", "--days", "3650")[1], "  none")
         for days in ("0", "3651", "x", "-1"):
             with self.subTest(days=days):
-                line = self.refused("list", "--remove-idle", "--local", "--days", days, code=3)
+                line = self.refused("prune", "--local", "--days", days, code=3)
                 self.assertIn("--days: must be a whole number of days, 1 to 3650", line)
-        # their flags without --remove-idle
-        for extra in (("--days", "3"), ("--yes",), ("game",), ("--home",), ("--shared",)):
+        # prune-only flags are refused on list
+        for extra in (("--days", "3"), ("--yes",)):
             with self.subTest(extra=extra):
-                self.assertEqual(self.refusal("list", "--local", *extra, code=3), (
-                    "ERROR config: --days, --yes, --home, --shared and channel names go with "
-                    "--remove-idle", client_env.runnable("vcharon list --help")))
+                self.assertIn("unrecognized arguments:",
+                              self.refused("list", "--local", *extra, code=3))
         # one root or the other, not both
-        self.assertEqual(self.refusal("list", "--remove-idle", "--local", "--home", "--shared",
-                                      code=3),
+        self.assertEqual(self.refusal("prune", "--local", "--home", "--shared", code=3),
                          ("ERROR config: argument --shared: not allowed with argument --home",
-                          client_env.runnable("vcharon list --help")))
+                          client_env.runnable("vcharon prune --help")))
 
     def test_one_day_is_singular(self):
         self.assertEqual(self.lines("--local", "--days", "1")[0],
-                         "vcharon: list --remove-idle  (this machine)  members idle over 1 day")
+                         "vcharon: prune  (this machine)  members idle over 1 day")
         self.assertEqual(self.lines("--local", "--days", "2")[0],
-                         "vcharon: list --remove-idle  (this machine)  members idle over 2 days")
+                         "vcharon: prune  (this machine)  members idle over 2 days")
         # the whole idle channel's note too
         os.remove(os.path.join(channels.seen_root(self.root), "game", "laptop-ui"))
         self.assertEqual(self.lines("--local", "--days", "1")[1],
@@ -403,7 +401,7 @@ class RemoveIdleTest(ChannelCase):
         for yes in ((), ("--yes",)):
             with self.subTest(yes=yes):
                 self.assertEqual(self.lines(*flags, *yes), [
-                    "vcharon: list --remove-idle  (this machine)  members idle over 21 days",
+                    "vcharon: prune  (this machine)  members idle over 21 days",
                     "  channels: game, docs",
                     "  none"])
         self.assertEqual(json.loads("\n".join(self.lines(*flags, "--json"))), {
@@ -425,7 +423,9 @@ class RemoveIdleTest(ChannelCase):
         self.assertEqual(only[1:4], ["  channels: docs", "  docs",
                                     "    remove  linux-web  idle 20 d"])
         self.assertNotIn("  game", only)
-        self.assertTrue(only[-1].endswith("--remove-idle --yes --local docs"), only)
+        self.assertTrue(only[-1].endswith("prune --yes --local docs"), only)
+        # duplicate channel names are deduplicated
+        self.assertEqual(self.lines("--local", "docs", "docs"), only)
         selected = json.loads("\n".join(self.lines("--local", "--home", "docs", "--json")))
         self.assertEqual(sorted(selected), ["days", "idle_channels", "members", "root",
                                            "server", "shared", "yes"])
@@ -433,8 +433,7 @@ class RemoveIdleTest(ChannelCase):
                           for m in selected["members"]], [("docs", "linux-web", "remove")])
         self.assertEqual(read_tree(self.root), before)
         with mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
-            self.assertEqual(self.refusal("list", "--remove-idle", "--local", "--yes", "docs",
-                                          "nope"),
+            self.assertEqual(self.refusal("prune", "--local", "--yes", "docs", "nope"),
                              ("ERROR not_found: there is no channel nope",
                               "check the name: %s list --local" % SPELLED))
         self.assertEqual(read_tree(self.root), before)
@@ -475,7 +474,7 @@ class RemoveIdleTest(ChannelCase):
         lines = self.lines("--local", "--yes")
         self.assertEqual(lines[1:], [list_cmd.IDLE_CHANNEL_NOTE % ("game", "14 days")])
         self.assertEqual(len(os.listdir(os.path.join(self.root, "game"))), 3)
-        doc = json.loads(self.ok("list", "--remove-idle", "--local", "--json"))
+        doc = json.loads(self.ok("prune", "--local", "--json"))
         self.assertEqual((doc["members"], doc["idle_channels"]), ([], ["game"]))
 
     def test_over_450_files_kept_in_a_work_channel(self):
@@ -521,7 +520,7 @@ class RemoveIdleTest(ChannelCase):
             return real(*a)
 
         with mock.patch.object(fsops, "remove_tree", remove_tree):
-            got, out, err = self.channel("list", "--remove-idle", "--local", "--yes")
+            got, out, err = self.channel("prune", "--local", "--yes")
         self.assertEqual(got, 1, out + err)
         lines = out.splitlines()
         self.assertTrue(lines[2].startswith("    failed  linux-web  idle 20 d: "), lines)
@@ -546,7 +545,7 @@ class RemoveIdleTest(ChannelCase):
     def test_a_failed_removal_is_the_error_at_the_end(self):
         with mock.patch.object(fsops, "remove_tree",
                                side_effect=OSError(13, "Permission denied")):
-            got, out, err = self.channel("list", "--remove-idle", "--local", "--yes")
+            got, out, err = self.channel("prune", "--local", "--yes")
         self.assertEqual(got, 1, out + err)
         self.assertRegex(out.splitlines()[2], r"\A    failed  linux-web  idle 20 d: permission: "
                                               r"game/linux-web is removed, but deleting ")
@@ -558,7 +557,7 @@ class RemoveIdleTest(ChannelCase):
         with mock.patch.object(fsops, "remove_tree",
                                side_effect=OSError(13, "Permission denied")), \
                 mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
-            fix = self.refusal("list", "--remove-idle", "--local", "--yes")[1]
+            fix = self.refusal("prune", "--local", "--yes")[1]
         self.assertEqual(fix, "delete it by hand; until then it shows in: %s list --local"
                          % SPELLED)
 
@@ -597,7 +596,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         self.assertIn("to you: linux-web#2 — JOIN  (linux-web/RESULTS.md)", lines)
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
         channels.stamp_seen(self.root, "game", leader, "run 30", now=time.time() + SHIFT)
-        out = self.ok("list", "--remove-idle", "--server", "fake-dest", "--yes")
+        out = self.ok("prune", "--server", "fake-dest", "--yes")
         self.assertRegex(out, r"\n    removed  linux-web  idle 20 d: \d+ files and folders "
                               r"deleted\n")
         self.assertEqual(os.listdir(os.path.join(self.root, "game")), [leader])
@@ -646,10 +645,10 @@ class RemoveIdleRemoteTest(ChannelCase):
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
         channels.stamp_seen(self.root, "game", leader, "run 30", now=time.time() + SHIFT)
         budget = list_cmd.KEPT_TEXT[channels.KEPT_BUDGET]
-        lines = self.ok("list", "--remove-idle", "--server", "fake-dest").splitlines()
+        lines = self.ok("prune", "--server", "fake-dest").splitlines()
         self.assertEqual(lines[2:4], ["    remove  linux-web  idle 20 d",
                                       "    keep  win-web  idle 20 d: " + budget])
-        lines = self.ok("list", "--remove-idle", "--server", "fake-dest", "--yes").splitlines()
+        lines = self.ok("prune", "--server", "fake-dest", "--yes").splitlines()
         self.assertEqual(lines[2:4], ["    removed  linux-web  idle 20 d: 303 files and folders "
                                       "deleted", "    kept  win-web  idle 20 d: " + budget])
         del os.environ["VCHARON_TEST_CLOCK_SHIFT"]
@@ -661,7 +660,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         # the next run takes the other
         self.use_box("mac")
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
-        lines = self.ok("list", "--remove-idle", "--server", "fake-dest", "--yes").splitlines()
+        lines = self.ok("prune", "--server", "fake-dest", "--yes").splitlines()
         self.assertRegex(lines[2], r"\A    removed  win-web  idle 20 d: ")
 
     @unittest.skipIf(NO_READ_ONLY, "a read-only folder: POSIX, not as root")
@@ -671,7 +670,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(SHIFT)
         channels.stamp_seen(self.root, "game", leader, "run 30", now=time.time() + SHIFT)
         with mock.patch.object(client_env, "self_command", lambda *a, **kw: SPELLED):
-            error, fix = self.refusal("list", "--remove-idle", "--server", "fake-dest", "--yes")
+            error, fix = self.refusal("prune", "--server", "fake-dest", "--yes")
         self.assertTrue(error.startswith("ERROR permission: game/linux-web is removed, but "),
                         error)
         self.assertEqual(fix, "delete it by hand; until then it shows in: %s list --server "
@@ -693,7 +692,7 @@ class RemoveIdleRemoteTest(ChannelCase):
             return listing
 
         with mock.patch.object(membership.RemoteServer, "list", old_listing):
-            lines = self.ok("list", "--remove-idle", "--server", "fake-dest", "--days", "30",
+            lines = self.ok("prune", "--server", "fake-dest", "--days", "30",
                             "--yes").splitlines()
         self.assertEqual(lines[2], "    kept  linux-web  idle 20 d: active again")
         self.assertIn("linux-web", os.listdir(os.path.join(self.root, "game")))
@@ -714,8 +713,7 @@ class RemoveIdleRemoteTest(ChannelCase):
             return real(session, fn, *args, **kw)
 
         with mock.patch.object(ssh.Session, "call", new=call):
-            code, out, err = self.channel("list", "--remove-idle", "--server", "fake-dest",
-                                          "--yes")
+            code, out, err = self.channel("prune", "--server", "fake-dest", "--yes")
         self.assertEqual(code, 1, out + err)
         self.assertIn("ERROR protocol: a malformed channel.prune result", err)
         self.assertEqual(len(seen), 1)

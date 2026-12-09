@@ -59,9 +59,10 @@ class SharedRootTest(SharedCase):
         os.chmod(os.path.join(self.shared, "game", "mac-web", "RESULTS.md"), 0o600)
         self.ok("post", "game", "--to", "@laptop-ui", "--title", "step 1", "--body", "done")
         self.use_box("laptop")
-        self.ok("lead", "game", "--to", "@linux-e", "--project", "ui")
+        self.ok("lead", "offer", "game", "@linux-e", "--project", "ui")
         self.use_box("linux")
-        self.assertIn("OK  you lead game (term 2)", self.ok("lead", "game", "--project", "e"))
+        self.assertIn("OK  you lead game (term 2)",
+                      self.ok("lead", "take", "game", "--project", "e"))
         self.ok("watch", "game", "--once", "--project", "e")
         # a remote member's watcher's sync (its environment carries the pace): the helper
         # stamps it beside the shared root
@@ -152,16 +153,23 @@ class SharedRootTest(SharedCase):
             self.assertEqual(lines[-1], note)
             doc = json.loads(self.ok("list", *where, "--json"))
             self.assertEqual([c["name"] for c in doc["channels"]], ["home"])
+            self.assertEqual(doc["root"], "both")
             self.assertEqual(doc["shared"], {"error": {
                 "code": "unsafe_dir", "message": problem,
                 "fix": channels.SHARED_MODE_FIX % self.top}})
-            lines = self.ok("list", "--remove-idle", *where).splitlines()
+            # list --home skips the shared root; list --shared fails on its error
+            home_only = json.loads(self.ok("list", *where, "--home", "--json"))
+            self.assertEqual((home_only["root"], home_only["shared"]), ("home", None))
+            self.assertEqual([c["name"] for c in home_only["channels"]], ["home"])
+            self.assertEqual(self.refusal("list", *where, "--shared"), (
+                "ERROR unsafe_dir: " + problem, channels.SHARED_MODE_FIX % self.top))
+            lines = self.ok("prune", *where).splitlines()
             self.assertEqual(lines[1:], ["  none", note])
-            doc = json.loads(self.ok("list", "--remove-idle", *where, "--json"))
+            doc = json.loads(self.ok("prune", *where, "--json"))
             self.assertEqual(doc["shared"]["error"]["message"], problem)
-            self.assertEqual(self.ok("list", "--remove-idle", *where, "--home").splitlines()[1:],
+            self.assertEqual(self.ok("prune", *where, "--home").splitlines()[1:],
                              ["  none"])
-            self.assertEqual(self.refusal("list", "--remove-idle", *where, "--shared"), (
+            self.assertEqual(self.refusal("prune", *where, "--shared"), (
                 "ERROR unsafe_dir: " + problem, channels.SHARED_MODE_FIX % self.top))
         os.chmod(self.top, 0o777)
         os.mkdir(os.path.join(self.top, "seen"), 0o700)
@@ -189,14 +197,13 @@ class SharedRootTest(SharedCase):
         os.environ["VCHARON_TEST_CLOCK_SHIFT"] = str(20 * DAY)
         channels.stamp_seen(self.shared, "game", "laptop-ui", "local 10",
                             now=time.time() + 20 * DAY)
-        code, out, err = self.channel("list", "--remove-idle", "--local", "--yes")
+        code, out, err = self.channel("prune", "--local", "--yes")
         self.assertEqual(code, 0, out + err)
         lines = out.splitlines()
         self.assertEqual(lines[:4], [
-            "vcharon: list --remove-idle  (this machine)  members idle over 14 days",
+            "vcharon: prune  (this machine)  members idle over 14 days",
             "  none",
-            "vcharon: list --remove-idle  (this machine's shared root)  members idle over 14 "
-            "days",
+            "vcharon: prune  (this machine's shared root)  members idle over 14 days",
             "  game"])
         self.assertRegex(lines[4], r"\A    removed  linux-web  idle 20 d: \d+ files and "
                                    r"folders deleted\Z")
@@ -207,28 +214,26 @@ class SharedRootTest(SharedCase):
         # a shared root that holds anything gets its group and its "none", as list shows it:
         # without it, a reader can't tell that root was checked
         self.ok("create", "home", "--local")
-        lines = self.ok("list", "--remove-idle", "--local").splitlines()
+        lines = self.ok("prune", "--local").splitlines()
         self.assertEqual(lines, [
-            "vcharon: list --remove-idle  (this machine)  members idle over 14 days",
+            "vcharon: prune  (this machine)  members idle over 14 days",
             "  none"])
         # a leftover name alone counts too, as in list
         leftover = os.path.join(self.shared, ".vcharon-closed-x")
         os.makedirs(leftover)
         for folder in (self.top, self.shared):
             os.chmod(folder, 0o777)
-        lines = self.ok("list", "--remove-idle", "--local").splitlines()
+        lines = self.ok("prune", "--local").splitlines()
         self.assertEqual(lines[2:], [
-            "vcharon: list --remove-idle  (this machine's shared root)  members idle over 14 "
-            "days",
+            "vcharon: prune  (this machine's shared root)  members idle over 14 days",
             "  none"])
         os.rmdir(leftover)
         self.lead(where=("--local", "--shared"))
-        lines = self.ok("list", "--remove-idle", "--local").splitlines()
+        lines = self.ok("prune", "--local").splitlines()
         self.assertEqual(lines, [
-            "vcharon: list --remove-idle  (this machine)  members idle over 14 days",
+            "vcharon: prune  (this machine)  members idle over 14 days",
             "  none",
-            "vcharon: list --remove-idle  (this machine's shared root)  members idle over 14 "
-            "days",
+            "vcharon: prune  (this machine's shared root)  members idle over 14 days",
             "  none"])
 
 
@@ -292,7 +297,7 @@ class SharedMoreTest(SharedCase):
             return real(root, *args, **kw)
 
         with mock.patch.object(channels, "prune", prune):
-            code, out, err = self.channel("list", "--remove-idle", "--local", "--yes", "--json")
+            code, out, err = self.channel("prune", "--local", "--yes", "--json")
         self.assertEqual(code, 1, out + err)
         doc = json.loads(out)
         self.assertEqual([(m["name"], m["action"]) for m in doc["members"]],
@@ -321,40 +326,65 @@ class SharedMoreTest(SharedCase):
                  "    remove  linux-web%s  idle 20 d"]
         home = [line.replace("%s", "") for line in group]
         shared = [line.replace("%s", "-b") for line in group]
-        self.assertEqual(self.ok("list", "--remove-idle", "--local", "--home").splitlines(), [
-            "vcharon: list --remove-idle  (this machine)  members idle over 14 days", *home,
-            client_env.runnable("  to remove them, your user runs: vcharon list --remove-idle "
+        self.assertEqual(self.ok("prune", "--local", "--home").splitlines(), [
+            "vcharon: prune  (this machine)  members idle over 14 days", *home,
+            client_env.runnable("  to remove them, your user runs: vcharon prune "
                               "--yes --local --home")])
-        self.assertEqual(self.ok("list", "--remove-idle", "--local", "--shared", "--days", "3",
+        self.assertEqual(self.ok("prune", "--local", "--shared", "--days", "3",
                                  "lobby").splitlines(), [
-            "vcharon: list --remove-idle  (this machine's shared root)  members idle over 3 "
-            "days", "  channels: lobby", *shared,
-            client_env.runnable("  to remove them, your user runs: vcharon list --remove-idle "
+            "vcharon: prune  (this machine's shared root)  members idle over 3 days",
+            "  channels: lobby", *shared,
+            client_env.runnable("  to remove them, your user runs: vcharon prune "
                               "--yes --local --shared --days 3 lobby")])
         # a channel named is looked up in that root only
         self.ok("create", "home", "--local")
-        self.assertEqual(self.refused("list", "--remove-idle", "--local", "--shared", "home"),
+        self.assertEqual(self.refused("prune", "--local", "--shared", "home"),
                          "ERROR not_found: there is no channel home")
-        self.ok("list", "--remove-idle", "--local", "--home", "home")
-        lines = self.ok("list", "--remove-idle", "--local", "--home", "--yes").splitlines()
-        self.assertEqual(lines[0], "vcharon: list --remove-idle  (this machine)  members idle "
-                                   "over 14 days")
+        self.ok("prune", "--local", "--home", "home")
+        lines = self.ok("prune", "--local", "--home", "--yes").splitlines()
+        self.assertEqual(lines[0], "vcharon: prune  (this machine)  members idle over 14 days")
         self.assertRegex(lines[3], r"\A    removed  linux-web  idle 20 d: ")
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "lobby"))), ["laptop-ui"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.shared, "lobby"))),
                          ["laptop-ui-b", "linux-web-b"])
-        self.ok("list", "--remove-idle", "--local", "--shared", "--yes")
+        self.ok("prune", "--local", "--shared", "--yes")
         self.assertEqual(sorted(os.listdir(os.path.join(self.shared, "lobby"))),
                          ["laptop-ui-b"])
+
+    def test_list_of_one_root_and_cross_root_stray(self):
+        self.ok("create", "home", "--local")
+        self.ok("create", "game", "--local", "--shared")
+        # --home lists only home; --shared lists only shared (even when empty)
+        doc = json.loads(self.ok("list", "--local", "--home", "--json"))
+        self.assertEqual((doc["root"], [c["name"] for c in doc["channels"]], doc["shared"]),
+                         ("home", ["home"], None))
+        doc = json.loads(self.ok("list", "--local", "--shared", "--json"))
+        self.assertEqual((doc["root"], doc["channels"],
+                          [c["name"] for c in doc["shared"]["channels"]]),
+                         ("shared", None, ["game"]))
+        self.assertEqual(self.refused("list", "--local", "--shared", "home"),
+                         "ERROR not_found: there is no channel home")
+        # a stray file named game in home must not shadow the real channel game in shared
+        with open(os.path.join(self.root, "game"), "wb") as f:
+            f.write(b"stray")
+        doc = json.loads(self.ok("list", "--local", "game", "--json"))
+        self.assertEqual(doc["channels"], [])
+        self.assertEqual([c["name"] for c in doc["shared"]["channels"]], ["game"])
+        self.assertEqual(self.refused("list", "--local", "--home", "game"),
+                         "ERROR channel: game on this machine isn't usable as a channel "
+                         "(not a channel's folder)")
+        self.ok("prune", "--local", "game")
+        self.assertEqual(self.refused("prune", "--local", "--home", "game"),
+                         "ERROR channel: game on this machine isn't usable as a channel "
+                         "(not a channel's folder)")
 
     def test_remove_idle_selection_with_nothing_idle(self):
         self.lobbies()
         self.ok("create", "home", "--local")
         self.ok("create", "shared", "--local", "--shared")
         before = read_tree(self.root), read_tree(self.shared)
-        home = "vcharon: list --remove-idle  (this machine)  members idle over 21 days"
-        shared = ("vcharon: list --remove-idle  (this machine's shared root)  members idle "
-                  "over 21 days")
+        home = "vcharon: prune  (this machine)  members idle over 21 days"
+        shared = "vcharon: prune  (this machine's shared root)  members idle over 21 days"
         cases = [
             ((), ("home", "lobby", "shared"), [
                 home, "  channels: home, lobby, shared", "  none",
@@ -365,23 +395,21 @@ class SharedMoreTest(SharedCase):
         for flags, names, expected in cases:
             for yes in ((), ("--yes",)):
                 with self.subTest(flags=flags, yes=yes):
-                    out = self.ok("list", "--remove-idle", "--local", "--days", "21",
-                                  *flags, *names, *yes)
+                    out = self.ok("prune", "--local", "--days", "21", *flags, *names, *yes)
                     self.assertEqual(out.splitlines(), expected)
         self.assertEqual((read_tree(self.root), read_tree(self.shared)), before)
 
     def test_remove_idle_of_one_root_json(self):
         self.lobbies()
-        doc = json.loads(self.ok("list", "--remove-idle", "--local", "--json"))
+        doc = json.loads(self.ok("prune", "--local", "--json"))
         self.assertEqual(doc["root"], "both")
         self.assertEqual([m["name"] for m in doc["members"]], ["laptop-ui", "linux-web"])
         self.assertEqual([m["name"] for m in doc["shared"]["members"]],
                          ["laptop-ui-b", "linux-web-b"])
-        doc = json.loads(self.ok("list", "--remove-idle", "--local", "--home", "--json"))
+        doc = json.loads(self.ok("prune", "--local", "--home", "--json"))
         self.assertEqual((doc["root"], doc["shared"]), ("home", None))
         self.assertEqual([m["name"] for m in doc["members"]], ["laptop-ui", "linux-web"])
-        doc = json.loads(self.ok("list", "--remove-idle", "--local", "--shared", "--yes",
-                                 "--json"))
+        doc = json.loads(self.ok("prune", "--local", "--shared", "--yes", "--json"))
         self.assertEqual((doc["root"], doc["members"], doc["idle_channels"]),
                          ("shared", None, None))
         self.assertEqual([(m["name"], m["action"]) for m in doc["shared"]["members"]],
@@ -393,9 +421,11 @@ class SharedMoreTest(SharedCase):
     def test_remove_idle_shared_with_nothing_there(self):
         # --shared prints its group even when the shared root holds no channel
         self.ok("create", "home", "--local")
-        self.assertEqual(self.ok("list", "--remove-idle", "--local", "--shared").splitlines(), [
-            "vcharon: list --remove-idle  (this machine's shared root)  members idle over 14 "
-            "days", "  none"])
+        self.assertEqual(self.ok("prune", "--local", "--shared").splitlines(), [
+            "vcharon: prune  (this machine's shared root)  members idle over 14 days",
+            "  none"])
+        self.assertEqual(self.ok("list", "--local", "--shared").splitlines(), [
+            "vcharon: list  (this machine's shared root)", "  no channels"])
 
     def test_a_record_of_the_other_root_isnt_this_machines_own(self):
         # mac-web holds a record of game in the home's root; game in the shared root has a
@@ -412,7 +442,7 @@ class SharedMoreTest(SharedCase):
         self.idle_setup()
         self.fresh(self.root, "game", "laptop-ui")
         self.fresh(self.shared, "game", "win-ui")
-        doc = json.loads(self.ok("list", "--remove-idle", "--local", "--json"))
+        doc = json.loads(self.ok("prune", "--local", "--json"))
         self.assertEqual([(m["name"], m["action"], m["why"]) for m in doc["members"]],
                          [("mac-web", "keep", "own")])
         self.assertEqual([(m["name"], m["action"]) for m in doc["shared"]["members"]],
@@ -502,11 +532,11 @@ class NotLinuxTest(SharedCase):
             self.assertEqual(self.ok("list", "--local").splitlines(),
                              ["vcharon: list  (this machine)", "  no channels"])
             self.assertIsNone(json.loads(self.ok("list", "--local", "--json"))["shared"])
-            # list --remove-idle --shared is refused as create --shared is
-            self.assertEqual(self.refusal("list", "--remove-idle", "--local", "--shared",
-                                          code=3),
-                             ("ERROR config: " + channels.SHARED_NOT_LINUX,
-                              channels.SHARED_NOT_LINUX_FIX))
+            # prune --shared and list --shared are refused as create --shared is
+            for verb in ("list", "prune"):
+                self.assertEqual(self.refusal(verb, "--local", "--shared", code=3),
+                                 ("ERROR config: " + channels.SHARED_NOT_LINUX,
+                                  channels.SHARED_NOT_LINUX_FIX))
         self.assertFalse(os.path.exists(self.top))
         self.assertEqual(platform.os_name() == "linux", fsops.LINUX)
 
@@ -529,11 +559,10 @@ class NotLinuxTest(SharedCase):
                              ["vcharon: list  (fake-dest)", "  no channels"])
             self.assertIsNone(json.loads(self.ok("list", "--server", "fake-dest",
                                                  "--json"))["shared"])
-            doc = json.loads(self.ok("list", "--server", "fake-dest", "--remove-idle",
-                                     "--json"))
+            doc = json.loads(self.ok("prune", "--server", "fake-dest", "--json"))
             self.assertIsNone(doc["shared"])
-            self.assertEqual(self.refusal("list", "--server", "fake-dest", "--remove-idle",
-                                          "--shared", code=3),
-                             ("ERROR config: " + channels.SHARED_NOT_LINUX,
-                              channels.SHARED_NOT_LINUX_FIX))
+            for verb in ("list", "prune"):
+                self.assertEqual(self.refusal(verb, "--server", "fake-dest", "--shared", code=3),
+                                 ("ERROR config: " + channels.SHARED_NOT_LINUX,
+                                  channels.SHARED_NOT_LINUX_FIX))
         self.assertFalse(os.path.exists(self.top))

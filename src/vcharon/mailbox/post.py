@@ -3,12 +3,12 @@ post topic).
 
     vcharon post game --to @mac-ui --title "step 3 done" < body.md
     vcharon post game --to @all --re mac-ui#3 --title "steps" --steps --body "one line"
-    vcharon post game --to @mac-ui --title "log" --file logs/run.md < run.md
+    vcharon post game --to @mac-ui --title "log" --into logs/run.md < run.md
 
 A member posts into RESULTS.md in its own folder: results, questions, DONE, and the leader's
 answers too; in a lobby, into the day file chat-YYYY-MM-DD.md of the heading's date. In a work
 channel the leader's plan goes into STEPS.md (--steps, the leader only); any other .md file of
-the own folder, a subfolder's too, with --file (NOTES.md, logs/run.md). vcharon writes
+the own folder, a subfolder's too, with --into (NOTES.md, logs/run.md). vcharon writes
 MEMBER.md and CHANNEL.md itself. The command line finds the own folder from your membership
 (DESIGN, "Which membership"); post() below takes the file's path, and checks it. It appends
 
@@ -181,12 +181,13 @@ def check_utf8(values):
                                                               if flag == "--body" else ""))
 
 
-def check_args(to, title, re_, body, file=None):
+def check_args(to, title, re_, body, into=None):
     """The usage errors of a post's options, before anything is read: (the --to tokens, the
     stripped title, the --re ID). A config error (exit 3) each. A bare member's name stays
-    bare in the tokens: post() takes it as @<name> once it has seen the tree. file: --file,
-    checked here for UTF-8 only (file_parts checks the rest)."""
-    check_utf8([("--title", title), ("--body", body), ("--re", re_), ("--file", file)]
+    bare in the tokens: post() takes it as @<name> once it has seen the tree; exact bare
+    "all" is normalized to "@all" (PowerShell splats @all). into: --into, checked here for
+    UTF-8 only (file_parts checks the rest)."""
+    check_utf8([("--title", title), ("--body", body), ("--re", re_), ("--into", into)]
                + [("--to", arg) for arg in to or ()])
     title = title.strip()
     if not title:
@@ -201,10 +202,11 @@ def check_args(to, title, re_, body, file=None):
     if re_ is not None and entries.parse_id(re_) is None:
         raise VCharonError("config", "--re: %s isn't an ID (<name>#<n>)" % pathrules.show(re_),
                            hint="give --re as <name>#<n>, the ID of the entry you answer")
-    tokens = [t for arg in to or () for t in arg.split()]
+    tokens = [t for arg in to or () for t in re.split(r"[\s,]+", arg.strip()) if t]
     if not tokens:
         raise VCharonError("config", "--to is required: @<name> ..., or @all",
                            hint="give --to @<name>, or @all as the leader")
+    tokens = [entries.ALL if t == "all" else t for t in tokens]
     for token in tokens:
         if is_bare(token):
             continue
@@ -212,8 +214,8 @@ def check_args(to, title, re_, body, file=None):
         if problem:
             raise VCharonError("config", "--to: %s" % problem, hint="give --to @<name> ...")
     if body is not None and not body.strip():
-        raise VCharonError("config", "the body is empty", hint="give --body TEXT, or the body "
-                           "on stdin")
+        raise VCharonError("config", "the body is empty",
+                           hint="give --body TEXT, --body-file PATH, or the body on stdin")
     return tokens, title, re_
 
 
@@ -251,31 +253,31 @@ def resolve_to(to, tree, channel=None):
 
 
 def default_fix(kind_):
-    """A refused --file's way out: where a post without --file goes, RESULTS.md, or in a lobby
+    """A refused --into's way out: where a post without --into goes, RESULTS.md, or in a lobby
     the day file, which RESULTS.md isn't."""
     if kind_ is kinds.LOBBY:
-        return "leave out --file: a lobby post goes into your day file %sYYYY-MM-DD.md" % (
+        return "leave out --into: a lobby post goes into your day file %sYYYY-MM-DD.md" % (
             kinds.DAY_PREFIX)
     return "post into %s" % entries.RESULTS_FILE
 
 
 def file_parts(file):
-    """--file's name as path parts below the own folder: a name, or a subfolder's file with /
+    """--into's name as path parts below the own folder: a name, or a subfolder's file with /
     (or \\). A usage error for an absolute path, an empty part, . or .., which would leave
     the own folder or name it oddly, and for a part a Windows or macOS member can't hold: one
     such file makes every such member's sync refuse the whole tree."""
     parts = file.replace("\\", "/").split("/")
     if (os.path.isabs(file) or file.startswith(("/", "\\")) or any(":" in p for p in parts)
             or any(p in ("", ".", "..") for p in parts)):
-        raise VCharonError("config", "--file %s: a file of your own folder, as a name below "
+        raise VCharonError("config", "--into %s: a file of your own folder, as a name below "
                            "it (RESULTS.md, notes/run.md)" % pathrules.show(file),
-                           hint="give --file as a .md file's name in your own folder; the "
-                           "body comes from --body or stdin, never from --file")
+                           hint="give --into as a .md file's name in your own folder; the "
+                           "body comes from --body, --body-file or stdin, never from --into")
     for part in parts:
         for osn in ("windows", "darwin"):
             problem = pathrules.part_problem(part, osn)
             if problem:
-                raise VCharonError("config", "--file %s: %s" % (pathrules.show(file), problem),
+                raise VCharonError("config", "--into %s: %s" % (pathrules.show(file), problem),
                                    hint="pick a name every member's OS can hold")
     return parts
 
@@ -299,7 +301,7 @@ def check_own(own, tree=None):
 
 
 def file_below(own, parts, kind_=kinds.WORK):
-    """The path of --file's parts below the existing own folder own, checked part by part
+    """The path of --into's parts below the existing own folder own, checked part by part
     with lstat: a symlink anywhere on the way, or something that isn't a folder, is refused
     (unsafe_path), since the post would write through it, outside the tree, and the numbering
     (entries.md_files) never reads through a link. A missing subfolder is refused too: make it
@@ -332,18 +334,46 @@ def file_below(own, parts, kind_=kinds.WORK):
     return path
 
 
-def body_from(data):
-    """The body from stdin's bytes; utf-8-sig: a body saved by a Windows editor may start with
-    a BOM."""
+def body_from(data, source="stdin"):
+    """The body from stdin's or --body-file's bytes; utf-8-sig: a body saved by a Windows
+    editor may start with a BOM."""
+    where = "on stdin" if source == "stdin" else "in %s" % source
     try:
         body = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise VCharonError("config", "the body on stdin isn't UTF-8",
+        raise VCharonError("config", "the body %s isn't UTF-8" % where,
                            hint="give the body in UTF-8, or with --body")
     if not body.strip():
-        raise VCharonError("config", "the body is empty", hint="give --body TEXT, or the body "
-                           "on stdin")
+        raise VCharonError("config", "the body is empty",
+                           hint="give --body TEXT, --body-file PATH, or the body on stdin")
     return body
+
+
+def _read_body_file(path, max_entry):
+    """Reads --body-file PATH (other than '-'), rejecting directories and bounding reads to
+    max_entry + 4 bytes (3-byte UTF-8 BOM + 1 overflow byte) so huge files or FIFOs fail
+    cleanly with too_big without OOM."""
+    shown = pathrules.show(path)
+    if not path:
+        raise VCharonError("config", "--body-file is empty",
+                           hint="give a file path, or '-' for stdin")
+    if os.path.isdir(path):
+        raise VCharonError("config", "--body-file %s is a directory" % shown,
+                           hint="give a file path, or '-' for stdin")
+    cap = max_entry + 4
+    try:
+        with open(path, "rb") as f:
+            data = f.read(cap)
+    except FileNotFoundError:
+        raise VCharonError("not_found", "--body-file %s doesn't exist" % shown,
+                           hint="check the path")
+    except OSError as e:
+        raise fsops.error(e, shown)
+    if len(data) >= cap:
+        raise _too_big("the body in %s is over %s; an entry file holds at most %s in this "
+                       "channel" % (shown, charter.size_text(max_entry),
+                                    charter.size_text(max_entry)), BODY_HINT)
+    return body_from(data, source="--body-file")
 
 
 def _too_big(text, hint):
@@ -352,7 +382,7 @@ def _too_big(text, hint):
 
 BODY_HINT = ("shorten it: put long output in a file outside the channel, and say in the body "
              "where it is")
-FILE_HINT = "post into a new file of your own folder: add --file NAME.md (RESULTS-2.md, say)"
+FILE_HINT = "post into a new file of your own folder: add --into NAME.md (RESULTS-2.md, say)"
 
 
 def limit_check(own, limits, freed=None):
@@ -405,7 +435,7 @@ def post(path, me, to, title, re_=None, body="", clock=None, limits=None, channe
     posts (tests fake it). limits: the channel's (charter); a body bigger than its entry
     limit is refused first, the entry file and the own folder as they would be after the post
     under the folder's lock. kind_: the channel's (kind), whose @all rule applies. day: path
-    names a day file of kind_ (a lobby post with no --file), whose checks hold for every
+    names a day file of kind_ (a lobby post with no --into), whose checks hold for every
     date: the entry goes into the day file of its heading's date, chosen under the lock, and
     the post that creates it then runs the cleanup (kind.cleanup_for). done: a dict, if
     given, gets "path" (the file written), "to" (the to: tokens written), "removed" (the names
@@ -637,19 +667,20 @@ def send_post(channel, record, flags):
 
 def main(args, run, stdin_bytes):
     """vcharon post C: an entry into a .md file of your own folder: RESULTS.md (a lobby's day
-    file), --file's, or the leader's STEPS.md (--steps)."""
-    to, title, re_ = check_args(args.to, args.title, args.re, args.body, args.file)
-    if args.steps and args.file is not None:
-        raise VCharonError("config", "--steps is --file %s: give one of them"
-                           % entries.STEPS_FILE, hint="leave out --file, or --steps")
+    file), --into's, or the leader's STEPS.md (--steps)."""
+    to, title, re_ = check_args(args.to, args.title, args.re, args.body, args.into)
+    if args.steps and args.into is not None:
+        raise VCharonError("config", "--steps is --into %s: give one of them"
+                           % entries.STEPS_FILE, hint="leave out --into, or --steps")
     file = (entries.STEPS_FILE if args.steps
-            else entries.RESULTS_FILE if args.file is None else args.file)
+            else entries.RESULTS_FILE if args.into is None else args.into)
     parts = file_parts(file)
-    if args.body is None and command.stdin_is_terminal():
+    from_stdin = args.body is None and (args.body_file is None or args.body_file == "-")
+    if from_stdin and command.stdin_is_terminal():
         # never wait for a body typed on the terminal: an agent would hang
-        raise VCharonError("config", "no --body, and stdin is a terminal",
-                           hint="give --body TEXT, or the body on stdin: a file, or a quoted "
-                           "heredoc (<<'EOF')")
+        raise VCharonError("config", "no --body or --body-file, and stdin is a terminal",
+                           hint="give --body TEXT, --body-file PATH, or the body on stdin: a "
+                           "file, or a quoted heredoc (<<'EOF')")
     cfg = command.load_config()
     record = membership.membership(args.channel, args.project, args.role)
     flags = membership.member_flags(record)
@@ -659,11 +690,11 @@ def main(args, run, stdin_bytes):
         # a lobby has no plan: a usage error, as close and create of it are
         raise VCharonError("config", "a lobby has no plan",
                            hint="post without %s" % ("--steps" if args.steps
-                                                     else "--file %s" % file))
+                                                     else "--into %s" % file))
     # a lobby's day file is named here from this clock reading, for post()'s checks; the
     # entry goes into the one of its heading's date, chosen under the post lock
     today = kind_.day_file(entries.stamp(time.time()))
-    day = args.file is None and not args.steps and today is not None
+    day = args.into is None and not args.steps and today is not None
     if day:
         parts = [today]
     if args.no_sync and record["ssh"] is None:
@@ -675,20 +706,25 @@ def main(args, run, stdin_bytes):
     if steps:
         chain = membership.chain_of(record, tree)
         if chain.leader != name:
-            # --steps, or --file STEPS.md at the top of the own folder: the leader's by the
+            # --steps, or --into STEPS.md at the top of the own folder: the leader's by the
             # charters' terms, so a former leader's plan stays as it was
             leader = _leader_label(chain, args.channel)
             raise channels.refused(
                 "%s is the leader's (%s): its plan" % (entries.STEPS_FILE, leader),
                 "leave out %s: your entries go into %s"
-                % ("--steps" if args.steps else "--file %s" % file, entries.RESULTS_FILE))
+                % ("--steps" if args.steps else "--into %s" % file, entries.RESULTS_FILE))
     own = os.path.join(tree, name)
     membership.check_tree(record, tree, synced, own)
     check_own(own, tree if synced else None)
     # a remote member's missing own folder is post()'s to refuse, with the rejoin as its fix
     path = (file_below(own, parts, kind_) if os.path.isdir(own)
             else os.path.join(own, *parts))
-    body = args.body if args.body is not None else body_from(stdin_bytes())
+    if args.body is not None:
+        body = args.body
+    elif args.body_file is not None and args.body_file != "-":
+        body = _read_body_file(args.body_file, limits["max_entry_kb"] * charter.KB)
+    else:
+        body = body_from(stdin_bytes())
     done = {}
     id_, when = post(path, name, to, title, re_, body, limits=limits,
                      channel=args.channel, kind_=kind_, day=day, done=done)

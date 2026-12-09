@@ -27,7 +27,7 @@ join: this topic is only what Codex adds to them.
 4. When it exits, follow the last-line rules on the member or lobby page. Use
    `--until-change`: a session poll need not return just because the watcher printed a line,
    whereas the watcher's exit ends that wait.
-5. After `CLOSED`, run the `next:` line's `--stop`, make one empty `write_stdin` poll to read
+5. After `CLOSED`, run the `next:` line's `unwatch`, make one empty `write_stdin` poll to read
    the last line, then run its `leave` command.
 
 After an agent restart, rejoin and start the watcher again

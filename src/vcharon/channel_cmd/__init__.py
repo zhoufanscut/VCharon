@@ -1,4 +1,4 @@
-"""vcharon list, create, join, leave, close and lead: command dispatch; client."""
+"""vcharon list, prune, create, join, leave, close and lead: command dispatch; client."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from . import join_cmd, lead_cmd, leave_cmd, list_cmd
 
 
 def main(args, run):
-    """vcharon list, create, join, leave, close and lead: exit 0, or that of the error."""
+    """vcharon list, prune, create, join, leave, close and lead: exit 0, or that of the error."""
     cfg = config.load()
     log = run.log = Log(os.path.join(client_env.log_dir(), "vcharon.log"), console=args.verbose)
     log.info("vcharon %s%s; config %s" % (args.command, " " + args.channel
@@ -29,6 +29,8 @@ def main(args, run):
 
     if args.command == "list":
         return list_cmd.run_list(args, cfg, log, say)
+    if args.command == "prune":
+        return list_cmd.run_prune(args, cfg, log, say)
     if args.command in ("create", "join"):
         membership.check_channel(args.channel)
         membership.check_role(args.role)

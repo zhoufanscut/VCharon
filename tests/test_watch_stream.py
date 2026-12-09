@@ -397,7 +397,7 @@ class StreamTest(StreamCase):
             watching(self.tree, 0, ", syncing every 2 s"),
             "to all: debian#2 — CLOSED  (debian/RESULTS.md)",
             client_env.runnable("  next: the leader closed the channel: don't start your watcher "
-                              "again, stop it if it runs (vcharon watch mb --stop --project p), "
+                              "again, stop it if it runs (vcharon unwatch mb --project p), "
                               "then run: vcharon leave mb --project p")])
         self.assert_all_stopped()
 

@@ -114,7 +114,7 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(pip, '%s -m pip install --upgrade "%s@v9.9.9"'
                          % (client_env.quote_command([sys.executable]), install.GIT_SPEC))
         self.assertEqual(install.Install("binary", "/x").command_for("v9.9.9"),
-                         "vcharon --update")
+                         "vcharon update")
 
     def test_source_command_checks_out_the_tag(self):
         with mock.patch.object(platform, "os_name", return_value="linux"):

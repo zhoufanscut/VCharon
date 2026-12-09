@@ -42,14 +42,14 @@ from .mailbox import watch as watch_mod
 from .proto import VCharonError
 
 # Importing this module loads every client module (helper.py runs only on the server, and
-# update.py is left for vcharon --update): a long-running command imports nothing after its
+# update.py is left for vcharon update): a long-running command imports nothing after its
 # start (DESIGN, "Running watchers").
 
 EXIT_CODES = """exit codes: 0 ok, 1 refused or failed, 2 busy (a lock is held), 3 usage or config,
   4 couldn't connect or start the helper, 130 Ctrl-C, 143 SIGTERM (watch, sync --repeat).
   watch: 0 a change, 10 quiet (--max-minutes), 11 error, 12 another watcher (or a create,
   join, leave or close of the member) runs, 13 closed, 14 vcharon was updated (start it again),
-  15 a binary's bootloader process was killed, 16 nothing new (--once), 17 stopped (--stop).
+  15 a binary's bootloader process was killed, 16 nothing new (--once), 17 stopped (unwatch).
 Every refusal ends with a fix: line, a command to run or one line of text."""
 
 DESCRIPTION = """File-based channels for AI agents, on one machine or across machines over plain
@@ -58,6 +58,14 @@ holds .git, .svn or .hg, or --project) and --role; after a join, from your join 
 
 
 TOP_HELP = "vcharon --help"
+PRUNE_MIGRATION_HINT = "idle-member cleanup moved to vcharon prune --help"
+UNWATCH_MIGRATION_HINT = "stopping a watcher moved to vcharon unwatch %s"
+UNWATCH_HELP_HINT = "stopping a watcher moved to vcharon unwatch --help"
+LEAD_MIGRATION_HINT = ("use vcharon lead offer C @NAME (leader) or vcharon lead take C (member; "
+                       "add --gone only on your user's word)")
+DOCTOR_SERVER_HINT = "vcharon doctor --server %s"
+PING_ALIAS_HINT = "vcharon ping %s"
+PING_HELP_HINT = "vcharon ping --help"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -92,29 +100,32 @@ def _parser():
                      formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--version", action="version", version=VERSION,
                         help="print the version and exit")
-    # --update is a flag, not a verb: the verbs are what agents run, and an agent never
-    # updates (DESIGN, "Self-update"). Its options have their own dests, so a verb's --json
-    # can't be taken for its.
-    # one line each, like --check's: the top help is one screen
-    parser.add_argument("--update", action="store_true", help="update this binary from "
-                        "GitHub releases, asking first")
-    parser.add_argument("--yes", dest="update_yes", action="store_true",
-                        help="with --update: install without asking")
-    parser.add_argument("--force", dest="update_force", action="store_true",
-                        help="with --update: install the latest even if it isn't newer")
-    parser.add_argument("--json", dest="update_json", action="store_true",
-                        help="with --update: print one JSON object; installs only with --yes")
-    parser.add_argument("--rc", dest="update_rc", action="store_true",
-                        help="with --update: count pre-releases too")
-    parser.add_argument("--check", dest="update_check", action="store_true",
-                        help="with --update: only say if a newer one is out")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
-    def verb(name, text, example):
+    def verb(name, text, example, description=None):
+        desc = description if description is not None else text[0].upper() + text[1:] + "."
+        one = commands.add_parser(name, help=text, description=desc,
+                                  epilog="example: %s" % example,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter,
+                                  allow_abbrev=False)
+        one.add_argument("-v", "--verbose", action="store_true",
+                         help="also print log lines to stderr")
+        return one
+
+    def parent_verb(name, text, example):
         one = commands.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".",
                                   epilog="example: %s" % example,
                                   formatter_class=argparse.RawDescriptionHelpFormatter,
                                   allow_abbrev=False)
+        actions = one.add_subparsers(dest="action", metavar="<action>")
+        actions.required = True
+        return one, actions
+
+    def subverb(actions, name, text, description, example):
+        one = actions.add_parser(name, help=text, description=description,
+                                 epilog="example: %s" % example,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)
         one.add_argument("-v", "--verbose", action="store_true",
                          help="also print log lines to stderr")
         return one
@@ -143,6 +154,19 @@ def _parser():
                            "remote member, with a local copy that vcharon syncs")
         group.add_argument("--local", action="store_true", help="this machine holds the "
                            "channel root: you write your folder in it directly")
+
+    def where_list(one):
+        group = one.add_mutually_exclusive_group(required=True)
+        group.add_argument("--server", metavar="ALIAS", help="the server, over ssh (an "
+                           "~/.ssh/config alias, user@host or ssh://user@host:port)")
+        group.add_argument("--local", action="store_true", help="this machine's channel root")
+
+    def root_scope(one):
+        root = one.add_mutually_exclusive_group()
+        root.add_argument("--home", action="store_true", help="only the channel root in the home "
+                          "folder (default: both roots on Linux)")
+        root.add_argument("--shared", action="store_true", help="only the server's shared root "
+                          "(/var/tmp/vcharon, Linux only)")
 
     def as_json(one):
         one.add_argument("--json", action="store_true", help="print one JSON object instead")
@@ -174,27 +198,39 @@ def _parser():
     ping.add_argument("dest", metavar="ALIAS", help="an ~/.ssh/config alias, user@host, or "
                       "ssh://user@host:port")
     ignored(ping)
+    upd = verb("update", "update this binary from GitHub releases, asking first (your user's "
+               "only; agents may run --check)", "vcharon update --check")
+    upd.add_argument("--yes", action="store_true", help="install without asking")
+    upd.add_argument("--force", action="store_true",
+                     help="install the latest even if it isn't newer")
+    upd.add_argument("--json", action="store_true",
+                     help="print one JSON object; installs only with --yes")
+    upd.add_argument("--rc", action="store_true", help="count pre-releases too")
+    upd.add_argument("--check", action="store_true", help="only say if a newer one is out")
+    ignored(upd)
 
     one = verb("list", "list a server's channels, their leaders and members",
                "vcharon list --server devbox")
-    one.add_argument("channels", metavar="C", nargs="*", help="with --remove-idle: only these "
-                     "channels")
-    where(one)
+    one.add_argument("channels", metavar="C", nargs="*",
+                     help="only these channels (default: every channel)")
+    where_list(one)
+    root_scope(one)
     as_json(one)
-    one.add_argument("--remove-idle", action="store_true", help="your user's only, never an "
-                     "agent's: list the folders of members idle over --days, and with --yes "
-                     "remove them (never a leader's, nor this machine's own membership)")
-    one.add_argument("--days", metavar="N", type=_number(1, channels.IDLE_DAYS_MAX, "days"),
-                     help="with --remove-idle: idle over N days (default %d); 1 to %d"
-                     % (channels.IDLE_DAYS, channels.IDLE_DAYS_MAX))
-    one.add_argument("--yes", action="store_true", help="with --remove-idle: remove them; "
-                     "without it nothing changes")
-    root = one.add_mutually_exclusive_group()
-    root.add_argument("--home", action="store_true", help="with --remove-idle: only the "
-                      "channel root in the home folder (default: both roots)")
-    root.add_argument("--shared", action="store_true", help="with --remove-idle: only the "
-                      "server's shared root (/var/tmp/vcharon, Linux only)")
     ignored(one)
+    one = verb("prune", "list or remove idle members' folders (your user's only, never an "
+               "agent's)", "vcharon prune --server devbox")
+    one.add_argument("channels", metavar="C", nargs="*",
+                     help="only these channels (default: every channel)")
+    where_list(one)
+    one.add_argument("--days", metavar="N", type=_number(1, channels.IDLE_DAYS_MAX, "days"),
+                     help="idle over N days (default %d); 1 to %d"
+                     % (channels.IDLE_DAYS, channels.IDLE_DAYS_MAX))
+    one.add_argument("--yes", action="store_true", help="remove them (never a leader's, nor "
+                     "this machine's own membership); without it nothing changes")
+    root_scope(one)
+    as_json(one)
+    ignored(one)
+
     def agent(one):
         one.add_argument("--agent", choices=client_env.AGENTS, help="the agent you are, for "
                          "MEMBER.md and vcharon list (default: found from the environment, "
@@ -238,11 +274,22 @@ def _parser():
                      "every member's folder; only on your user's word (ignored in a work "
                      "channel)")
     ident(one)
-    one = verb("lead", "take the lead of a work channel, or (the leader) offer it",
-               "vcharon lead myapp")
+    _lead, lead_actions = parent_verb("lead", "offer or take the lead of a work channel",
+                                      "vcharon lead offer myapp @mac-web")
+    one = subverb(lead_actions, "offer", "the leader only: offer the lead to a member",
+                  "Offer the lead of a work channel to a member, with a HANDOFF entry to it; "
+                  "it takes the lead with vcharon lead take C.",
+                  "vcharon lead offer myapp @mac-web")
     channel(one)
-    one.add_argument("--to", metavar="@NAME", help="the leader only: offer the lead to this "
-                     "member, with a HANDOFF entry to it; it takes it with vcharon lead C")
+    one.add_argument("target", metavar="@NAME",
+                     help="the member to offer the lead to (@NAME or NAME)")
+    ident(one)
+    one = subverb(lead_actions, "take", "take the lead of a work channel (on an offer, or --gone)",
+                  "Take the lead of a work channel on the leader's offer naming you, or with "
+                  "--gone once the leader has been inactive %d min (only on your user's word)."
+                  % (channels.GONE_AFTER // 60),
+                  "vcharon lead take myapp")
+    channel(one)
     one.add_argument("--gone", action="store_true", help="take it though no offer names you: "
                      "only on your user's word, and only once the leader has been inactive %d "
                      "min" % (channels.GONE_AFTER // 60))
@@ -255,22 +302,27 @@ def _parser():
     ident(one)
     as_json(one)
 
-    one = verb("post", "post an entry to a .md file in your own folder: the one --file names, "
+    one = verb("post", "post an entry to a .md file in your own folder: the one --into names, "
                "else RESULTS.md (in a lobby, the day's chat-YYYY-MM-DD.md)",
                "vcharon post myapp --to @mac-myapp --title \"step 2 done\" --body \"tests pass\"")
     channel(one)
-    one.add_argument("--to", nargs="+", required=True, metavar="@NAME",
-                     help="@<name> ..., or @all (in a work channel, the leader only); one "
-                     "argument or several")
+    one.add_argument("--to", action="append", required=True, metavar="@NAME",
+                     help="@<name> or <name>, or @all/all (in a work channel, the leader only); "
+                     "repeat --to or separate with spaces or commas")
     one.add_argument("--title", required=True, help="the entry's title, one line")
     one.add_argument("--re", metavar="NAME#N", help="the entry this answers")
-    one.add_argument("--body", metavar="TEXT", help="the body; without it, stdin is the body. "
-                     "A body line that starts like a Markdown heading gets '> ' in front")
-    one.add_argument("--file", metavar="NAME.md", help="the .md file in your own folder, a "
-                     "subfolder's with a / (default: RESULTS.md; in a lobby, the day's "
-                     "chat-YYYY-MM-DD.md)")
-    one.add_argument("--steps", action="store_true", help="the leader's plan: --file STEPS.md, "
-                     "the leader of a work channel only")
+    body = one.add_mutually_exclusive_group()
+    body.add_argument("--body", metavar="TEXT", help="the body; without --body or --body-file, "
+                      "stdin is the body. A body line that starts like a Markdown heading gets "
+                      "'> ' in front")
+    body.add_argument("--body-file", metavar="PATH",
+                      help="read the body (UTF-8) from PATH ('-' for stdin)")
+    dest = one.add_mutually_exclusive_group()
+    dest.add_argument("--into", metavar="NAME.md", help="the .md file in your own folder, a "
+                      "subfolder's with a / (default: RESULTS.md; in a lobby, the day's "
+                      "chat-YYYY-MM-DD.md)")
+    dest.add_argument("--steps", action="store_true", help="the leader's plan: --into STEPS.md, "
+                      "the leader of a work channel only")
     one.add_argument("--no-sync", action="store_true", help="a remote member: don't send the "
                      "entry to the server now; your watcher or the next sync sends it")
     ident(one)
@@ -287,11 +339,17 @@ def _parser():
                      "its body too")
     ident(one)
     as_json(one)
-    one = verb("watch", "print what reaches you, one line per entry",
-               "vcharon watch myapp --until-change")
+    one = verb("watch", "print what reaches you, one line per entry (runs until stopped unless "
+               "--until-change or --once)", "vcharon watch myapp --until-change",
+               description="Print what reaches you, one line per entry. Without --until-change, "
+               "--once or --max-minutes, runs until stopped (stop it with vcharon unwatch C).")
     channel(one)
-    one.add_argument("--until-change", action="store_true", help="exit after the first round "
-                     "that printed a change or an error that counts (for a background command)")
+    mode = one.add_mutually_exclusive_group()
+    mode.add_argument("--until-change", action="store_true", help="exit after the first round "
+                      "that printed a change or an error that counts (for a background command)")
+    mode.add_argument("--once", action="store_true", help="one round at once, then exit: 0 a "
+                      "change, 16 nothing new (a check between steps, for an agent with no "
+                      "background commands)")
     one.add_argument("--every", type=_number(1, 86400, "seconds"), metavar="S",
                      help="seconds between rounds (a local member %d; a remote member %d, 1 to "
                      "%d; with --no-stream %d)" % (watch_mod.DIR_EVERY, watch_mod.STREAM_EVERY,
@@ -301,9 +359,6 @@ def _parser():
                      help="exit between rounds after this many minutes (default: none; 25 with "
                      "--until-change)")
     one.add_argument("--fresh", action="store_true", help="ignore the saved snapshot")
-    one.add_argument("--once", action="store_true", help="one round at once, then exit: 0 a "
-                     "change, 16 nothing new (a check between steps, for an agent with no "
-                     "background commands)")
     one.add_argument("--no-stream", action="store_true", help="a remote member: a sync each "
                      "round, in place of one long-lived vcharon sync --repeat")
     one.add_argument("--presence", action="store_true", help="the lobby: also print the other "
@@ -313,17 +368,19 @@ def _parser():
                      help="with --until-change: exit after this many failed rounds in a row "
                      "(default 10); a streaming watch counts %d s of failing as one"
                      % watch_mod.STREAM_ERROR_ROUND)
-    one.add_argument("--stop", action="store_true", help="ask this membership's watcher on "
-                     "this machine to end (EXIT stopped, 17), and wait up to %d s for it"
-                     % stop_mod.STOP_TIMEOUT)
+    ident(one)
+    one = verb("unwatch", "stop this membership's watcher on this machine",
+               "vcharon unwatch myapp")
+    channel(one)
     ident(one)
     one = verb("sync", "a remote member: push your folder, pull the others'",
                "vcharon sync myapp --full")
     channel(one)
     one.add_argument("--repeat", type=_repeat_seconds, metavar="S",
-                     help="keep one connection open and sync again and again, S (1 to %d) "
-                     "seconds after each round ends, until stdin ends; each round prints its "
-                     "errors and a ROUND <exit code> line (what watch starts)" % REPEAT_MAX)
+                     help="(internal: started by watch; runs until stdin closes) keep one "
+                     "connection open and sync again and again, S (1 to %d) seconds after each "
+                     "round ends; each round prints its errors and a ROUND <exit code> line"
+                     % REPEAT_MAX)
     one.add_argument("--full", action="store_true", help="compare both ends by content, and "
                      "send only what the other end doesn't hold; reads every file on both ends")
     one.add_argument("--dry-run", action="store_true", help="build and check the plan, print "
@@ -340,19 +397,14 @@ def _parser():
     one.add_argument("topics", metavar="TOPIC", nargs="*", help="any of, printed in the order "
                      "given: %s" % ", ".join(guide.TOPICS))
     ignored(one)
-    one = verb("skill", "write the skill that points agents at vcharon guide",
-               "vcharon skill install --claude")
-    actions = one.add_subparsers(dest="action", metavar="<action>")
-    actions.required = True
-    one = actions.add_parser("install", help="write it for Claude Code, Codex and Antigravity "
-                             "(no flag: existing agent folders)",
-                             description="Write the skill where each agent looks for user skills; "
-                             "with no flag, writes only where ~/.claude, ~/.agents or ~/.gemini "
-                             "already exists (pass a flag to create it). A file that vcharon "
-                             "didn't write is refused.",
-                             epilog="example: vcharon skill install --codex",
-                             formatter_class=argparse.RawDescriptionHelpFormatter,
-                             allow_abbrev=False)
+    _skill, skill_actions = parent_verb("skill", "write the skill that points agents at vcharon "
+                                        "guide", "vcharon skill install --claude")
+    one = subverb(skill_actions, "install", "write it for Claude Code, Codex and Antigravity "
+                  "(no flag: existing agent folders)",
+                  "Write the skill where each agent looks for user skills; with no flag, writes "
+                  "only where ~/.claude, ~/.agents or ~/.gemini already exists (pass a flag to "
+                  "create it). A file that vcharon didn't write is refused.",
+                  "vcharon skill install --codex")
     for agent, parts in skill.AGENTS:
         one.add_argument("--" + agent, action="store_true", help="~/%s/%s/SKILL.md"
                          % ("/".join(parts), skill.NAME))
@@ -375,19 +427,184 @@ def main(argv=None):
     return _main(argv, run)
 
 
-# what may come with --update
-UPDATE_FLAGS = ("--update", "--yes", "--force", "--json", "--rc", "--check")
-# taken with --update and ignored, as by the verbs that act on no membership
-UPDATE_IGNORED = ("--project", "--role")
+# global flags accepted before a verb or between a parent verb and its sub-action
+HOIST_BOOL = frozenset({"-v", "--verbose", "--json"})
+HOIST_VALUE = frozenset({"--project", "--role"})
 # the verbs whose list of positionals may go on after a flag, and the list's dest
-LISTS_AROUND_FLAGS = {"read": "ids", "guide": "topics", "list": "channels"}
+LISTS_AROUND_FLAGS = {"read": "ids", "guide": "topics", "list": "channels", "prune": "channels"}
+
+
+def _subparsers_of(parser):
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return action.choices
+    return {}
+
+
+def _value_flags_of(parser):
+    flags = set()
+    for action in parser._actions:
+        if action.option_strings and action.nargs != 0:
+            flags.update(action.option_strings)
+    return flags
+
+
+def _take_hoistable(words, start):
+    """Scans leading options from start up to the first non-option token (or '--').
+    Returns (kept, hoisted, next_idx)."""
+    kept, hoisted = [], []
+    i = start
+    while i < len(words):
+        word = words[i]
+        if word == "--" or not word.startswith("-"):
+            break
+        if word in HOIST_BOOL:
+            hoisted.append(word)
+            i += 1
+            continue
+        name, sep, _ = word.partition("=")
+        if sep and name in HOIST_VALUE:
+            hoisted.append(word)
+            i += 1
+            continue
+        if word in HOIST_VALUE:
+            if i + 1 < len(words) and not words[i + 1].startswith("-"):
+                hoisted.extend((word, words[i + 1]))
+                i += 2
+                continue
+            kept.append(word)
+            i += 1
+            continue
+        kept.append(word)
+        i += 1
+    return kept, hoisted, i
+
+
+def _scan_verb_tokens(tokens, value_flags):
+    """Token-aware scan of arguments after a verb: skips option values and stops inspecting
+    options after '--'. Returns (has_help, options, positionals)."""
+    has_help, options, positionals = False, [], []
+    after_dd = False
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if after_dd:
+            positionals.append(tok)
+            i += 1
+            continue
+        if tok == "--":
+            after_dd = True
+            i += 1
+            continue
+        if tok in ("-h", "--help"):
+            has_help = True
+            i += 1
+            continue
+        if tok.startswith("--"):
+            name, sep, val = tok.partition("=")
+            if sep:
+                options.append((name, val))
+                i += 1
+                continue
+            if tok in value_flags and i + 1 < len(tokens):
+                options.append((tok, tokens[i + 1]))
+                i += 2
+                continue
+            options.append((tok, None))
+            i += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            if tok in value_flags and i + 1 < len(tokens):
+                options.append((tok, tokens[i + 1]))
+                i += 2
+                continue
+            options.append((tok, None))
+            i += 1
+            continue
+        positionals.append(tok)
+        i += 1
+    return has_help, options, positionals
+
+
+def _check_migration(verb, subparser, tail):
+    """Targeted exit-3 migration hints for removed 0.10.0 spellings and server-alias slips,
+    run on normalized tokens before argparse and LISTS_AROUND_FLAGS."""
+    has_help, options, positionals = _scan_verb_tokens(tail, _value_flags_of(subparser))
+    if has_help:
+        return
+    flags = {flag for flag, _ in options}
+    if verb == "list" and "--remove-idle" in flags:
+        raise _usage("--remove-idle moved to the prune command", PRUNE_MIGRATION_HINT)
+    if verb == "watch" and "--stop" in flags:
+        chan = positionals[0] if positionals else None
+        if chan and not chan.startswith("-") and not any(c.isspace() for c in chan):
+            raise _usage("--stop moved to the unwatch command",
+                         UNWATCH_MIGRATION_HINT % client_env.quote_command([chan]))
+        raise _usage("--stop moved to the unwatch command", UNWATCH_HELP_HINT)
+    if verb == "post" and "--file" in flags:
+        raise _usage("--file is now --into", "--file is now --into (destination .md in your "
+                     "folder); to read the body from a file, pass --body-file PATH")
+    if (verb == "doctor" and positionals and "--server" not in flags
+            and not positionals[0].startswith("-")):
+        raise _usage("doctor takes --server ALIAS, not a positional argument: %s" % positionals[0],
+                     DOCTOR_SERVER_HINT % client_env.quote_command([positionals[0]]))
+    if verb == "ping" and "--server" in flags:
+        val = next((v for f, v in options if f == "--server" and v is not None), None)
+        target = val if val is not None else (
+            positionals[0] if positionals and not positionals[0].startswith("-") else None)
+        raise _usage("ping takes a positional ALIAS, not --server",
+                     PING_ALIAS_HINT % client_env.quote_command([target])
+                     if target else PING_HELP_HINT)
+
+
+def _preprocess_argv(words, parser):
+    """Hoists global flags (-v/--verbose, --json, --project, --role) before a verb or between
+    a parent verb and its sub-action, and catches removed 0.10.0 spellings before argparse."""
+    kept_lead, hoisted_lead, idx = _take_hoistable(words, 0)
+    lead_help = "-h" in kept_lead or "--help" in kept_lead
+    if "--update" in kept_lead and not lead_help:
+        raise _usage("--update is now a command: vcharon update",
+                     "use vcharon update (or vcharon update --check)")
+    if idx >= len(words) or words[idx] == "--":
+        if lead_help and hoisted_lead and all(t in ("-h", "--help") for t in kept_lead):
+            return ["--help"]
+        return words
+    verb = words[idx]
+    commands_map = _subparsers_of(parser)
+    if verb not in commands_map:
+        return words
+    subparser = commands_map[verb]
+    actions_map = _subparsers_of(subparser)
+    if actions_map:
+        kept_mid, hoisted_mid, act_idx = _take_hoistable(words, idx + 1)
+        has_action = act_idx < len(words) and words[act_idx] in actions_map
+        if has_action:
+            action = words[act_idx]
+            return (kept_lead + [verb] + kept_mid + [action] + hoisted_lead + hoisted_mid
+                    + words[act_idx + 1:])
+        tail_help, _, _ = _scan_verb_tokens(words[idx + 1:], set())
+        mid_help = lead_help or tail_help
+        if verb == "lead" and not kept_lead and not mid_help:
+            mid_flags = {tok.partition("=")[0] for tok in kept_mid}
+            if ("--to" in mid_flags or "--gone" in mid_flags
+                    or (act_idx < len(words) and words[act_idx] != "--")):
+                raise _usage("lead now takes a subcommand: offer or take", LEAD_MIGRATION_HINT)
+        if mid_help and not kept_lead:
+            return [verb, "--help"]
+        if not kept_lead and (hoisted_lead or hoisted_mid):
+            return [verb] + kept_mid + words[act_idx:]
+        return words
+    normalized = kept_lead + [verb] + hoisted_lead + words[idx + 1:]
+    if not kept_lead:
+        _check_migration(verb, subparser, normalized[1:])
+    return normalized
 
 
 def _main(argv, run):
     def dispatch():
         words = sys.argv[1:] if argv is None else list(argv)
-        words = _update_alone(words)
         parser = _parser()
+        words = _preprocess_argv(words, parser)
         try:
             args, extra = parser.parse_known_args(words)
         except SystemExit as e:
@@ -403,10 +620,7 @@ def _main(argv, run):
             # parse_args would say the same, but from the top parser, whose fix is the top
             # help: a flag unknown after a verb is the verb's to explain
             raise _usage("unrecognized arguments: %s" % " ".join(extra),
-                         _help_hint(args, words, extra))
-        _update_flags(args)
-        if args.update:
-            return _update(args, run)
+                         _help_hint(args, words, extra, parser))
         if args.command is None:
             parser.error("the following arguments are required: <command>")
         return COMMANDS[args.command](args, run)
@@ -428,79 +642,26 @@ def _extra_pos(words, token):
     return None
 
 
-def _help_hint(args, words, extra):
-    """The help command for words the parse left over: the verb's (skill install's) when
-    they come after it, else the top help."""
+def _help_hint(args, words, extra, parser=None):
+    """The help command for words the parse left over: the verb's (or sub-action's, for
+    skill/lead) when they come after it, else the top help."""
     command = args.command
     if command is None or command not in words:
         return TOP_HELP
+    cmd_pos = words.index(command)
     pos = _extra_pos(words, extra[0])
-    if pos is not None and words.index(command) > pos:
+    if pos is not None and cmd_pos > pos:
         return TOP_HELP
-    action = getattr(args, "action", None) if command == "skill" else None
+    sub = _subparsers_of(parser).get(command) if parser is not None else None
+    action = getattr(args, "action", None) if (sub is not None and _subparsers_of(sub)) else None
+    if action and pos is not None:
+        try:
+            act_pos = words.index(action, cmd_pos + 1)
+        except ValueError:
+            act_pos = None
+        if act_pos is not None and act_pos > pos:
+            action = None
     return "vcharon %s --help" % " ".join([command] + ([action] if action else []))
-
-
-def _update_alone(words):
-    """--update's refusal of a verb or another flag, before the parse (whose refusal of a
-    verb's missing argument would hide it). Only --update before any verb counts: after one,
-    the verb's parser refuses it as unknown. With --update, returns the words without
-    --project P and --role R, which it ignores: the guide has an agent pass them on every
-    command; without it, the words as given."""
-    def ignored(i):
-        """How many words from i on are an ignored --project P or --role R: 0, 1 or 2."""
-        word = words[i]
-        if "=" in word and word.split("=", 1)[0] in UPDATE_IGNORED:
-            return 1
-        if word in UPDATE_IGNORED and i + 1 < len(words) and not words[i + 1].startswith("-"):
-            return 2
-        return 0
-
-    stripped = []
-    i = 0
-    while i < len(words):
-        skip = ignored(i)
-        if not skip:
-            stripped.append(words[i])
-        i += skip or 1
-    lead = []
-    for word in stripped:
-        if not word.startswith("-"):
-            break
-        lead.append(word)
-    if "--update" not in lead:
-        return words
-    # The top parser has no --project or --role: left in, the value would read as the verb.
-    if "-h" in lead or "--help" in lead:
-        return stripped
-    others = [w for w in stripped if w not in UPDATE_FLAGS]
-    if others:
-        raise _usage("--update runs on its own, with only --yes, --force, --json, --rc and "
-                     "--check (--project P and --role R are ignored): not with %s"
-                     % " ".join(others),
-                     "run vcharon --update by itself; then the rest")
-    return stripped
-
-
-def _update_flags(args):
-    """--yes, --force, --json, --rc and --check before a verb are --update's: without it,
-    refused rather than ignored. --check, which never installs, refuses --yes and --force."""
-    if args.update:
-        if args.update_check:
-            for flag, on in (("--yes", args.update_yes), ("--force", args.update_force)):
-                if on:
-                    raise _usage("--check never installs, so it doesn't go with %s" % flag,
-                                 "leave out %s, or --check" % flag)
-        return
-    for flag, on in (("--yes", args.update_yes), ("--force", args.update_force),
-                     ("--json", args.update_json), ("--rc", args.update_rc),
-                     ("--check", args.update_check)):
-        if not on:
-            continue
-        if flag == "--json" and args.command is not None:
-            raise _usage("--json goes after the verb: vcharon %s ... --json" % args.command,
-                         "move --json after %s" % args.command)
-        raise _usage("%s goes only with --update" % flag, "leave out %s" % flag)
 
 
 def _usage(message, hint):
@@ -534,9 +695,7 @@ def _read(args, run):
 
 def _watch(args, run):
     """vcharon watch C: a local member's watch of the channel folder, or a remote member's of
-    its synced copy; the watcher's own exit codes. --stop: _stop_watcher."""
-    if args.stop:
-        return _stop_watcher(args)
+    its synced copy; the watcher's own exit codes."""
     # every line the watch prints goes through out, so a later Ctrl-C knows whether an EXIT
     # line came already
     out = run.noting_exit(say, len(entries.stamp(time.time())) + 1)
@@ -548,20 +707,11 @@ def _watch(args, run):
         return _watch_member(args, run, stamped, out)
 
 
-def _stop_watcher(args):
-    """vcharon watch C --stop: asks the membership's watcher on this machine to end, through a
+def _unwatch(args, run):
+    """vcharon unwatch C: asks the membership's watcher on this machine to end, through a
     request file beside its lock (stop.ask_stop), and waits for its lock to come free. 0 when
     none runs or it stopped; refused (exit 1) when the lock is still held after
     stop.STOP_TIMEOUT, with the request removed. Not a watcher: no EXIT line of its own."""
-    # each is a watcher's own: a stop starts no watcher
-    for flag, on in (("--until-change", args.until_change),
-                     ("--max-minutes", args.max_minutes is not None),
-                     ("--max-errors", args.max_errors is not None),
-                     ("--every", args.every is not None), ("--fresh", args.fresh),
-                     ("--once", args.once), ("--no-stream", args.no_stream),
-                     ("--presence", args.presence)):
-        if on:
-            raise _usage("--stop doesn't go with %s" % flag, "leave out %s" % flag)
     record, flags = _membership(args)
     name, channel = record["name"], args.channel
     snapshot = membership.record_snapshot(record)
@@ -755,10 +905,13 @@ COMMANDS = {
     "key": lambda args, run: _key(args, run),
     "doctor": _doctor,
     "ping": lambda args, run: _ping(args, run),
-    "list": channel_cmd.main, "create": channel_cmd.main, "join": channel_cmd.main,
-    "leave": channel_cmd.main, "close": channel_cmd.main, "lead": channel_cmd.main,
-    "whoami": _whoami, "post": _post, "read": _read, "watch": _watch, "sync": _sync,
-    "guide": lambda args, run: _guide(args), "skill": lambda args, run: _skill(args),
+    "update": lambda args, run: _update(args, run),
+    "list": channel_cmd.main, "prune": channel_cmd.main, "create": channel_cmd.main,
+    "join": channel_cmd.main, "leave": channel_cmd.main, "close": channel_cmd.main,
+    "lead": channel_cmd.main,
+    "whoami": _whoami, "post": _post, "read": _read, "watch": _watch, "unwatch": _unwatch,
+    "sync": _sync, "guide": lambda args, run: _guide(args),
+    "skill": lambda args, run: _skill(args),
 }
 
 
@@ -782,6 +935,11 @@ def _skill(args):
 
 
 def _update(args, run):
+    if args.check:
+        for flag, on in (("--yes", args.yes), ("--force", args.force)):
+            if on:
+                raise _usage("--check never installs, so it doesn't go with %s" % flag,
+                             "leave out %s, or --check" % flag)
     # Only here, not at the top: no other command needs the network modules, and this one is
     # short-lived; after its swap it imports nothing more.
     from . import update as update_mod

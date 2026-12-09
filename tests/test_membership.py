@@ -941,11 +941,16 @@ class MemberFieldsTest(ChannelCase):
                 self.assertEqual(entries.header_of(entries.read_text(
                     os.path.join(own, "mac-web-" + role, "MEMBER.md")),
                     "mac-web-" + role)["agent"], want)
-        # --agent wins over the environment; a name that isn't one is a usage error
+        # --agent wins over the environment; agy is accepted; an unknown name is a usage error
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             self.ok("join", "game", "--local", "--role", "x", "--agent", "opencode")
         self.assertEqual(entries.header_of(entries.read_text(
             os.path.join(own, "mac-web-x", "MEMBER.md")), "mac-web-x")["agent"], "opencode")
+        self.ok("join", "game", "--local", "--role", "a", "--agent", "agy")
+        self.assertEqual(entries.header_of(entries.read_text(
+            os.path.join(own, "mac-web-a", "MEMBER.md")), "mac-web-a")["agent"], "agy")
+        self.assertIn("mac-web-a", self.ok("list", "--local"))
+        self.assertIn("agent agy", self.ok("list", "--local"))
         self.assertEqual(self.channel("join", "game", "--local", "--agent", "vim")[0], 3)
 
     def test_detect_agent(self):

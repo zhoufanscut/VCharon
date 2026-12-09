@@ -1672,7 +1672,7 @@ class ClosingTest(WatchCase):
     @staticmethod
     def next_line(flags):
         return client_env.runnable("  next: the leader closed the channel: don't start your "
-                                 "watcher again, stop it if it runs (vcharon watch mb --stop "
+                                 "watcher again, stop it if it runs (vcharon unwatch mb "
                                  "%s), then run: vcharon leave mb %s" % (flags, flags))
 
     def watch(self, me, posted, **kw):
@@ -2090,9 +2090,17 @@ class CommandTest(WatchCase):
             (("mb.windows", SYNC, 300), streams)])
 
     def test_once(self):
-        for project, flag in (("q", ["--until-change"]), ("q", ["--max-minutes", "1"]),
-                              ("q", ["--max-errors", "3"]), ("q", ["--every", "5"]),
-                              ("p", ["--fresh"]), ("p", ["--until-change", "--fresh"])):
+        # --once and --until-change are mutually exclusive in argparse
+        for project, flag in (("q", ["--until-change"]), ("p", ["--until-change", "--fresh"])):
+            with self.subTest(flag=flag):
+                ran = AssertionError("the watch started")
+                with mock.patch.object(watch, "watch_dir", side_effect=ran), \
+                        mock.patch.object(watch, "watch_job", side_effect=ran):
+                    code, out, err = self.cli("--once", *flag, project=project)
+                self.assertEqual((code, out), (3, ""))
+                self.assertIn("not allowed with argument --once", err)
+        for project, flag in (("q", ["--max-minutes", "1"]), ("q", ["--max-errors", "3"]),
+                              ("q", ["--every", "5"]), ("p", ["--fresh"])):
             with self.subTest(flag=flag):
                 ran = AssertionError("the watch started")
                 with mock.patch.object(watch, "watch_dir", side_effect=ran), \
@@ -2989,8 +2997,8 @@ class LooseTest(WatchCase):
 
 
 class RemovedFolderTest(WatchCase):
-    """A member folder removed while the channel stays (as idle: vcharon list --remove-idle
-    --yes, or by hand): a local member's own ends its watcher; another's loses its marks, so a
+    """A member folder removed while the channel stays (as idle: vcharon prune --yes,
+    or by hand): a local member's own ends its watcher; another's loses its marks, so a
     member that joins again under that name, restarting at #1, is told as new (DESIGN, "The
     watcher in a channel")."""
 

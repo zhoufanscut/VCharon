@@ -25,9 +25,9 @@ from ..proto import VCharonError
 # the leader's leave refused: it hands the lead to a member first, or ends the channel. The
 # close is text, not a command: run as printed it would delete the channel with no CLOSED and
 # before the members' DONE
-LEADER_LEAVE_FIX = ("to leave, first offer the lead to a member (vcharon lead %s --to @NAME) and "
-                    "wait until it takes it; or end the channel with CLOSED to @all after every "
-                    "member's DONE, then a close; how: vcharon guide end")
+LEADER_LEAVE_FIX = ("to leave, first offer the lead to a member (vcharon lead offer %s @NAME) "
+                    "and wait until it takes it; or end the channel with CLOSED to @all after "
+                    "every member's DONE, then a close; how: vcharon guide end")
 # close lobby without --yes: the close is the user's, so the message names it; the fix is the
 # agent's own way out, the leave
 CLOSE_LOBBY_TEXT = ("closing the lobby deletes every member's folder: your user's decision only; "

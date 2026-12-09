@@ -245,7 +245,7 @@ class CliTest(FakeSshCase):
         other = os.path.join(self.tmp, "other.ini")
         for argv in (["run", "a"], ["state", "reset", "a"], ["version"], ["channel", "list"],
                      ["--config", other, "ping", "fake-dest"],
-                     ["ping", "fake-dest", "--config", other], ["-v", "ping", "fake-dest"],
+                     ["ping", "fake-dest", "--config", other],
                      ["post", "c", "--to", "@a", "--title", "t", "--me", "x"],
                      ["watch", "c", "--job", "c.x"], ["watch", "c", "--dir", "/x"],
                      ["read", "c", "--config", other], ["list", "--ssh", "fake-dest"],
@@ -311,13 +311,13 @@ class CliTest(FakeSshCase):
     def test_help_exits_0(self):
         code, out, _err = self.run_cli("--help")
         self.assertEqual(code, 0)
-        verbs = ("key", "doctor", "ping", "list", "create", "join", "leave", "close", "whoami",
-                 "post", "read", "watch", "sync")
+        verbs = ("key", "doctor", "ping", "update", "list", "prune", "create", "join", "leave",
+                 "close", "lead", "whoami", "post", "read", "watch", "unwatch", "sync")
         for verb in verbs:
             self.assertIn("\n    %s " % verb, out)
         # the exit codes, and one screen
         self.assertIn(cli.EXIT_CODES, out)
-        self.assertLessEqual(len(out.splitlines()), 50)
+        self.assertLessEqual(len(out.splitlines()), 55)
         # each verb's own --help: test_commands' FixRoundTripTest parses its example
 
     def test_bundled_unknown_short_flag_is_usage_error(self):
@@ -371,20 +371,19 @@ IDENTITY = ["--project", "x", "--role", "y"]
 
 
 class IdentityFlagsTest(FakeSshCase):
-    """The guide has an agent pass join's --project and --role on every command, anywhere after
-    the verb: no verb, and not --update, may refuse them. The command line's own handling runs,
-    up to the verb's work, which is replaced."""
+    """The guide has an agent pass join's --project and --role on every command, anywhere:
+    before the verb, between a parent verb and its sub-action, after the verb, between its
+    positionals and at the end. No verb may refuse them, and every verb accepts -v."""
 
     def parsed(self, argv):
-        """The args vcharon argv hands to the verb's work, or --update's, in their place."""
+        """The args vcharon argv hands to the verb's work, in its place."""
         got = []
 
         def record(args, run):
             got.append(args)
             return 0
 
-        with mock.patch.dict(cli.COMMANDS, {verb: record for verb in cli.COMMANDS}), \
-                mock.patch.object(cli, "_update", record):
+        with mock.patch.dict(cli.COMMANDS, {verb: record for verb in cli.COMMANDS}):
             code, out, err = self.run_cli(*argv)
         self.assertEqual((code, out, err), (0, "", ""))
         self.assertEqual(len(got), 1)
@@ -395,10 +394,14 @@ class IdentityFlagsTest(FakeSshCase):
         for path, parser in verb_parsers(cli._parser()):
             paths.append(" ".join(path))
             positionals, options = needed_words(parser)
-            # after the verb, between any two positionals, after them, and at the very end
+            # before the verb, between parent verb and sub-action, after the verb, between any
+            # two positionals, after them, and at the very end
             places = range(len(positionals) + 1)
-            lines = [list(path) + positionals[:i] + IDENTITY + positionals[i:] + options
-                     for i in places]
+            lines = [IDENTITY + list(path) + positionals + options]
+            if len(path) > 1:
+                lines.append([path[0]] + IDENTITY + list(path[1:]) + positionals + options)
+            lines += [list(path) + positionals[:i] + IDENTITY + positionals[i:] + options
+                      for i in places]
             lines.append(list(path) + positionals + options + IDENTITY)
             # a verb whose list goes on after a flag: the whole list, as with no flag between
             dest = cli.LISTS_AROUND_FLAGS.get(path[0])
@@ -411,20 +414,148 @@ class IdentityFlagsTest(FakeSshCase):
                                      (path[0], "x", "y"))
                     if dest:
                         self.assertEqual(getattr(args, dest), whole)
+            # -v accepted before the verb, between parent and sub-action, and after
+            v_lines = [["-v"] + list(path) + positionals + options,
+                       list(path) + positionals + options + ["-v"]]
+            if len(path) > 1:
+                v_lines.append([path[0], "-v"] + list(path[1:]) + positionals + options)
+            for argv in v_lines:
+                with self.subTest(verbose=" ".join(argv)):
+                    self.assertTrue(self.parsed(argv).verbose)
         # every verb is here, the ones that act on no membership too
-        self.assertLessEqual({"setup", "key", "doctor", "ping", "list", "create", "join",
-                              "leave", "close", "lead", "whoami", "post", "read", "watch",
-                              "sync", "guide", "skill install"}, set(paths))
+        self.assertLessEqual({"setup", "key", "doctor", "ping", "update", "list", "prune",
+                              "create", "join", "leave", "close", "lead offer", "lead take",
+                              "whoami", "post", "read", "watch", "unwatch", "sync", "guide",
+                              "skill install"}, set(paths))
 
-    def test_update(self):
-        for argv in (["--update", *IDENTITY], [*IDENTITY, "--update"],
-                     ["--update", "--project", "x", "--check", "--role", "y"],
-                     ["--update", "--check", *IDENTITY],
-                     ["--project=x", "--update", "--check", "--role=y"]):
+    def test_global_json_hoisting_and_update(self):
+        for argv in (["update", *IDENTITY], [*IDENTITY, "update"],
+                     ["update", "--project", "x", "--check", "--role", "y"],
+                     ["update", "--check", *IDENTITY],
+                     ["--project=x", "update", "--check", "--role=y"],
+                     ["--json", "update", "--check"]):
             with self.subTest(argv=" ".join(argv)):
                 args = self.parsed(argv)
-                self.assertTrue(args.update)
-                self.assertEqual(args.update_check, "--check" in argv)
+                self.assertEqual(args.command, "update")
+                self.assertEqual(args.check, "--check" in argv)
+                self.assertEqual(args.json, "--json" in argv)
+        for argv in (["--json", "read", "myapp"], ["--json", "list", "--local"],
+                     ["--json", "prune", "--local"], ["--json", "doctor"],
+                     ["--json", "whoami", "myapp"]):
+            with self.subTest(argv=" ".join(argv)):
+                args = self.parsed(argv)
+                self.assertTrue(args.json)
+
+    def test_migration_hints(self):
+        cases = (
+            (["--update"], "--update is now a command: vcharon update",
+             "use vcharon update (or vcharon update --check)"),
+            (["--project", "p", "--update", "--check"], "--update is now a command: vcharon update",
+             "use vcharon update (or vcharon update --check)"),
+            (["list", "--local", "--remove-idle"], "--remove-idle moved to the prune command",
+             client_env.runnable(cli.PRUNE_MIGRATION_HINT)),
+            (["list", "myapp", "--remove-idle", "--local"],
+             "--remove-idle moved to the prune command",
+             client_env.runnable(cli.PRUNE_MIGRATION_HINT)),
+            (["watch", "myapp", "--stop"], "--stop moved to the unwatch command",
+             client_env.runnable(cli.UNWATCH_MIGRATION_HINT % "myapp")),
+            (["watch", "--stop"], "--stop moved to the unwatch command",
+             client_env.runnable(cli.UNWATCH_HELP_HINT)),
+            (["post", "myapp", "--to", "@a", "--title", "t", "--file", "NOTES.md"],
+             "--file is now --into",
+             "--file is now --into (destination .md in your folder); to read the body from a "
+             "file, pass --body-file PATH"),
+            (["post", "myapp", "--to", "@a", "--title", "t", "--file=NOTES.md"],
+             "--file is now --into",
+             "--file is now --into (destination .md in your folder); to read the body from a "
+             "file, pass --body-file PATH"),
+            (["lead", "myapp"], "lead now takes a subcommand: offer or take",
+             client_env.runnable(cli.LEAD_MIGRATION_HINT)),
+            (["lead", "myapp", "--to", "@mac-web"], "lead now takes a subcommand: offer or take",
+             client_env.runnable(cli.LEAD_MIGRATION_HINT)),
+            (["lead", "myapp", "--gone"], "lead now takes a subcommand: offer or take",
+             client_env.runnable(cli.LEAD_MIGRATION_HINT)),
+            (["lead", "--to", "@mac-web", "myapp"], "lead now takes a subcommand: offer or take",
+             client_env.runnable(cli.LEAD_MIGRATION_HINT)),
+            (["--role", "r", "lead", "myapp"], "lead now takes a subcommand: offer or take",
+             client_env.runnable(cli.LEAD_MIGRATION_HINT)),
+            (["doctor", "devbox"],
+             "doctor takes --server ALIAS, not a positional argument: devbox",
+             client_env.runnable(cli.DOCTOR_SERVER_HINT % "devbox")),
+            (["doctor", "--project", "p", "devbox"],
+             "doctor takes --server ALIAS, not a positional argument: devbox",
+             client_env.runnable(cli.DOCTOR_SERVER_HINT % "devbox")),
+            (["ping", "--server", "devbox"], "ping takes a positional ALIAS, not --server",
+             client_env.runnable(cli.PING_ALIAS_HINT % "devbox")),
+            (["ping", "--server=devbox"], "ping takes a positional ALIAS, not --server",
+             client_env.runnable(cli.PING_ALIAS_HINT % "devbox")),
+            (["ping", "--server"], "ping takes a positional ALIAS, not --server",
+             client_env.runnable(cli.PING_HELP_HINT)),
+        )
+        for argv, msg, fix in cases:
+            with self.subTest(argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, out), (3, ""), err)
+                self.assertEqual(err.splitlines()[:2], ["ERROR config: " + msg, "  fix: " + fix])
+        # value of --title / after '--' must never trigger a migration hint
+        code, _out, err = self.run_cli("post", "myapp", "--to", "@a", "--title", "--file",
+                                       "--body", "b")
+        self.assertEqual(code, 3)
+        self.assertNotIn("--file is now --into", err)
+        code, _out, err = self.run_cli("ping", "--", "--server")
+        self.assertEqual(code, 3)
+        self.assertNotIn("not --server", err)
+        # end-of-argv guard: bare --project with no value isn't hoisted
+        code, _out, err = self.run_cli("--project")
+        self.assertEqual(code, 3)
+        self.assertTrue(err.startswith("ERROR config: "), err)
+        # unknown flag between parent verb and sub-action points to parent's help
+        code, _out, err = self.run_cli("lead", "--bogus", "offer", "myapp", "@x")
+        self.assertEqual(code, 3)
+        self.assertEqual(err.splitlines()[1],
+                         "  fix: " + client_env.runnable("vcharon lead --help"))
+        # unknown flag after sub-action points to sub-action's help
+        code, _out, err = self.run_cli("lead", "offer", "myapp", "@x", "--bogus")
+        self.assertEqual(code, 3)
+        self.assertEqual(err.splitlines()[1],
+                         "  fix: " + client_env.runnable("vcharon lead offer --help"))
+        # hoisted globals on missing sub-action report missing <action>, not invalid choice
+        for argv, parent in (
+                (["-v", "lead"], "lead"),
+                (["lead", "--project", "p"], "lead"),
+                (["skill", "--project", "p"], "skill"),
+                (["--project", "p", "lead"], "lead")):
+            with self.subTest(missing_action=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, out), (3, ""), err)
+                self.assertIn("the following arguments are required: <action>", err)
+                self.assertEqual(err.splitlines()[1],
+                                 "  fix: " + client_env.runnable("vcharon %s --help" % parent))
+        # --help / -h always wins over migration hints and hoisted globals
+        for argv, usage in (
+                (["--project", "p", "--help"], "usage: vcharon"),
+                (["--update", "--help"], "usage: vcharon"),
+                (["--help", "--update"], "usage: vcharon"),
+                (["lead", "--to", "@x", "--help"], "usage: vcharon lead"),
+                (["lead", "myapp", "--help"], "usage: vcharon lead"),
+                (["watch", "myapp", "--stop", "--help"], "usage: vcharon watch"),
+                (["list", "--remove-idle", "--help"], "usage: vcharon list"),
+                (["post", "myapp", "--file", "x.md", "--help"], "usage: vcharon post"),
+                (["doctor", "devbox", "--help"], "usage: vcharon doctor"),
+                (["ping", "--server", "devbox", "-h"], "usage: vcharon ping")):
+            with self.subTest(help_argv=argv):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual((code, err), (0, ""), out + err)
+                self.assertIn(usage, out)
+        # unknown leading flag before lead isn't masked by LEAD_MIGRATION_HINT
+        code, _out, err = self.run_cli("--bogus", "lead", "myapp")
+        self.assertEqual(code, 3)
+        self.assertNotIn("lead now takes a subcommand", err)
+        # watch --stop quotes shell metacharacters in channel name
+        code, _out, err = self.run_cli("watch", "foo;bar", "--stop")
+        self.assertEqual(code, 3)
+        self.assertEqual(err.splitlines()[1], "  fix: " + client_env.runnable(
+            cli.UNWATCH_MIGRATION_HINT % client_env.quote_command(["foo;bar"])))
 
 
 class ShowErrorTest(unittest.TestCase):

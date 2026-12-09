@@ -1,7 +1,7 @@
 """How this vcharon was installed, and whether its code changed under a long-running command
 (DESIGN, "Self-update" and "Running watchers"); client.
 
-Kept apart from update.py, which only vcharon --update imports: this module is light, and
+Kept apart from update.py, which only vcharon update imports: this module is light, and
 every command imports it (doctor's install line, the watchers' check, the start-up sweep of
 a Windows binary's old copies)."""
 
@@ -46,8 +46,8 @@ ORPHAN_WRITE_WAIT = 2
 @dataclasses.dataclass(frozen=True)
 class Install:
     """Where this vcharon lives and who owns it. kind: "binary" (a PyInstaller one-file
-    binary, the one kind vcharon --update replaces), "pipx", "uv", "pip" (any other Python
-    environment) or "source" (a checkout, installed editable). path: the file --update would
+    binary, the one kind vcharon update replaces), "pipx", "uv", "pip" (any other Python
+    environment) or "source" (a checkout, installed editable). path: the file update would
     replace (binary) or the checkout's root (source); None for the others."""
 
     kind: str
@@ -71,7 +71,7 @@ class Install:
             root = client_env.quote_command([self.path or "."])
             return "git -C %s fetch --tags && git -C %s checkout %s" % (root, root, tag)
         if self.kind == "binary":
-            return "vcharon --update"
+            return "vcharon update"
         return "%s -m pip install --upgrade %s" % (client_env.quote_command([sys.executable]),
                                                    spec)
 
@@ -80,7 +80,7 @@ def detect():
     """The running vcharon's Install. Never raises: a layout it can't name is "pip", whose
     command (this Python's pip) is right for any environment."""
     # PyInstaller sets both sys.frozen and sys._MEIPASS; sys.executable is then the binary
-    # itself. frozen alone is set by other freezers and embedders too, and what --update does
+    # itself. frozen alone is set by other freezers and embedders too, and what update does
     # with a "binary" is replace sys.executable: taking a real interpreter for it would
     # overwrite that. realpath: a symlinked ~/.local/bin/vcharon updates the real file.
     if client_env.is_frozen():

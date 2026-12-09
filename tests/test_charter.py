@@ -79,7 +79,7 @@ class CharterTest(unittest.TestCase):
             charter.check("game", {"format": 3, "limits": LIMITS})
         self.assertEqual((cm.exception.code, cm.exception.message, cm.exception.hint),
                          ("channel", "game uses format 3; this vcharon reads up to 2",
-                          "ask your user to run: vcharon --update"))
+                          "ask your user to run: vcharon update"))
         # none: not a channel vcharon made
         for info in ({"format": None, "limits": LIMITS}, {}, None, {"format": True},
                      {"format": 0, "limits": LIMITS}):
@@ -139,7 +139,7 @@ class FormatTest(ChannelCase):
     def test_newer_or_no_format_refused_at_join(self):
         for fmt, want in (
                 ("3", ("ERROR channel: game uses format 3; this vcharon reads up to 2",
-                       "ask your user to run: vcharon --update")),
+                       "ask your user to run: vcharon update")),
                 (None, ("ERROR channel: game has no format: line in its CHANNEL.md, so it isn't "
                         "a channel this vcharon made", charter.NO_FORMAT_HINT))):
             self.server_channel(fmt)
@@ -169,7 +169,7 @@ class FormatTest(ChannelCase):
         real = channels.claim
         for reply, want in (
                 ({"format": 3}, ("ERROR channel: game uses format 3; this vcharon reads up to "
-                                 "2", "ask your user to run: vcharon --update")),
+                                 "2", "ask your user to run: vcharon update")),
                 ({"limits": dict(LIMITS, max_mb=7)},
                  ("ERROR channel: game's format or limits changed during the join (format 1, "
                   "then 1)", "run the join again"))):
@@ -209,7 +209,7 @@ class FormatTest(ChannelCase):
         [new] = [l for l in lines if l.startswith("  new  ")]
         self.assertIn("  format 3  age ", new)
         self.assertIn("    note: new uses format 3; this vcharon reads up to 2; ask your user "
-                      "to run: vcharon --update", lines)
+                      "to run: vcharon update", lines)
         [old] = [l for l in lines if l.startswith("  old  ")]
         self.assertIn("  format -  age ", old)
         self.assertIn("    note: old has no format: line in its CHANNEL.md, so it isn't a "
@@ -235,7 +235,7 @@ class FormatTest(ChannelCase):
             with self.subTest(argv=argv[0]):
                 self.assertEqual(self.refusal(*argv), (
                     "ERROR channel: game uses format 3; this vcharon reads up to 2",
-                    "ask your user to run: vcharon --update"))
+                    "ask your user to run: vcharon update"))
 
 
 class LimitsTest(ChannelCase):
@@ -371,9 +371,9 @@ class LimitsTest(ChannelCase):
         line, fix = self.refusal(*post, "y" * 600)
         self.assertRegex(line, r"\AERROR too_big: .*RESULTS\.md would hold 2\.\d kB with this "
                                r"entry; an entry file holds at most 2\.0 kB in this channel\Z")
-        self.assertEqual(fix, "post into a new file of your own folder: add --file NAME.md "
+        self.assertEqual(fix, "post into a new file of your own folder: add --into NAME.md "
                               "(RESULTS-2.md, say)")
-        self.ok(*post, "y" * 600, "--file", "RESULTS-2.md")
+        self.ok(*post, "y" * 600, "--into", "RESULTS-2.md")
         # the folder: a 1 MB build output left in it
         write_tree(own, {"build.bin": b"b" * (1000 * 1000)})
         snapshot = read_tree(own)

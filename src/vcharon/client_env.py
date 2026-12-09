@@ -25,8 +25,9 @@ _UNSAFE = re.compile(r"[^\w@%+=:,./-]", re.ASCII)
 # vcharon's commands, as runnable() takes them: `vcharon` at the text's start or after a space, (
 # or `, then one of these and a space, the end, or a mark that ends a clause; never `vcharon's`,
 # `vcharon/`, `vcharon sync's`, a path, or the `-m vcharon` of a command runnable() wrote
-COMMANDS = ("setup", "key", "doctor", "ping", "list", "create", "join", "leave", "close", "lead",
-            "whoami", "post", "read", "watch", "sync", "guide", "skill", "--version", "--help")
+COMMANDS = ("setup", "key", "doctor", "ping", "list", "prune", "create", "join", "leave",
+            "close", "lead", "whoami", "post", "read", "watch", "unwatch", "sync", "guide",
+            "skill", "--version", "--help")
 _VCHARON_WORD = re.compile(r"(?:\A|(?<=[ (`]))(?<!-m )vcharon (%s)(?=\Z|[\s),.;`])"
                            % "|".join(re.escape(c) for c in COMMANDS))
 
@@ -471,7 +472,7 @@ def shown_doc(doc):
 # The agent that runs vcharon, from what each one sets in the shells it starts; only what its
 # own docs or source say. More than one found (one agent started inside another's shell) gives
 # None: the user passes --agent.
-AGENTS = ("claude", "codex", "opencode", "other")
+AGENTS = ("claude", "codex", "opencode", "agy", "other")
 AGENT_ENV = (
     # Claude Code: "Set to `1` in subprocesses Claude Code spawns (Bash and PowerShell tools,
     # ...)", https://code.claude.com/docs/en/env-vars (CLAUDECODE)

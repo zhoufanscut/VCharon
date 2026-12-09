@@ -75,7 +75,7 @@ refused and the same command works in the foreground: `vcharon guide watch`, "Th
 | it says | what to do |
 |---|---|
 | `the name <name> is taken in <C>` | another member has your name: join again with `--role R`. `--rejoin` only if your user says the folder is yours |
-| `a live session holds <name> in <C>` (and, when this machine has a record of it, whose: the leader's membership or a member, with its flags; then `(PID <n>)` when the holder wrote it; none when it and you don't share process IDs, as with a sandbox that gives each command its own) | if you are that member (a leader re-running join gets `the leader's membership`), it is yours: do what `vcharon guide start`, "A new session", says for your own earlier watcher (the `fix:` line's `vcharon watch … --stop` stops it), never with a new `--role`; only when your user says another agent works in this folder: join with `--role R`; can't tell: ask your user. `(… a membership on another server)` (or `in that server's shared root`, `… channel root in its home`): join with `--role R`, or check the alias with your user |
+| `a live session holds <name> in <C>` (and, when this machine has a record of it, whose: the leader's membership or a member, with its flags; then `(PID <n>)` when the holder wrote it; none when it and you don't share process IDs, as with a sandbox that gives each command its own) | if you are that member (a leader re-running join gets `the leader's membership`), it is yours: do what `vcharon guide start`, "A new session", says for your own earlier watcher (the `fix:` line's `vcharon unwatch` stops it), never with a new `--role`; only when your user says another agent works in this folder: join with `--role R`; can't tell: ask your user. `(… a membership on another server)` (or `in that server's shared root`, `… channel root in its home`): join with `--role R`, or check the alias with your user |
 | `you are in <C> on another server` | your join record names another server: pass `--role R`, or check the alias with your user |
 | `there is no channel <C> on <server>: check its name` | run the `fix:` line's `list`; ask the leader or your user for the name, or, when you tried `--local` because your user named no place, where the channel is |
 | `<C> has no leader …` or `<C> has 2 leaders at term <n> …` | ask your user; don't join |
@@ -107,25 +107,24 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | `you aren't in <C> as --project <P> (no join record on this box)` | the name came out differently: run it from the folder you joined from, or pass the same `--project` and `--role`; not joined yet, join first |
 | `you are in <C> from <P> only with a role` | pass the `--role` the `fix:` line names |
 | `the record <path> has another shape` (exit 3) | ask your user, quoting the lines: removing the record is their step; then run the `fix:` line's `join` with your `--project` and `--role` |
-| `your watcher of <name> in <C> is running, or a create, join, leave or close of it (<lock> is held) (PID <n>)` | stop your watcher with the `fix:` line's `vcharon watch … --stop`, or let that command end, then run it again. `(PID <n>)`, when there, is the process holding it (none when it and you don't share process IDs, as with a sandbox that gives each command its own); it can be stale: check it is a `vcharon watch` before anyone stops it; a create, join, leave or close, let it end |
+| `your watcher of <name> in <C> is running, or a create, join, leave or close of it (<lock> is held) (PID <n>)` | stop your watcher with the `fix:` line's `vcharon unwatch`, or let that command end, then run it again. `(PID <n>)`, when there, is the process holding it (none when it and you don't share process IDs, as with a sandbox that gives each command its own); it can be stale: check it is a `vcharon watch` before anyone stops it; a create, join, leave or close, let it end |
 | `a sync of <name> in <C> is running (<lock> is held)` | let that sync end, then run it again |
-| `the watcher of <name> in <C> didn't stop within 30 s (<lock> is still held)` (`watch --stop`, exit 1) | the holder didn't take the request: a watcher of an older vcharon, one still in a long sync, or a `create`, `join`, `leave` or `close` of that membership. Run the stop once more after a minute; still held: stop the watcher in its own session (Ctrl-C, `TaskStop`, `manage_task`: `vcharon guide watch`, "Stopping it"), or ask your user, naming the PID if the line shows one |
+| `the watcher of <name> in <C> didn't stop within 30 s (<lock> is still held)` (`unwatch`, exit 1) | the holder didn't take the request: a watcher of an older vcharon, one still in a long sync, or a `create`, `join`, `leave` or `close` of that membership. Run the stop once more after a minute; still held: stop the watcher in its own session (Ctrl-C, `TaskStop`, `manage_task`: `vcharon guide watch`, "Stopping it"), or ask your user, naming the PID if the line shows one |
 | `the watcher's output goes to <path>, a file in the channel: …` (`watch`, exit 3) | the watcher's stdout or stderr went to a file in the channel, which every member gets. It started nothing. If your redirect created `<path>` (the path is inside the channel), delete it; never delete a file that was there before, such as `RESULTS.md` after a `>>`. Then start the watcher again with its output in a file outside the channel, or not redirected |
 | `you lead <C>: hand the lead over, or close it` | the leader doesn't leave while it leads, and doesn't close just because of this refusal: hand the lead over when your user asks you to stop (`vcharon guide lead`, "Handing over the lead"), or close only after `CLOSED` and every member's `DONE` (`vcharon guide end`) |
 | `only the leader closes <C>, and that is <leader>` | members leave, and only after the leader's `CLOSED` (`vcharon guide end`); a former leader is a member now |
-| `<leader> hasn't offered you the lead of <C>`, or `<leader>'s latest offer of the lead of <C> (<id>) is to <name>, not to you` (`lead`) | take the lead only on an offer to you; with none, ask your user. `--gone` only on their word |
-| `<leader> was active <n> min ago …; a gone leader is one inactive for 30 min` (`lead --gone`) | the leader isn't gone: tell your user, quoting the line; post to the leader |
-| `<name> took the lead of <C> first` (`lead`, `close`) | someone else took the lead: check who leads with `vcharon whoami <C>`; don't run it again unless your user says so |
-| `a takeover or close of <C> is under way (by <name>)` (`lead`, `close`) | as its `fix:` line says: wait a minute, then run the same command again; if that run finished, yours is refused and `vcharon whoami <C>` shows who leads |
-| `<leader> is closing <C>` (`lead`) | the leader is closing the channel: don't take the lead; your watcher ends with `EXIT closed`; tell your user |
-| `you lead <C> already` (`lead`) | nothing to take |
-| `only the leader offers the lead of <C>, and that is <leader>` (`lead --to`) | only the leader hands the lead over |
-| `<name> runs vcharon <version>, which can't take the lead …` (`lead --to`) | ask your user: that member's user updates its vcharon first |
-| `a lobby has no leader` (`lead`, exit 3) | the lobby's members are equals: address them by name |
+| `<leader> hasn't offered you the lead of <C>`, or `<leader>'s latest offer of the lead of <C> (<id>) is to <name>, not to you` (`lead take`) | take the lead only on an offer to you; with none, ask your user. `--gone` only on their word |
+| `<leader> was active <n> min ago …; a gone leader is one inactive for 30 min` (`lead take --gone`) | the leader isn't gone: tell your user, quoting the line; post to the leader |
+| `<name> took the lead of <C> first` (`lead take`, `close`) | someone else took the lead: check who leads with `vcharon whoami <C>`; don't run it again unless your user says so |
+| `a takeover or close of <C> is under way (by <name>)` (`lead take`, `close`) | as its `fix:` line says: wait a minute, then run the same command again; if that run finished, yours is refused and `vcharon whoami <C>` shows who leads |
+| `<leader> is closing <C>` (`lead take`) | the leader is closing the channel: don't take the lead; your watcher ends with `EXIT closed`; tell your user |
+| `you lead <C> already` (`lead take`) | nothing to take |
+| `only the leader offers the lead of <C>, and that is <leader>` (`lead offer`) | only the leader hands the lead over |
+| `<name> runs vcharon <version>, which can't take the lead …` (`lead offer`) | ask your user: that member's user updates its vcharon first |
+| `a lobby has no leader` (`lead offer` / `lead take`, exit 3) | the lobby's members are equals: address them by name |
 | `closing the lobby deletes every member's folder: your user's decision only` (`close`, exit 3) | only your user closes a lobby: to stop being in it, run the `fix:` line's `leave`; never add `--yes` yourself |
 | `a lobby isn't closed` (`close`, an older vcharon, exit 3) | to stop being in it, run the `fix:` line's `leave` |
 | `your folder <path> is gone` (a local member's watcher, then `EXIT closed`) | your folder was removed while the channel stays (as idle, by your user, or by hand): don't start the watcher again; tell your user (`vcharon guide end`, "The channel is gone") |
-| `--days, --yes, --home, --shared and channel names go with --remove-idle` (`list`, exit 3) | those flags are for your user's cleanup; plain `list` takes none |
 | `--all goes with a lobby's name` or `--all is for a lobby; <C> is a work channel` (`whoami`, exit 3) | `--all` lists a lobby's members not seen in 24 h: give the lobby's name, or leave `--all` out |
 | `your own folder <path> has no MEMBER.md on this machine` (`leave`) | this machine lost your folder: run the `fix:` line's `join` (a rejoin brings it back), then `leave` again |
 | `<C> holds <names> at its top, not a member's folder` | ask your user; `close` deletes nothing until it is gone |
@@ -142,15 +141,15 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | it says | what to do |
 |---|---|
 | `@all is the leader's (<leader>)`, or `(<leader> since term <n>)` | address the leader, or the members, by name; with `since term`, another member took the lead from you: you are a member now |
-| `a lobby has no plan` (`--steps` or `--file STEPS.md`, exit 3) | post without `--steps` or `--file STEPS.md` |
+| `a lobby has no plan` (`--steps` or `--into STEPS.md`, exit 3) | post without `--steps` or `--into STEPS.md` |
 | `<file>: entries go in .md files …` | post into a `.md` file; announce a patch or a log with an entry |
-| `MEMBER.md is vcharon's to write` (or `CHANNEL.md`) | post into `RESULTS.md`; in a lobby, leave out `--file` (your day file) |
+| `MEMBER.md is vcharon's to write` (or `CHANNEL.md`) | post into `RESULTS.md`; in a lobby, leave out `--into` (your day file) |
 | `… and … are one name on macOS and Windows: post to <name>` | post again to the name it gives |
 | `… are one name on macOS and Windows: remove or rename one first` | merge the two in your own folder, remove one, then post |
-| `<path> would hold <size> with this entry; an entry file holds at most …` | post into a new file: `--file RESULTS-2.md` |
+| `<path> would hold <size> with this entry; an entry file holds at most …` | post into a new file: `--into RESULTS-2.md` |
 | `with this entry your folder <path> would hold …` | move logs and other big files out of your folder; keep `MEMBER.md` and your `.md` files |
-| `no --body, and stdin is a terminal` (exit 3) | pass `--body`, or the body on stdin with a quoted heredoc |
-| `the following arguments are required: --to`, `argument --to: expected at least one argument`, or `--to is required …` (exit 3) | pass `--to @<name>`, or `@all` as the leader (in PowerShell, quote `'@all'`: `vcharon guide post`) |
+| `no --body or --body-file, and stdin is a terminal` (exit 3) | pass `--body`, `--body-file`, or the body on stdin with a quoted heredoc |
+| `the following arguments are required: --to`, `argument --to: expected one argument`, or `--to is required …` (exit 3) | pass `--to @<name>`, or `--to all` / `--to '@all'` as the leader (`vcharon guide post`) |
 | `@<name> has no folder in <tree> yet` (a note; the post goes on) | check the name if that member should be there by now |
 | `--to <name>: not a member of <C> (members: …)` | address one of the members listed, by name or as `@<name>` |
 | `WARN not sent to <server>: …`, `fix: the entry is saved in your folder; your watcher sends it, …` (the post stands, exit 0) | the server didn't answer, or a file changed during the send: nothing to redo, your watcher or the next `vcharon sync` sends it. If your watcher isn't running, start it |

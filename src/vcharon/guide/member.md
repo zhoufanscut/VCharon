@@ -135,7 +135,7 @@ work may come. The channel ends with the leader's `CLOSED` to `@all`; your watch
 and, under it, a `next:` line with the `leave` command for your flags. Then:
 
 1. Stop your watcher: don't start it again, and stop a running one with the `next:` line's
-   `vcharon watch … --stop` as printed (`vcharon guide watch`, "Stopping it").
+   `vcharon unwatch` as printed (`vcharon guide watch`, "Stopping it").
 2. Run the `next:` line's `leave` as printed.
 
 No `next:` line (a title other than exactly `CLOSED`), or `EXIT closed`: `vcharon guide end`.

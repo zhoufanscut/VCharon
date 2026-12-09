@@ -82,7 +82,7 @@ LIVE_SESSION_FIX = ("your own earlier watcher or command: keep it or let it end;
 # its form when this machine has a record of the name on this server: the stop command can find
 # that membership, for an own earlier watcher whose output the agent no longer gets (a /clear)
 LIVE_SESSION_STOP_FIX = ("your own earlier watcher: keep using it, or if you no longer get its "
-                         "output, stop it with vcharon watch %s --stop %s (a command of yours: "
+                         "output, stop it with vcharon unwatch %s %s (a command of yours: "
                          "let it end); another agent's (your user says so): join with --role R; "
                          "unsure: ask your user")
 # what join prints after its next: line, for a member: a bare "join" is no task, and the

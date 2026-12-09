@@ -7,6 +7,51 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
+## Unreleased
+
+**Breaking CLI changes (DESIGN.md's "Stable"):**
+
+- **Self-updater moved to a subcommand**: `vcharon --update [...]` is now `vcharon update [--yes]
+  [--force] [--json] [--rc] [--check]`, removing the six update-only flags from the root parser.
+  *How to adapt*: replace `vcharon --update` with `vcharon update` (typing `--update` prints an
+  exit-3 migration hint). `client_env.runnable()` still leaves `vcharon update` unrewritten in
+  user-facing advice lines.
+- **Idle-member cleanup split into `vcharon prune`**: `vcharon list --remove-idle [...]` is now
+  `vcharon prune [C ...] (--server ALIAS | --local) [--days N] [--yes] [--home | --shared]
+  [--json]`. `vcharon list` is now read-only and natively accepts `[C ...]` and `[--home |
+  --shared]` (adding `"root"` to `list --json`, matching `prune --json`, and checking across all
+  inspected roots so a stray in one root doesn't hide a valid channel in another). *How to adapt*:
+  replace `vcharon list --remove-idle` with `vcharon prune` (typing `--remove-idle` prints an
+  exit-3 migration hint).
+- **Stopping a watcher split into `vcharon unwatch C`**: `vcharon watch C --stop` is now
+  `vcharon unwatch C`. `vcharon watch` puts `--until-change` and `--once` in a mutually exclusive
+  group and warns in help that bare `watch` runs until stopped. *How to adapt*: replace `vcharon
+  watch C --stop` with `vcharon unwatch C` (typing `watch --stop` prints an exit-3 migration
+  hint).
+- **Leader handoff split into `vcharon lead offer` and `vcharon lead take`**: `vcharon lead C
+  --to @NAME` is now `vcharon lead offer C @NAME`, and `vcharon lead C [--gone]` is now
+  `vcharon lead take C [--gone]`. *How to adapt*: use `vcharon lead offer C @NAME` (leader) or
+  `vcharon lead take C [--gone]` (member; typing old `lead C` forms prints an exit-3 migration
+  hint).
+- **`post` destination and body flags**: `vcharon post --file NAME.md` is renamed to `--into
+  NAME.md` (mutually exclusive with `--steps`), `--body-file PATH` (`-` for stdin; bounded read
+  with directory check) is added (mutually exclusive with `--body TEXT`), and `--to` now uses
+  `action="append"` with space/comma splitting (`--to @a --to @b`, `--to @a,@b`, fixing positional
+  swallowing when `--to` precedes `C`) and normalizes exact bare `all` to `@all` (eliminating
+  PowerShell `@all` variable-splatting errors while preserving leader-only checks). *How to
+  adapt*: replace `--file` with `--into` for destination files, or `--body-file` for body input
+  (typing `post --file` prints an exit-3 migration hint).
+
+**Other CLI improvements:**
+
+- Added `"agy"` to `--agent` choices (`claude`, `codex`, `opencode`, `agy`, `other`); auto-detection
+  remains strictly documented environment variables.
+- Fixed `vcharon skill install -v` and hoisted global flags (`--project`, `--role`, `-v`/`--verbose`,
+  `--json`) before any verb and between a parent verb (`lead`, `skill`) and its sub-action.
+- Marked `vcharon sync --repeat S` explicitly as internal in `--help`.
+- Added targeted exit-3 migration hints for `vcharon doctor ALIAS` (`--server ALIAS`) and
+  `vcharon ping --server ALIAS` (positional `ALIAS`).
+
 ## 0.10.0 — 2026-12-09
 
 0.10.0rc1's code, with the guide and skill additions below from its live rounds. Next to 0.9.3,

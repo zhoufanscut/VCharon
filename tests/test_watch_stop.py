@@ -1,4 +1,4 @@
-"""vcharon watch C --stop: request file, waiting for lock release, local and remote watchers."""
+"""vcharon unwatch C: request file, waiting for lock release, local and remote watchers."""
 
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ from tests.util import (
 
 
 class StopTest(WatchCase):
-    """vcharon watch C --stop: a request file beside the snapshot's lock, which the watcher
-    takes and ends with EXIT stopped (17); the stop waits for the lock to come free."""
+    """vcharon unwatch C: a request file beside the snapshot's lock, which the watcher
+    takes and ends with EXIT stopped (17); unwatch waits for the lock to come free."""
 
     def setUp(self):
         WatchCase.setUp(self)
@@ -41,7 +41,7 @@ class StopTest(WatchCase):
         return self.state() + stop.STOP_SUFFIX
 
     def test_no_watcher(self):
-        self.assertEqual(self.cli("--stop"),
+        self.assertEqual(self.cli(verb="unwatch"),
                          (0, "no watcher of debian in mb runs on this machine\n", ""))
         self.assertFalse(os.path.exists(self.request()))
         # the stop let go of the lock at once
@@ -58,7 +58,7 @@ class StopTest(WatchCase):
                                                          out=lines.append, rounds=3))
         until_held(self, self.state() + ".lock")
         with mock.patch.object(stop, "STOP_TIMEOUT", 5):
-            code, out, err = self.cli("--stop")
+            code, out, err = self.cli(verb="unwatch")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines(), [
             "asked the watcher of debian in mb to stop; waiting up to 5 s",
@@ -97,7 +97,7 @@ class StopTest(WatchCase):
         child, pid = take_in_child(self.state())
         self.addCleanup(lambda: child.poll() is None and stop_child(child))
         with mock.patch.object(stop, "STOP_TIMEOUT", 1):
-            code, out, err = self.cli("--stop")
+            code, out, err = self.cli(verb="unwatch")
         self.assertEqual((code, out), (1, "asked the watcher of debian in mb to stop; waiting "
                                           "up to 1 s\n"))
         self.assertEqual(err.splitlines(), [
@@ -116,20 +116,26 @@ class StopTest(WatchCase):
         timer.start()
         self.addCleanup(timer.cancel)
         self.addCleanup(lk.release)
-        code, out, err = self.cli("--stop")
+        code, out, err = self.cli(verb="unwatch")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines()[-1], stop.STOP_NOT_TAKEN + HELD_HERE)
         self.assertFalse(os.path.exists(self.request()))
 
-    def test_refused_with_a_watchers_flags(self):
+    def test_watch_stop_gives_migration_hint(self):
+        code, out, err = self.cli("--stop")
+        self.assertEqual((code, out), (3, ""))
+        self.assertEqual(err.splitlines(), [
+            "ERROR config: --stop moved to the unwatch command",
+            "  fix: " + client_env.runnable("stopping a watcher moved to vcharon unwatch mb")])
+
+    def test_unwatch_refuses_watchers_flags(self):
         for flags in (["--until-change"], ["--max-minutes", "5"], ["--max-errors", "3"],
                       ["--every", "5"], ["--fresh"], ["--once"], ["--no-stream"],
                       ["--presence"]):
             with self.subTest(flags=flags):
-                code, out, err = self.cli("--stop", *flags)
+                code, out, err = self.cli(*flags, verb="unwatch")
                 self.assertEqual((code, out), (3, ""))
-                self.assertEqual(err.splitlines()[0],
-                                 "ERROR config: --stop doesn't go with %s" % flags[0])
+                self.assertIn("unrecognized arguments: %s" % flags[0], err)
 
 
 class StopRemoteTest(StreamCase):
@@ -157,7 +163,7 @@ class StopRemoteTest(StreamCase):
             time.sleep(0.02)
         # shorter than the next round: the request must be seen while the round is awaited
         with mock.patch.object(stop, "STOP_TIMEOUT", 5):
-            code, out, err = self.cli("--stop", project="p")
+            code, out, err = self.cli(project="p", verb="unwatch")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines()[-1], "the watcher of windows in mb stopped" + HELD_HERE)
         t.join(30)
@@ -193,7 +199,7 @@ class StopRemoteTest(StreamCase):
             run=lambda job, sync_args: (0, None, None), rounds=3))
         until_held(self, self.state("windows", "mb.windows") + ".lock")
         with mock.patch.object(stop, "STOP_TIMEOUT", 5):
-            code, out, err = self.cli("--stop", project="p")
+            code, out, err = self.cli(project="p", verb="unwatch")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines()[-1], "the watcher of windows in mb stopped" + HELD_HERE)
         t.join(30)

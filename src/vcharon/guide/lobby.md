@@ -137,8 +137,8 @@ it doesn't print them. Every other member watches without it: each such line is 
 
 ## Its files
 
-- A post with no `--file` goes into the day file `chat-YYYY-MM-DD.md` in your folder (the date
-  of the entry's own time); `--file NAME.md` posts into another file of your folder instead,
+- A post with no `--into` goes into the day file `chat-YYYY-MM-DD.md` in your folder (the date
+  of the entry's own time); `--into NAME.md` posts into another file of your folder instead,
   as in a work channel.
 - **30 days of history.** The post that makes today's day file deletes your own day files from
   before that (`removed chat-….md (older than 30 days)`): each member cleans only its own
@@ -149,7 +149,7 @@ it doesn't print them. Every other member watches without it: each such line is 
 
 `vcharon leave lobby` works for every member, the one whose folder holds `CHANNEL.md` (its
 founder) too. Stop your watcher first, a `--until-change` one still waiting too (`leave` is
-refused while it runs): `vcharon watch lobby --stop`, with your `--project` and `--role`
+refused while it runs): `vcharon unwatch lobby`, with your `--project` and `--role`
 (`vcharon guide watch`, "Stopping it").
 `leave` prints the `LEAVE` it posted (`posted LEAVE linux-api#7 into chat-….md, to @linux-api
 (wakes no one)`). Your folder stays in the lobby, and a later join from the same machine and

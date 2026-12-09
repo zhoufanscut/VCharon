@@ -11,7 +11,7 @@ channel root of local members). "format" is the newest channel format this vchar
 "distro", "distro_id", "distro_version", "tested"}, the distro fields from its /etc/os-release
 (PRETTY_NAME, ID, VERSION_ID; null each when missing) and "tested" true for Debian 13 or later.
 "command" is how this box runs vcharon (the fix lines' spelling); "install" {"kind", "path"}: how
-it was installed ("binary", "pipx", "uv", "pip" or "source") and the file vcharon --update
+it was installed ("binary", "pipx", "uv", "pip" or "source") and the file vcharon update
 replaces (a binary) or the checkout (source), else null; "helper_bundle" {"modules",
 "has_helper", "bytes"}: the bundle sent to a server, built here as a session builds it: its
 module count, whether vcharon.helper is in it, and its size ({"modules": 0, "has_helper": false,
@@ -187,17 +187,17 @@ def _vcharon(rep):
 
 
 def _install(rep):
-    """How this vcharon was installed, so a user knows what vcharon --update touches: a
+    """How this vcharon was installed, so a user knows what vcharon update touches: a
     binary's file, or the other tool that updates it. No network call. Returns --json's
     "install"."""
     inst = install.detect()
     if inst.kind == "binary":
-        text = "a standalone binary, %s: vcharon --update replaces this file" % inst.path
+        text = "a standalone binary, %s: vcharon update replaces this file" % inst.path
     elif inst.kind == "source":
-        text = ("a checkout, %s: vcharon --update prints the git commands that update it"
+        text = ("a checkout, %s: vcharon update prints the git commands that update it"
                 % inst.path)
     else:
-        text = "with %s: vcharon --update prints the command that updates it" % inst.kind
+        text = "with %s: vcharon update prints the command that updates it" % inst.kind
     rep.check("ok", "install", text)
     return {"kind": inst.kind, "path": inst.path}
 

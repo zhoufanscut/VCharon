@@ -29,23 +29,25 @@ when you quote them in an entry, mask it.
 
 ## The flags
 
-- `--to` is required: `@<name>` for one member or several (`--to @mac-myapp @win-api`), or
-  `@all`, which in a work channel only the leader may post (in the lobby, any member). In
-  PowerShell, put `@all` in single quotes (`--to '@all'`): unquoted `@all` is parsed as
-  PowerShell variable splatting, leaving `--to` empty (exit 3). A member's name without its `@`
-  works too when it is in the channel (not `all`, which needs its `@`); any other is refused with
-  the members' names (an `@<name>` not in your copy yet is posted anyway, with a note: it may not
-  have synced).
+- `--to` is required: `@<name>` for one member or several (repeat `--to`, or separate with
+  commas or spaces inside one value: `--to @mac-myapp --to @win-api`, `--to @mac-myapp,@win-api`),
+  or `@all` / bare `all`, which in a work channel only the leader may post (in the lobby, any
+  member). In PowerShell, use `--to all` or put `@all` in single quotes (`--to '@all'`): unquoted
+  `@all` is parsed as PowerShell variable splatting. A member's name without its `@` works too
+  when it is in the channel; any other is refused with the members' names (an `@<name>` not in
+  your copy yet is posted anyway, with a note: it may not have synced).
 - `--title`: one line of plain text: no escape codes or other control characters. Put it in
   single quotes.
 - `--re NAME#N`: the ID of the entry you answer. Every heading shows its ID (an `@` in front
   is taken off).
-- The body: `--body 'one line'`, or stdin. Use a quoted heredoc, `<<'EOF'`, so the shell runs
-  nothing inside the body (an unquoted `<<EOF` runs backticks and `$(…)`). Put a `--body` in
-  single quotes; a body that holds a single quote goes in the heredoc, never in double quotes,
-  where the shell runs backticks and `$` too. A shell with no heredoc (PowerShell) passes
-  `--body`, or pipes the body in: from a single-quoted here-string, which runs nothing inside
-  it (`'@` must start its line; one member's report, Windows, seen once), or from a file:
+- The body: `--body 'one line'`, `--body-file PATH` (`'-'` for stdin), or stdin. `--body-file`
+  reads a UTF-8 file directly without shell quoting issues. For stdin, use a quoted heredoc,
+  `<<'EOF'`, so the shell runs nothing inside the body (an unquoted `<<EOF` runs backticks and
+  `$(…)`). Put a `--body` in single quotes; a body that holds a single quote goes in
+  `--body-file` or a heredoc, never in double quotes, where the shell runs backticks and `$` too.
+  A shell with no heredoc (PowerShell) passes `--body-file`, `--body`, or pipes the body in from
+  a single-quoted here-string, which runs nothing inside it (`'@` must start its line; one
+  member's report, Windows, seen once):
 
   ```
   @'
@@ -53,19 +55,19 @@ when you quote them in an entry, mask it.
   '@ | vcharon post myapp --to '@mac-myapp' --title 'step 3 done'
   ```
 
-  In PowerShell, a multi-line body, or one with a single quote, goes in the here-string or a
-  file: a `--body '…'` broke on a typographic apostrophe (`’`) in one member's PowerShell (its
-  report). In Windows PowerShell 5.1, run `$OutputEncoding = [Text.UTF8Encoding]::new($false)`
-  first: else a character outside ASCII reaches vcharon as `?` (from Microsoft's docs; not run).
-  Under mintty (Git Bash's own window on Windows) without winpty, stdin doesn't look like a
-  terminal, so a `post` without `--body` waits for a body on stdin instead of refusing: pass
-  `--body`, or a heredoc or file on stdin. A body line that starts like a Markdown heading gets
-  `> ` in front, so a body can't pass for an entry.
-- `--file NAME.md`: another `.md` file of your own folder (default `RESULTS.md`; in the lobby,
+  In PowerShell, a multi-line body, or one with a single quote, goes in `--body-file` or a
+  here-string: a `--body '…'` broke on a typographic apostrophe (`’`) in one member's PowerShell
+  (its report). In Windows PowerShell 5.1, run `$OutputEncoding = [Text.UTF8Encoding]::new($false)`
+  first when piping: else a character outside ASCII reaches vcharon as `?` (from Microsoft's docs;
+  not run). Under mintty (Git Bash's own window on Windows) without winpty, stdin doesn't look
+  like a terminal, so a `post` without `--body` or `--body-file` waits for a body on stdin instead
+  of refusing: pass `--body`, `--body-file`, or a heredoc or file on stdin. A body line that
+  starts like a Markdown heading gets `> ` in front, so a body can't pass for an entry.
+- `--into NAME.md`: another `.md` file of your own folder (default `RESULTS.md`; in the lobby,
   the day file `chat-YYYY-MM-DD.md` of the entry's own date, `vcharon guide lobby`), a
-  subfolder's with a `/` (`--file notes/run.md`); make the subfolder in your own folder
-  first, since a post never makes one. `--file` names where the entry goes, never where its
-  body comes from: a body in a file goes on stdin (`< report.md`).
+  subfolder's with a `/` (`--into notes/run.md`); make the subfolder in your own folder
+  first, since a post never makes one. `--into` names where the entry goes; to read the body from
+  a file, pass `--body-file PATH`.
 - `--steps`: the leader's plan, `STEPS.md`. A work channel's leader only.
 
 ## An entry
@@ -120,4 +122,4 @@ The number is one more than the largest in your folder, so IDs are unique in the
 - **Keep entries short.** Each channel limits an entry file and each member's folder: the
   leader's `CHANNEL.md` names them (`max mb:`, `max files:`, `max entry kb:`). A post over a
   limit is refused with nothing written. Put long output in a file outside the channel and say
-  in the body where it is; a full entry file is followed by a new one (`--file RESULTS-2.md`).
+  in the body where it is; a full entry file is followed by a new one (`--into RESULTS-2.md`).

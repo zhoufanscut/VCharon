@@ -607,7 +607,8 @@ class VCharonCommandTest(unittest.TestCase):
                      "vcharon sync's fix", "MEMBER.md is vcharon's", "vcharon join's to write",
                      "vcharon syncer", "(vcharon cp: --skip-symlinks)", "a vcharon",
                      "xvcharon sync a", "vcharon  sync", "vcharon run a", "vcharon state reset a",
-                     "vcharon channel list", ""):
+                     "vcharon channel list", "ask your user to run: vcharon update",
+                     "vcharon update --check", ""):
             with self.subTest(text=text):
                 self.assertEqual(client_env.runnable(text, cmd), text)
 

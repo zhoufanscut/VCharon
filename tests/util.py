@@ -871,7 +871,7 @@ def channel_md(leader, fmt="1", limits=LIMITS, extra=()):
 
 def charter_text(name, number, term=None, after=None, leader=None):
     """A CHANNEL.md holding one charter of name's."""
-    # a taker's is to itself, as vcharon lead writes it; create's to @all
+    # a taker's is to itself, as vcharon lead take writes it; create's to @all
     lines = ["# CHANNEL", "", "## 2026-10-23 10:00:00 — %s#%d — channel" % (name, number),
              "to: %s" % ("@all" if term is None else "@" + name),
              "leader: %s" % (leader or name), "created: 2026-10-23 10:00:00",
@@ -991,12 +991,12 @@ class WatchCase(unittest.TestCase):
                                  "machine": TEST_MACHINE_ID, "project": project,
                                  "role": role, **record_format()})
 
-    def cli(self, *argv, project="q"):
-        """vcharon watch mb --project <project> ARGV in this process: (exit code, stdout,
+    def cli(self, *argv, project="q", verb="watch"):
+        """vcharon <verb> mb --project <project> ARGV in this process: (exit code, stdout,
         stderr)."""
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
-            code = cli.main(["watch", "mb", "--project", project] + list(argv))
+            code = cli.main([verb, "mb", "--project", project] + list(argv))
         return code, out.getvalue(), err.getvalue()
 
 
@@ -1055,7 +1055,7 @@ HELD_HERE = " (PID %d)" % os.getpid()
 LOCKED_FIX = ("  fix: the PID, if shown, holds the lock: this membership's watcher, or its "
               "create, join, leave or close. Your watcher you still see: keep using it. A "
               "command of yours: let it end. Not yours: ask your user. Your watcher you lost: "
-              "stop it, then start yours: vcharon watch %s --stop %s")
+              "stop it, then start yours: vcharon unwatch %s %s")
 # the flags name_flags gives debian with no join record
 NO_RECORD = "<the --project and --role that make debian>"
 
@@ -1272,9 +1272,9 @@ def commands(text):
 
 
 def parse(case, argv):
-    """argv (after `vcharon`) parses with the command line's own parser. --update isn't one of
+    """argv (after `vcharon`) parses with the command line's own parser. `update` isn't one of
     runnable()'s commands (DESIGN, "Fix lines"), but it parses."""
-    case.assertIn(argv[0], client_env.COMMANDS + ("--update",))
+    case.assertIn(argv[0], client_env.COMMANDS + ("update",))
     # a command ends before any mark: none sticks to its last value
     case.assertNotRegex(argv[-1], r"[,;:.)]\Z")
     try:

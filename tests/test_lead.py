@@ -141,7 +141,7 @@ class LeadCase(ChannelCase):
         return out, err
 
     def offer(self, to="@mac-web"):
-        return self.as_leader("lead", "game", "--to", to)[0]
+        return self.as_leader("lead", "offer", "game", to)[0]
 
     def server_charter(self, name):
         return charter.chain(os.path.join(self.root, "game")), os.path.join(
@@ -165,7 +165,7 @@ class OfferTest(LeadCase):
         # the leader's highest number at the takeover, for after:
         high = entries.next_number(os.path.join(self.root, "game", "laptop-ui"), "laptop-ui") - 1
         self.ok("sync", "game")
-        out = self.ok("lead", "game")
+        out = self.ok("lead", "take", "game")
         self.assertIn("  you lead game: term 2, after laptop-ui#%d" % high, out)
         self.assertIn("  posted PLAN mac-web#", out)
         self.assertIn("  posted LEADER mac-web#", out)
@@ -219,7 +219,7 @@ class OfferTest(LeadCase):
         self.assertEqual((doc["leader"], doc["term"], doc["leads"]), ("mac-web", 2, False))
         # a re-run changes nothing and says who leads
         before = self.server_tree()
-        out = self.ok("lead", "game")
+        out = self.ok("lead", "take", "game")
         self.assertIn("  you lead game: term 2, after laptop-ui#%d" % high, out)
         self.assertNotIn("posted", out)
         self.assertEqual(self.server_tree(), before)
@@ -230,7 +230,7 @@ class OfferTest(LeadCase):
         self.use_box("laptop")
         held = state.lock("game.laptop-ui.up")
         try:
-            got, out, err = self.run_cli("lead", "game", "--to", "@mac-web", "--project", "ui")
+            got, out, err = self.run_cli("lead", "offer", "game", "@mac-web", "--project", "ui")
         finally:
             held.release()
             self.use_box("mac")
@@ -243,7 +243,7 @@ class OfferTest(LeadCase):
         # the offer is posted and the lead taken at the server: a failed sync is a WARN
         failed = channels.refused("the server said no", "do what it says")
         with mock.patch.object(sync, "run_jobs", side_effect=failed):
-            out, err = self.as_leader("lead", "game", "--to", "@mac-web")
+            out, err = self.as_leader("lead", "offer", "game", "@mac-web")
         self.assertIn("OK  offered the lead of game to mac-web", out)
         self.assertEqual(err.splitlines()[:2], [
             "WARN not sent to fake-dest: channel: the server said no",
@@ -253,7 +253,7 @@ class OfferTest(LeadCase):
         self.as_leader("sync", "game")
         self.ok("sync", "game")
         with mock.patch.object(sync, "run_jobs", side_effect=failed):
-            got, out, err = self.run_cli("lead", "game")
+            got, out, err = self.run_cli("lead", "take", "game")
         self.assertEqual(got, 0, out + err)
         self.assertIn("OK  you lead game (term 2)", out)
         self.assertIn("WARN not sent to fake-dest: channel: the server said no", err)
@@ -263,9 +263,9 @@ class OfferTest(LeadCase):
         self.lead("docs", where=("--local",), box="linux", project="d")
         self.use_box("linux")
         self.ok("join", "docs", "--local", "--project", "e")
-        out = self.ok("lead", "docs", "--to", "@linux-e", "--project", "d")
+        out = self.ok("lead", "offer", "docs", "@linux-e", "--project", "d")
         self.assertIn("OK  offered the lead of docs to linux-e", out)
-        out = self.ok("lead", "docs", "--project", "e")
+        out = self.ok("lead", "take", "docs", "--project", "e")
         self.assertIn("OK  you lead docs (term 2)", out)
         ch = next(c for c in channels.list_channels(self.root)["channels"] if c["name"] == "docs")
         self.assertEqual((ch["leader"], ch["term"]), ("linux-e", 2))
@@ -284,22 +284,22 @@ class OfferTest(LeadCase):
 
     def test_offer_refusals(self):
         # a member offers nothing
-        self.assertEqual(self.refusal("lead", "game", "--to", "@win-web"), (
+        self.assertEqual(self.refusal("lead", "offer", "game", "@win-web"), (
             "ERROR channel: only the leader offers the lead of game, and that is laptop-ui",
             "ask your user"))
-        # usage: --to with --gone, --to the leader itself, a bad name
-        self.assertEqual(self.refused("lead", "game", "--to", "@x", "--gone", code=3),
-                         "ERROR config: --to and --gone don't go together")
+        # usage: --gone on offer, target naming the leader itself, a bad name
+        self.assertIn("unrecognized arguments: --gone",
+                      self.refused("lead", "offer", "game", "@x", "--gone", code=3))
         self.use_box("laptop")
-        self.assertEqual(self.refused("lead", "game", "--to", "@laptop-ui", "--project", "ui",
-                                      code=3), "ERROR config: --to names you")
-        self.assertEqual(self.refused("lead", "game", "--to", "@nobody", "--project", "ui"),
+        self.assertEqual(self.refused("lead", "offer", "game", "@laptop-ui", "--project", "ui",
+                                      code=3), "ERROR config: @laptop-ui names you")
+        self.assertEqual(self.refused("lead", "offer", "game", "@nobody", "--project", "ui"),
                          "ERROR channel: nobody has no folder in game")
         # a member whose vcharon has no lead
         member = os.path.join(self.root, "game", "win-web", "MEMBER.md")
         text = entries.read_text(member)
         entries.set_header(member, os.path.dirname(member), "win-web", 1, "vcharon", "0.8.4")
-        self.assertEqual(self.refusal("lead", "game", "--to", "@win-web", "--project", "ui"), (
+        self.assertEqual(self.refusal("lead", "offer", "game", "@win-web", "--project", "ui"), (
             "ERROR channel: win-web runs vcharon 0.8.4, which can't take the lead (it came in "
             "0.8.6)", "ask your user: win-web's user updates its vcharon, then offer it again"))
         with open(member, "w", encoding="utf-8") as f:
@@ -309,24 +309,24 @@ class OfferTest(LeadCase):
         self.ok("leave", "game")
         self.use_box("laptop")
         self.ok("sync", "game", "--project", "ui")
-        self.assertEqual(self.refused("lead", "game", "--to", "@win-web", "--project", "ui"),
+        self.assertEqual(self.refused("lead", "offer", "game", "@win-web", "--project", "ui"),
                          "ERROR channel: win-web left game")
 
     def test_a_lobby_has_no_leader(self):
         self.ok("join", "lobby", "--server", "fake-dest")
-        self.assertEqual(self.refusal("lead", "lobby", code=3), (
+        self.assertEqual(self.refusal("lead", "take", "lobby", code=3), (
             "ERROR config: a lobby has no leader",
             "a lobby's members are equals: address them by name"))
-        self.assertEqual(self.refused("lead", "lobby", "--to", "@x", code=3),
+        self.assertEqual(self.refused("lead", "offer", "lobby", "@x", code=3),
                          "ERROR config: a lobby has no leader")
 
     def test_offer_checks_live_server_has_left(self):
         # win-web leaves on the server without the remote leader syncing down first:
-        # lead --to must check live server state and refuse
+        # lead offer must check live server state and refuse
         self.use_box("win")
         self.ok("leave", "game")
         self.use_box("laptop")
-        self.assertEqual(self.refused("lead", "game", "--to", "@win-web", "--project", "ui"),
+        self.assertEqual(self.refused("lead", "offer", "game", "@win-web", "--project", "ui"),
                          "ERROR channel: win-web left game")
         # win-web rejoins on the server; even if leader's local copy still holds the old LEAVE,
         # live server state allows the offer
@@ -334,23 +334,23 @@ class OfferTest(LeadCase):
         self.use_box("win")
         self.ok("join", "game", "--server", "fake-dest", "--rejoin")
         self.use_box("laptop")
-        out = self.ok("lead", "game", "--to", "@win-web", "--project", "ui")
+        out = self.ok("lead", "offer", "game", "@win-web", "--project", "ui")
         self.assertIn("OK  offered the lead of game to win-web", out)
 
 
 class TakeTest(LeadCase):
     def test_no_offer(self):
-        self.assertEqual(self.refusal("lead", "game"), (
+        self.assertEqual(self.refusal("lead", "take", "game"), (
             "ERROR channel: laptop-ui hasn't offered you the lead of game",
             client_env.runnable("ask laptop-ui to offer it to you: the leader runs vcharon lead "
-                              "game --to @mac-web ; if the leader is gone, ask your user")))
+                              "offer game @mac-web ; if the leader is gone, ask your user")))
         # an offer to another member, then one to this: the latest counts
         self.offer("@win-web")
-        self.assertRegex(self.refused("lead", "game"),
+        self.assertRegex(self.refused("lead", "take", "game"),
                          r"\AERROR channel: laptop-ui's latest offer of the lead of game "
                          r"\(laptop-ui#\d+\) is to win-web, not to you\Z")
         self.offer("@mac-web")
-        self.ok("lead", "game")
+        self.ok("lead", "take", "game")
         # and the leader leads no more: its own leave and close
         self.assertEqual(listed_leader(self), "mac-web")
         # nothing was left of a refusal: no marker but term 2's
@@ -362,7 +362,7 @@ class TakeTest(LeadCase):
         entries.set_header(member, os.path.dirname(member), "win-web", 1, "vcharon", "0.8.4")
         self.offer()
         self.ok("sync", "game")
-        out = self.ok("lead", "game")
+        out = self.ok("lead", "take", "game")
         self.assertIn("into RESULTS.md, to @all @win-web", out)
         results = entries.parse_file(os.path.join(self.root, "game", "mac-web", "RESULTS.md"))
         [leader] = [e for e in results if e.title == "LEADER"]
@@ -372,10 +372,10 @@ class TakeTest(LeadCase):
         self.offer()
         lock = membership.watcher_snapshot(None, "game.mac-web", "mac-web") + ".lock"
         child = hold(self, lock)
-        got, _out, err = self.run_cli("lead", "game")
+        got, _out, err = self.run_cli("lead", "take", "game")
         self.assertEqual(got, 1)
         self.assertIn("ERROR channel: your watcher of mac-web in game is running", err)
-        self.assertIn("stop the watcher with %s" % client_env.runnable("vcharon watch game --stop "
+        self.assertIn("stop the watcher with %s" % client_env.runnable("vcharon unwatch game "
                                                                     "--project web"), err)
         release(child)
         self.assertEqual(self.listed()["leader"], "laptop-ui")
@@ -386,15 +386,15 @@ class TakeTest(LeadCase):
         self.offer()
         self.ok("sync", "game")
         with mock.patch.object(membership, "write_record", side_effect=OSError(5, "boom")):
-            got, out, _err = self.run_cli("lead", "game")
+            got, out, _err = self.run_cli("lead", "take", "game")
         self.assertNotEqual(got, 0)
         self.assertEqual(out.splitlines()[-1], client_env.runnable(
             "  note: you lead game at the server now (term 2), but the takeover stopped before "
-            "its end: once the error below is dealt with, run: vcharon lead game --project web "
-            "again"))
+            "its end: once the error below is dealt with, run: vcharon lead take game "
+            "--project web again"))
         self.assertEqual(self.listed()["leader"], "mac-web")
         self.assertEqual(self.record("game.mac-web")["leader"], "laptop-ui")
-        out = self.ok("lead", "game")
+        out = self.ok("lead", "take", "game")
         self.assertIn("  you lead game: term 2", out)
         self.assertEqual(self.record("game.mac-web")["leader"], "mac-web")
         own = os.path.join(self.root, "game", "mac-web")
@@ -406,7 +406,7 @@ class TakeTest(LeadCase):
         self.offer()
         self.ok("sync", "game")
         write_tree(os.path.join(self.home, "lead", "game", "2"), {"mac-web": b""})
-        self.ok("lead", "game")
+        self.ok("lead", "take", "game")
         self.assertEqual((self.listed()["leader"], self.listed()["term"]), ("mac-web", 2))
 
     def test_lead_preserves_channel_section_job_settings_overrides(self):
@@ -415,7 +415,7 @@ class TakeTest(LeadCase):
             f.write("idle_timeout = 900\ncompress = yes\n")
         self.offer()
         self.ok("sync", "game")
-        self.ok("lead", "game")
+        self.ok("lead", "take", "game")
         with open(sec, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("mailbox.leader = mac-web\n", text)
@@ -688,8 +688,8 @@ class WatchTermsTest(ChannelCase):
                                                     header=[("lead", "me")])}))
         flags = "<the --project and --role that make me>"
         offer = client_env.runnable("  next: lead offers you the lead of game: stop your watcher "
-                                  "if it runs (vcharon watch game --stop %s), then run: vcharon "
-                                  "lead game %s ; then tell your user" % (flags, flags))
+                                  "if it runs (vcharon unwatch game %s), then run: vcharon lead "
+                                  "take game %s ; then tell your user" % (flags, flags))
         # only the leader's, and only one naming this member
         self.assertEqual([line for line in lines if line.startswith(("to you", "  next"))], [
             "to you: lead#3 — HANDOFF  (lead/RESULTS.md)", offer,
@@ -723,7 +723,7 @@ class AfterHandoffTest(LeadCase):
         self.as_leader("post", "game", "--to", "@all", "--title", "early", "--body", "b")
         self.offer()
         self.ok("sync", "game")
-        self.ok("lead", "game")
+        self.ok("lead", "take", "game")
         self.as_leader("sync", "game")
 
     def test_read_to_me_and_join(self):
@@ -759,12 +759,12 @@ class AfterHandoffTest(LeadCase):
     def test_an_old_offer_counts_no_more(self):
         # laptop-ui to mac-web, then back: laptop-ui's first HANDOFF, to mac-web, is from
         # before its term 3 charter, so mac-web needs a new offer
-        self.ok("lead", "game", "--to", "@laptop-ui")
+        self.ok("lead", "offer", "game", "@laptop-ui")
         self.as_leader("sync", "game")
-        out, _ = self.as_leader("lead", "game")
+        out, _ = self.as_leader("lead", "take", "game")
         self.assertIn("OK  you lead game (term 3)", out)
         self.ok("sync", "game")
-        self.assertEqual(self.refused("lead", "game"),
+        self.assertEqual(self.refused("lead", "take", "game"),
                          "ERROR channel: laptop-ui hasn't offered you the lead of game")
         self.assertEqual((self.listed()["leader"], self.listed()["term"]), ("laptop-ui", 3))
 
@@ -787,8 +787,8 @@ class AfterHandoffTest(LeadCase):
                                       "b"),
                          "ERROR channel: @all is the leader's (game has 2 leaders at term 2 "
                          "(mac-web/, win-web/ hold its charter))")
-        # tied top term: --steps and --file STEPS.md format tied leaders instead of (None)
-        for flag in (("--steps",), ("--file", "STEPS.md")):
+        # tied top term: --steps and --into STEPS.md format tied leaders instead of (None)
+        for flag in (("--steps",), ("--into", "STEPS.md")):
             with self.subTest(flag=flag):
                 self.assertEqual(
                     self.refused("post", "game", *flag, "--to", "@mac-web", "--title", "t",

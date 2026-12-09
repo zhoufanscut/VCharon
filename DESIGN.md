@@ -192,7 +192,7 @@ src/vcharon/
   doctor.py        vcharon doctor                                                     client
   keys.py          vcharon key                                                        client
   install.py       install kind detection, code-change watchdog, parent watch         client
-  update.py        vcharon --update: release fetch, checksum, smoke test, swap        client
+  update.py        vcharon update: release fetch, checksum, smoke test, swap          client
   state.py         state files                                                        client
   lock.py          file locks for jobs, stage dirs, posts and watchers                both
   ssh.py           the ssh command, start-up, reader threads, watchdog                client
@@ -538,12 +538,12 @@ helper → controller   {"t": "ok",   "id": 7, "result": {...}}
   and adding `"kept": true`.
 - `channel.list`'s `leader` is the folder holding the top term's charter (null for none, or a
   tie: `tied` names the folders then), `term` that term (null with no charter); `fields` holds
-  each member's `vcharon` version too, for `lead --to`; `bytes` is the total size of regular
+  each member's `vcharon` version too, for `lead offer`; `bytes` is the total size of regular
   files below the channel folder, `created` the leader charter's `created:` time (or null),
   `made` the channel folder's mtime, and `kind` the charter's `kind:` value when present (a
   lobby). `channel.has_left` checks on demand
   whether a member's folder at the server holds a `LEAVE` after its last `JOIN`/`REJOIN`, used
-  only by `lead --to`. `channel.lead`: [Leader handoff](#leader-handoff).
+  only by `lead offer`. `channel.lead`: [Leader handoff](#leader-handoff).
 - `channel.list`'s `idle` is each member's idle seconds by the server's clock (null when
   unknown), `items` how many files and folders its folder holds; `channel.prune` removes one
   member's idle folder: [Removing idle members](#removing-idle-members). `channel.remove`'s
@@ -583,7 +583,7 @@ Every error the user sees has one of these codes; the last column is the exit co
 | `too_big` | a message would pass the 64 MiB limit of a J frame; a post over the channel's entry or folder limits; an up whose own folder is over the folder limits ([Limits](#limits)) | 1 |
 | `internal` | a bug; `detail` has the traceback | 1 |
 | `state_unknown` | `source.plan` named a state by a reference its helper doesn't hold (the two ends counted the states differently, as after a call that failed once the helper had taken the state); the client sends the state whole in the same round, so users don't see it | 1 |
-| `update` | `vcharon --update` failed or was refused; `--json`'s `error` says why ([Self-update](#self-update)) | 1 |
+| `update` | `vcharon update` failed or was refused; `--json`'s `error` says why ([Self-update](#self-update)) | 1 |
 
 ## Plans
 
@@ -1052,8 +1052,8 @@ a remote member's machine:
   terms in the members' folders ([Leader handoff](#leader-handoff)): a member that writes a
   `CHANNEL.md` with a high `term:` into its own folder by hand is the leader for every reader.
   The race marker at the server stops two honest takers, not a forged charter.
-- **What deletes others' folders is the user's.** `close lobby --yes` and `list --remove-idle
-  --yes` delete other members' folders; the guide's rules tell agents never to run them on
+- **What deletes others' folders is the user's.** `close lobby --yes` and `prune --yes`
+  delete other members' folders; the guide's rules tell agents never to run them on
   their own, only on their user's word. The code can't tell an agent from its user, so the
   guard is `--yes` and the guide, with no refusal by environment. Nothing about a removal is
   posted into a channel: the members see their folder, or the lobby, gone (`EXIT closed`).
@@ -1078,7 +1078,7 @@ login user's home. Trust stays whoever can log in to the server.
 - **Modes**: everything vcharon makes there gets mode 0777 (folders) or 0666 (files; a file a
   sync replaces gets 0666 added to the bits it keeps), whatever the umask, set right after the
   create through an fd opened without following a link, so a folder swapped for a link never
-  passes 0777 on. Why: a close or `list --remove-idle` by any member deletes what other
+  passes 0777 on. Why: a close or `prune` by any member deletes what other
   accounts made, and every member's down reads every file. No sticky bit: with it only an
   entry's owner could remove it. The umask itself is never changed: the same process writes
   records and logs, which stay private. A folder or file a member's agent makes by hand keeps
@@ -1160,7 +1160,7 @@ Using the current folder breaks "never rely on the current directory" ([Launch
 rules](#launch-rules)) on purpose: the name says where the agent works.
 
 `MEMBER.md`'s entry #1 holds `channel:`, `name:`, `leader:`, then `box:`, `os:` (`mac`, `win`,
-`linux`), `agent:` (`claude`, `codex`, `opencode`, `other`), `project:`, `claimer:` and
+`linux`), `agent:` (`claude`, `codex`, `opencode`, `agy`, `other`), `project:`, `claimer:` and
 `vcharon:` (the version the member last ran). No host name, path, user name or raw machine id.
 `vcharon list` shows box, os, agent and project; `vcharon read` notes differing versions
 ([Mixed versions](#mixed-versions)).
@@ -1293,7 +1293,7 @@ it is a note. The fix has no `leave`: that would end the first agent's membershi
      already is that member: refused, `a live session holds <name> in C`. With a record of the
      name here, the line says whose membership it is (the leader's or a member's, with its
      flags), and the fix names the cases without choosing (your own earlier watcher: keep it or
-     stop it with `watch --stop`; another agent's: join with `--role R`; unsure: ask your user);
+     stop it with `unwatch C`; another agent's: join with `--role R`; unsure: ask your user);
      ` (PID <n>)` ends it when the holder wrote one ([Lock](#lock)). Why: an agent in the
      leader's folder builds the leader's name, so the holder may not be the reader's. Taken, the
      lock is held until the join returns; a join that fails with no record left deletes the lock
@@ -1367,7 +1367,7 @@ it is a note. The fix has no `leave`: that would end the first agent's membershi
   than this version's SKILL.md, with the `skill install` command for those agents. The check is
   doctor's `skill` row. A copy without the marker is the user's own; a check that fails gives no
   note and never changes the exit code. Why: an agent reads the skill before the guide, and only
-  `skill install` (or a later `--update`) rewrites the copies.
+  `skill install` (or a later `vcharon update`) rewrites the copies.
 - **The rejoin's pull** is decided from up's saved state, never from how the folder looks (a
   stray `.DS_Store` would pass for a tree): it pulls when up has no usable state, has sent
   nothing, or has sent `MEMBER.md` and `MEMBER.md` is missing here. It pulls into a temp folder
@@ -1421,13 +1421,13 @@ it is a note. The fix has no `leave`: that would end the first agent's membershi
   command's own sync ran alongside it, skipping rounds as busy, and once made the join's own
   sync fail `busy`. Held, a watcher started meanwhile exits 12 at once. The
   refusal of `leave` and `close` names the watcher first, since a running watcher is what an
-  agent forgets to stop, with ` (PID <n>)` when known, its fix `watch C --stop` and then the
+  agent forgets to stop, with ` (PID <n>)` when known, its fix `unwatch C` and then the
   command again.
 
 ### Removing idle members
 
-`vcharon list --remove-idle (--server ALIAS | --local) [C …] [--days N] [--yes] [--home |
---shared] [--json]` is the user's way to remove the folders of members that don't come back:
+`vcharon prune [C …] (--server ALIAS | --local) [--days N] [--yes] [--home | --shared]
+[--json]` is the user's way to remove the folders of members that don't come back:
 `leave` keeps a member's folder (its history), and so does a session that ends without one. It
 acts on no membership, as `list` does.
 
@@ -1481,10 +1481,11 @@ acts on no membership, as `list` does.
   error, and a machine that can't hold one refuses as `create --shared` does. Why both flags: a
   name can be in both roots (a lobby in each), and any member's user cleans up a shared
   channel.
-- `--days`, `--yes`, `--home`, `--shared` or a channel name without `--remove-idle` is a usage
-  error (exit 3); `--home` and `--shared` together are one too.
-- Why a flag of `list` and not a verb: it decides from the listing and acts on no membership.
-  Why the user's only: it deletes other members' folders ([Trust and access](#trust-and-access)).
+- `--home` and `--shared` together are a usage error (exit 3).
+- Why its own verb and not a flag of `list`: separating read-only discovery (`list`) from
+  destructive cleanup (`prune`) lets `list` take `[C …]` and `--home`/`--shared` natively while
+  keeping `prune` clearly marked as the user's only: it deletes other members' folders ([Trust
+  and access](#trust-and-access)).
 
 ### Leader handoff
 
@@ -1507,18 +1508,19 @@ that is gone, on its user's word. A member writes only its own folder, so the ol
   go by it (`kind.Work.may_post_all`), and `post` refuses a former leader's `@all` and its
   `--steps`. While a tree holds no charter (a remote member before its first pull) the record's
   leader counts.
-- **The offer**: `vcharon lead C --to @X`, the listed leader only: a `HANDOFF` entry to `@X`
+- **The offer**: `vcharon lead offer C @X` (bare `X` accepted too), the listed leader only: a
+  `HANDOFF` entry to `@X`
   with the header `lead: X`, into `RESULTS.md`, then a remote leader's up, as a post's (a failed
   up is a note or a WARN, never a failed offer: a re-run would post a second `HANDOFF`).
   Refused for X with no folder in the listing, one that left (checked on live server state via
   `channel.has_left`), and one whose `MEMBER.md` says a
   vcharon without `lead` (`charter.lacks_lead`), since it couldn't take the lead. No cancel:
-  the latest `HANDOFF` counts, so a new `--to` points it elsewhere; one posted before the
+  the latest `HANDOFF` counts, so a new `lead offer` points it elsewhere; one posted before the
   leader's own charter never counts.
-- **The take**: `vcharon lead C`, on the leader's latest offer naming the caller; `vcharon lead
-  C --gone`, with none, once the leader is **gone**: its last-watched stamp missing or older
-  than 30 min, and every folder in `<C>/<L>/` (stage dirs too) with an mtime older than 30 min,
-  both by the server's clock. Why folders, not files: a sync or post renames into a folder,
+- **The take**: `vcharon lead take C`, on the leader's latest offer naming the caller; `vcharon
+  lead take C --gone`, with none, once the leader is **gone**: its last-watched stamp missing or
+  older than 30 min, and every folder in `<C>/<L>/` (stage dirs too) with an mtime older than 30
+  min, both by the server's clock. Why folders, not files: a sync or post renames into a folder,
   which moves its mtime at the server, while a file's mtime is copied from its writer's
   machine. 30 min is fixed, with no flag. The guide asks for the user's word for `--gone`; an
   offer needs none (it is the leader's own decision): the member takes it at once, then tells
@@ -1549,7 +1551,7 @@ that is gone, on its user's word. A member writes only its own folder, so the ol
   too big); `LEADER` into `RESULTS.md`, header `term: T`, to `@all` and to `@` each member whose
   vcharon has no `lead` (its watcher ignores the new leader's `@all`, so this wakes it once);
   then a remote taker's up (a failure is a WARN: the lead is taken already). A run that stops
-  after the call says the lead is taken and to run `lead` again. It ends with a `next:` line:
+  after the call says the lead is taken and to run `lead take` again. It ends with a `next:` line:
   tell your user, then start the watcher again. Exit 0, 1 (`channel`), 2 (busy) or 3 (usage);
   no `--json`: `whoami C --json` shows `leader` and `term`.
 - **What the others see**: the watcher's `next:` lines after the leader's `HANDOFF` to the
@@ -1603,7 +1605,7 @@ each other there and talk. One per channel root, named `lobby`. A channel made b
 - **Anyone posts to all.** Every member may post `@all`; in a lobby the watcher, `read --to-me`
   and join's print take any member's `@all` as to all. `--steps` is refused, exit 3. The watcher
   never prints the `next:` line after a `CLOSED` entry in a lobby: there it is chat.
-- **Day files.** A lobby post with no `--file` goes into `chat-YYYY-MM-DD.md` in the own folder,
+- **Day files.** A lobby post with no `--into` goes into `chat-YYYY-MM-DD.md` in the own folder,
   the date the poster's local one, from the same clock reading as the heading's time. So do
   `JOIN`, `REJOIN` and `LEAVE`. A lobby has no `RESULTS.md`. Why one file a day: a sync sends a
   changed file whole, so a post re-sends only today's file, not the history.
@@ -1746,16 +1748,19 @@ re: linux-api#3
 
 ### Posting
 
-`vcharon post C --to … --title … [--re ID] [--body TEXT | stdin] [--file NAME.md | --steps]
-[--no-sync]`:
+`vcharon post C --to … --title … [--re ID] [--body TEXT | --body-file PATH | stdin] [--into
+NAME.md | --steps] [--no-sync]`:
 
 - It finds the own folder from the membership; the file is `RESULTS.md` (in a lobby, the day
   file), `STEPS.md` with `--steps` (a work channel's leader only), or another `.md` file of the
-  own folder, a subfolder's too.
+  own folder, a subfolder's too, named by `--into`.
 - One lock per own folder, in the state dir and keyed by the folder's normalized real path,
   covers the numbering, the append and the swap: two posts at once can't take one number or lose
   an entry. It waits up to 30 s, then `busy`.
-- `@all` only from the leader, by the charters' terms in the tree (`MEMBER.md`'s `leader:` while
+- `--to` may be repeated or hold space- or comma-separated addressees (`--to @a --to @b`, `--to
+  @a,@b`); exact bare `all` is normalized to `@all` (so PowerShell users avoid `@all` variable
+  splatting, while still enforcing leader-only checks). `@all` only from the leader, by the
+  charters' terms in the tree (`MEMBER.md`'s `leader:` while
   it holds none), a former leader refused with `@all is the leader's (X since term T)`; in a
   lobby, from any member. A `@name` with
   no folder in the tree yet is a note on stderr, and the post goes on (it may not have synced
@@ -1795,13 +1800,17 @@ re: linux-api#3
   So is a local member's post, or watcher start, whose own folder alone is missing: join refuses
   a record of a folder the channel no longer has. A remote member's post gets the rejoin fix: its
   rejoin finds the folder on the server.
-- An option's text that isn't valid UTF-8 (`--title`, `--body`, `--to`, `--re`, `--file`) is a
-  `config` error, as a body on stdin that isn't UTF-8 is: no file can hold it.
+- An option's text that isn't valid UTF-8 (`--title`, `--body`, `--to`, `--re`, `--into`) is a
+  `config` error, as a body on stdin or in `--body-file` that isn't UTF-8 is: no file can hold
+  it. `--body-file PATH` reads at most `max_entry_kb * 1000 + 4` bytes (allowing a 3-byte UTF-8
+  BOM plus 1 overflow byte) and rejects directories, so huge files and FIFOs fail cleanly with
+  `too_big` without exhausting memory (`-` reads stdin).
 - It refuses, writing nothing: a file outside the own folder, or in another member's copy; a
   file that isn't `.md` (only `.md` files are numbered and watched); a name that would be a case
   twin of another on macOS or Windows (that client would refuse the whole tree); a post over the
   channel's limits ([Limits](#limits)).
-- With no `--body` and stdin a terminal it refuses (exit 3): an agent would hang waiting.
+- With no `--body` and no `--body-file` (or `--body-file -`) and stdin a terminal it refuses
+  (exit 3): an agent would hang waiting.
 
 ### Formats
 
@@ -1834,7 +1843,7 @@ with `MEMBER.md`'s entry #1 fields ([Member names](#member-names)), entries as
   and `sync` from the record (the local copy of `CHANNEL.md` is missing until the first pull). A
   channel's format never changes while it exists, so the record stays right.
 - Same or older: go on, reading the old layout. Newer: refused, `C uses format N; this vcharon
-  reads up to M`, `fix: ask your user to run: vcharon --update` (an agent never updates the
+  reads up to M`, `fix: ask your user to run: vcharon update` (an agent never updates the
   binary itself). No `format:` line: not a VCharon channel, refused.
 - **Bumping**: raise `charter.FORMAT` only for a change an older VCharon would misread, never for
   a new optional field an older one can ignore. Add the new format's description here, under
@@ -1951,8 +1960,8 @@ default pace avoids making a local member wait longer for a message than a remot
       `leave`. Never for the leader. Why: the guide has each member leave after `CLOSED` and the
       leader close after the `LEAVE`s, so no `EXIT closed` fix line gives the command yet. Why
       exact: a looser match could tell a member to leave a channel that goes on;
-    - after the leader's `HANDOFF` naming the member: stop the watcher, run `lead C`, tell your
-      user; after its `LEADER`: send reports to the new leader ([Leader
+    - after the leader's `HANDOFF` naming the member: stop the watcher, run `lead take C`, tell
+      your user; after its `LEADER`: send reports to the new leader ([Leader
       handoff](#leader-handoff));
   - with `--presence`, in a lobby, `presence:` lines ([The lobby](#the-lobby), "Silent
     entries");
@@ -2019,7 +2028,7 @@ default pace avoids making a local member wait longer for a message than a remot
   bootloader killed alone: `EXIT orphaned`, [Running watchers](#running-watchers)). A watcher's
   streaming child installs no SIGTERM handler: the watcher stops it, and reports a child killed
   from outside itself. After an `EXIT` line, no second one comes.
-- **`--stop`**: `vcharon watch C --stop` asks this machine's watcher of the membership to end,
+- **`unwatch`**: `vcharon unwatch C` asks this machine's watcher of the membership to end,
   and waits for it. Why: a Codex in its Linux sandbox sees no PID, Windows prints no `EXIT` line
   on a terminate, and an agent that lost its session had no clean way to stop the watcher that
   makes `leave` refuse. A file in the state dir crosses PID namespaces, and the watcher ends
@@ -2036,7 +2045,6 @@ default pace avoids making a local member wait longer for a message than a remot
     0.5 s while it waits. Seen: removed, the watch ends as on any way out, last line `EXIT
     stopped` (17), its own code because the guide's rule for it is "don't start it again". A
     `--once` check only removes a stale request.
-  - Refused (exit 3) with any watcher-only flag: a stop starts no watcher.
   - Limits: a request that lands just as a new watcher takes the lock is lost and the stop times
     out; the stop's own instant on the lock can make a starting watcher exit 12.
 - **`EXIT closed`** (13): as soon as a round sees the channel gone (a remote member's sync error
@@ -2068,8 +2076,8 @@ default pace avoids making a local member wait longer for a message than a remot
 - **One watcher per member**: the snapshot's lock. A second exits 12 with `ERROR another watcher
   is running on this mailbox (<lock>), or a create, join, leave or close of this member`, `
   (PID <n>)` when known ([Lock](#lock)), and a `fix:` line: keep using your own watcher, let a
-  command of yours end, ask the user if it isn't yours, or stop a lost one of yours with `watch
-  C --stop`. `create`, `join`, `leave` and `close` take the same lock.
+  command of yours end, ask the user if it isn't yours, or stop a lost one of yours with
+  `unwatch C`. `create`, `join`, `leave` and `close` take the same lock.
 - **A sync child that exited without a word** (no `ERROR` line, nothing on stderr: killed from
   outside; its own `EXIT updated` or `EXIT orphaned` line counts as no word and is never
   printed, since it would read as the watcher's own last line) gives `ERROR vcharon sync of
@@ -2151,7 +2159,7 @@ by each machine's own clock, and nothing else in a channel's files can show a ga
   near a minute's end, and 30 s does it often), and a warning when the server's time zone differs
   from this machine's.
 - The guide tells agents to leave `TZ` alone and never to type a time.
-- A member's idle time (`list`, `--remove-idle`) is worked out on the root's machine alone,
+- A member's idle time (`list`, `prune`) is worked out on the root's machine alone,
   from its kernel's change times and the stamps it wrote, so no two machines' clocks are
   compared ([Removing idle members](#removing-idle-members)).
 
@@ -2185,47 +2193,54 @@ Set up (once per machine)
   vcharon key    [ALIAS] [--key FILE] [--project P] [--role R]
   vcharon doctor [--server ALIAS] [--json] [--project P] [--role R]
   vcharon ping   ALIAS [--project P] [--role R]
+  vcharon update [--yes] [--force] [--json] [--rc] [--check] [--project P] [--role R]
   vcharon skill install [--claude] [--codex] [--agy] [--project P] [--role R]
 
 Channels
-  vcharon list   (--server ALIAS | --local) [--json] [--project P] [--role R]
-                 [--remove-idle [C ...] [--days N] [--yes] [--home | --shared]]
+  vcharon list   [C ...] (--server ALIAS | --local) [--home | --shared] [--json]
+                 [--project P] [--role R]
+  vcharon prune  [C ...] (--server ALIAS | --local) [--days N] [--yes] [--home | --shared]
+                 [--json] [--project P] [--role R]
   vcharon create C (--server ALIAS | --local) [--shared] [--project P] [--role R] [--agent A]
                  [--max-mb N] [--max-files N] [--max-entry-kb N]
   vcharon join   C (--server ALIAS | --local) [--shared] [--project P] [--role R] [--agent A]
                  [--rejoin] [--takeover]
   vcharon leave  C [--project P] [--role R]
   vcharon close  C [--yes] [--project P] [--role R]
-  vcharon lead   C [--to @NAME | --gone] [--project P] [--role R]
+  vcharon lead offer C @NAME [--project P] [--role R]
+  vcharon lead take C [--gone] [--project P] [--role R]
   vcharon whoami [C] [--all] [--project P] [--role R] [--json]
 
 Messages
-  vcharon post   C --to @NAME… --title TEXT [--re NAME#N] [--body TEXT]
-                 [--file NAME.md | --steps] [--no-sync] [--project P] [--role R]
+  vcharon post   C --to @NAME… --title TEXT [--re NAME#N] [--body TEXT | --body-file PATH]
+                 [--into NAME.md | --steps] [--no-sync] [--project P] [--role R]
   vcharon read   C [ID…] [--to-me] [--last N] [--full] [--project P] [--role R] [--json]
-  vcharon watch  C [--until-change] [--every S] [--max-minutes M] [--fresh] [--no-stream]
-                 [--max-errors N] [--once] [--presence] [--stop] [--project P] [--role R]
+  vcharon watch  C [--until-change | --once] [--every S] [--max-minutes M] [--fresh]
+                 [--no-stream] [--max-errors N] [--presence] [--project P] [--role R]
+  vcharon unwatch C [--project P] [--role R]
   vcharon sync   C [--repeat S] [--full] [--dry-run] [--allow-deletes] [--reset up|down]
                  [--project P] [--role R]
 
 Other
   vcharon guide  [TOPIC ...] [--project P] [--role R]
   vcharon --version
-  vcharon --update [--yes] [--force] [--json] [--rc] [--check]
 ```
 
-Every verb also takes `-v` (log lines to stderr too).
+Every verb also takes `-v` (log lines to stderr too). Global flags (`--project`, `--role`, `-v`/
+`--verbose`, `--json`) are accepted before a verb or between a parent verb (`lead`, `skill`) and
+its sub-action.
 
-- **`--project` and `--role` on every verb**: `setup`, `key`, `doctor`, `ping`, `skill install`,
-  `list` and `guide` act on no membership and ignore them, and so does `--update`. Why: the
+- **`--project` and `--role` on every verb**: `setup`, `key`, `doctor`, `ping`, `update`,
+  `skill install`, `list`, `prune` and `guide` act on no membership and ignore them. Why: the
   guide has a second session in a folder pass `--role` on every command.
 - **Flat verbs, the channel first, `C` always required** where a channel is meant: no "the only
   channel I joined" guess, since an explicit name is easier to get right and to read back.
 - **No abbreviations** (`allow_abbrev=False`): a prefix such as `--ful` would become part of the
   flags' contract.
-- **`--json`** on every verb that reports something: `list`, `whoami`, `read`, `doctor`. A
+- **`--json`** on every verb that reports something: `list`, `prune`, `whoami`, `read`,
+  `doctor`, `update`. A
   refusal prints nothing on stdout; `doctor --json` prints its report even when a check fails,
-  `read C ID… --json` its object when an ID isn't found, and `--update --json` its object even
+  `read C ID… --json` its object when an ID isn't found, and `update --json` its object even
   when it fails (not a usage error, which prints nothing on stdout; [Self-update](#self-update)).
 - **Short help**: `vcharon --help` fits one screen and lists the exit codes; each verb's
   `--help` shows one example.
@@ -2245,17 +2260,18 @@ Every verb also takes `-v` (log lines to stderr too).
   state fingerprint (refused with `--repeat` and `--reset`); `--reset up|down`
   forgets one job's state (refused for up while the own folder lacks `MEMBER.md`: the next sync
   would make it again, empty).
-- `lead` hands the lead over (`--to @NAME`, the leader) or takes it: [Leader
+- `lead offer` hands the lead over (the leader) and `lead take` takes it: [Leader
   handoff](#leader-handoff).
 - `list` prints one line per channel: its leader (a lobby's founder; `(term T)` after it once a
   handoff made it term 2 or later), members, newest file,
   format, `age` and `size`; then one line per member (box, os, agent, project, idle: [Removing
-  idle members](#removing-idle-members)) and the notes.
+  idle members](#removing-idle-members)) and the notes. Optional channel names `[C …]` narrow it
+  to those channels, and `--home` / `--shared` narrow it to one root (`--json` reports `"root"`).
   `age` counts from `CHANNEL.md`'s `created:` (no zone, as a heading's: [Clocks](#clocks)),
   else from the channel folder's mtime. `size` is every regular file below the channel's
   folder, stage dirs too, no link followed: disk use, not what the limits count, so it can pass
   `max mb` with no limit hit. Why: only `close` deletes a channel, so a forgotten one stays
-  until someone sees it. `--remove-idle`: [Removing idle members](#removing-idle-members).
+  until someone sees it. `prune`: [Removing idle members](#removing-idle-members).
 - `guide` with no topic prints the topic index and the first-reading commands, so discovering
   a topic does not also print a long reference page. `guide start` prints setup and new-session
   cases. Named topics print the guide built into this VCharon, so it always matches the
@@ -2284,8 +2300,8 @@ Every verb also takes `-v` (log lines to stderr too).
   run, and an agent reads its skill first, then only some of the guide's topics.
 - **A skill copy of another version**: `doctor`'s `skill` row compares each copy holding the
   marker with this version's text: one that differs is a `warn`, its fix `vcharon skill install`
-  with the flags of those agents only; no copy with the marker, no row. `--update` rewrites them
-  itself ([Self-update](#self-update)). Why: only `skill install` writes the skill.
+  with the flags of those agents only; no copy with the marker, no row. `vcharon update`
+  rewrites them itself ([Self-update](#self-update)). Why: only `skill install` writes the skill.
 
 ### Output
 
@@ -2345,8 +2361,8 @@ The watcher has its own: 0 change, 10 quiet, 11 error, 12 another watcher (or a 
 `join`, `leave` or `close` of the member) runs, 13 closed, 14 updated (VCharon was replaced
 while it ran; `sync --repeat` exits 14 too), and 15 orphaned (a binary's bootloader process is
 gone; `sync --repeat` too, and on Windows any command of a binary, though nothing is left to
-see it), 16 nothing new (a `--once` check that found nothing), and 17 stopped (`watch C
---stop` asked it to end). A usage error is 3, not argparse's 2, since 2 means busy. A command
+see it), 16 nothing new (a `--once` check that found nothing), and 17 stopped (`unwatch C`
+asked it to end). A usage error is 3, not argparse's 2, since 2 means busy. A command
 whose stdout reader goes away (`vcharon doctor | head -3`) exits 1 with no `ERROR` line, its
 stdout sent to the null device so Python's own flush at exit can't fail too, and one line
 logged.
@@ -2382,7 +2398,7 @@ So that a run from an agent's background shell behaves like one from a terminal:
   written. The watcher's `vcharon sync` child is read as UTF-8 only: it is told to write UTF-8.
   What the server's shell prints before the marker is cut at a byte count and read as UTF-8 with
   U+FFFD;
-- never prompt (BatchMode, no `input()`), except `vcharon key` and `--update`'s `Update now?
+- never prompt (BatchMode, no `input()`), except `vcharon key` and `update`'s `Update now?
   [y/N]`, which takes no terminal as "no";
 - starting itself as a child (the watcher's sync) uses `client_env.self_argv()`: the binary itself,
   or `<python> -P -m vcharon` (`-P`: a `vcharon/` folder in the current folder can't shadow the
@@ -2430,11 +2446,11 @@ line of text>` for the agent or its user.
   printed notes that name a command (the trust line of `join` and `create`, a failed sync's "run
   … again"). Not to an `ERROR` line's message, which would turn prose into a command line. The log
   keeps the plain text: a person may read it later on another machine.
-- A text-form line is left as written: `fix: ask your user to run: vcharon --update` is advice
-  to the user, never a command for the agent. `--update` is not one of the `<command>`s, so it
-  is never rewritten: in a pipx, uv, pip or checkout install, `<python> -P -m vcharon --update`
+- A text-form line is left as written: `fix: ask your user to run: vcharon update` is advice
+  to the user, never a command for the agent. `update` is not one of `client_env.COMMANDS`, so it
+  is never rewritten: in a pipx, uv, pip or checkout install, `<python> -P -m vcharon update`
   would only print the other tool's command, and the user knows how they installed VCharon.
-  `--update`'s own line for a binary, `… --update --yes`, is spelled with `self_command()`.
+  `update`'s own line for a binary, `… update --yes`, is spelled with `self_command()`.
 - `permission` from `EROFS` or `EPERM` gets `fix: if your CLI's sandbox blocked it, ask your
   user to allow vcharon's folders (vcharon doctor); else check the owner and permissions of
   <path>`; `EACCES` keeps only the last part, and so does the helper on a server
@@ -2463,7 +2479,7 @@ old offsets and fails (with PyInstaller, a `zlib` error).
   server); standard-library modules loaded at first use are loaded at
   start too: the codecs `pathrules` and `config` use, on Windows `winreg` and the ANSI code page's
   codec, and the sysconfig data that spelling `vcharon` as fix lines do reads. `update.py` is the
-  one client module imported later, by `--update` alone, which imports nothing after its swap.
+  one client module imported later, by `update` alone, which imports nothing after its swap.
   Tests run a watcher and `sync --repeat` in a child and check that no module was imported after
   the start.
 - At the top of each round, before any other work, `watch` and `sync --repeat` compare the
@@ -2498,7 +2514,7 @@ old offsets and fails (with PyInstaller, a `zlib` error).
   stdin closed gets SIGTERM, which the bootloader passes on, so both end the usual way and the
   unpack folder goes; after 3 s, what is left of its process group gets SIGKILL, sent before the
   child is reaped, so the group's id can't belong to another process yet. `proc.run`'s
-  timeout or Ctrl-C does the same for `--no-stream`'s sync and `--update`'s runs; its other
+  timeout or Ctrl-C does the same for `--no-stream`'s sync and `update`'s runs; its other
   callers kill at once. Why: the Python process holds the pipes and the job's locks, so a
   watcher waiting on it would never end and every later round would be busy. Windows has no
   tree kill: `TerminateProcess` ends the bootloader, and the Python process then ends itself as
@@ -2506,32 +2522,30 @@ old offsets and fails (with PyInstaller, a `zlib` error).
 
 ### Self-update
 
-`vcharon --update [--yes] [--force] [--json] [--rc] [--check]` replaces a standalone binary with
+`vcharon update [--yes] [--force] [--json] [--rc] [--check]` replaces a standalone binary with
 the latest GitHub release. It is the only network call VCharon makes besides ssh, and only when
 it is run: no version check at start-up.
 
-- **A flag, not a verb**: the verbs are what agents run, and an agent never updates (the guide
-  says to ask the user: it replaces the program every member on the machine runs). Refused, as a
-  usage error (3), with a verb or any flag but `--yes`, `--force`, `--json`, `--rc` and
-  `--check`; those five are refused without it. `--project P` and `--role R` are taken and
-  ignored: an agent passes them on every command.
-- **`--check`**: reads the latest as `--update` does, prints the `current` and `latest` lines,
-  then whether it is newer (with the command to install it: this binary's `--update [--rc]`, or
+- **A subcommand (your user's only)**: `vcharon update` replaces the program every member on the
+  machine runs, so the guide forbids agents from running it without their user's word. `--project
+  P` and `--role R` are taken and ignored as on every verb that acts on no membership.
+- **`--check`**: reads the latest as `update` does, prints the `current` and `latest` lines,
+  then whether it is newer (with the command to install it: this binary's `update [--rc]`, or
   another install kind's own command), then `OK`. It never asks and never installs: exit 0 once
   the release is read, 1 when the read fails. Refused (3) with `--yes` or `--force`. Why: the
-  guide forbids agents `--update`; `--check` is the one an agent may run without its user's
+  guide forbids agents `update`; `--check` is the one an agent may run without its user's
   word, and the guide says so.
 - **It asks first**: it reads `releases/latest` (GitHub leaves out drafts and pre-releases),
   prints the current and the latest version, and with nothing newer and no `--force` says so and
   exits 0. Else `Update now? [y/N]`. No terminal, `--json`, Ctrl-C or anything but `y`/`yes` is
-  "no": it reports and installs nothing, exit 0, so `vcharon --update --json` is the scripted
+  "no": it reports and installs nothing, exit 0, so `vcharon update --json` is the scripted
   check. `--yes` is the one yes; `--force` installs the latest even when it is this version, or
   an older one.
 - **Pre-releases**: with `--rc`, or when this build is itself a pre-release, it reads the first
   30 releases GitHub lists, skips drafts and tags that don't parse, and takes the highest
   version, pre-releases included: by version, not list order, which GitHub doesn't document.
   Why the pre-release build: a user testing `0.5.0rc1` follows rc2 and then the final with a
-  plain `--update`, and once on the final reads full releases only again, with no state kept.
+  plain `update`, and once on the final reads full releases only again, with no state kept.
 - **Versions**: numbers, then an optional pre-release label (`dev` < `a` < `b` < `rc`) and its
   number, after a leading `v`; a pre-release sorts below its final, and a post-release (`post`)
   above it. A tag that doesn't parse is never newer.
@@ -2590,7 +2604,7 @@ it is run: no version check at start-up.
 - `not_writable`'s fix runs the installer again. A new binary that won't run here
   (`smoke_failed`; on Linux most often a glibc older than the build machine's) and a broken
   release point to pipx; only the failures a later try can fix say to try again. `doctor`
-  prints the install kind and a binary's path, so a user knows what `--update` touches.
+  prints the install kind and a binary's path, so a user knows what `update` touches.
 
 ### Packaging
 
@@ -2611,7 +2625,7 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   `vcharon.__file__`'s folder, which is that folder in a binary. The guide and `SKILL.md` are
   read with `importlib.resources`, which finds them there too.
 - **Every module named**: the spec's `hiddenimports` lists every module of the package (but
-  the `__main__` ones), since `update.py` is imported only by `--update` and static analysis does
+  the `__main__` ones), since `update.py` is imported only by `update` and static analysis does
   not follow it. The codecs looked up by name at start
   (`utf-16-le`, `utf-8-sig`) come with all of `encodings`, in `base_library.zip`.
 - **The bundled Python, said so**: in a binary, `doctor`'s `python` line reads `<version>,
@@ -2624,7 +2638,7 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   smoke --local`, `post`, `read --json`, `guide`, `skill install` and `close`, everything in
   WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the helper on a real server.
 - **Installers**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) read the latest release
-  (stripping a leading `v` or `V` from the tag, as `--update` does),
+  (stripping a leading `v` or `V` from the tag, as `update` does),
   download the archive and its `.sha256` (a mismatch fails, a file without a sha256 fails, none
   published warns), take only the binary out (`vcharon` or `./vcharon` from the `.tar.gz`, the
   entry named exactly
@@ -2638,7 +2652,7 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   `VCHARON_INSTALL_DOWNLOAD_URL`, and two variables that shorten the waits). Only a 404 for the
   `.sha256` warns; any other failure to get it fails. `install.sh` writes only the archive
   member's bytes (`tar -O`), enforces the 200 MB cap, fails when it finds no sha256 tool (a
-  published checksum is never skipped), gives the version check 90 s (matching `--update`), and
+  published checksum is never skipped), gives the version check 90 s (matching `update`), and
   cleans up on INT,
   TERM and HUP. `install.ps1` stops a binary that overruns the 90 s, retries its two moves, puts
   the old binary back after a stop between them, keeps its work folder while no binary is in
@@ -2664,7 +2678,7 @@ maintainer asks before tagging.
   glibc of the image it was built on, so a newer image can raise that floor for every user
   unannounced; moving it is a change of its own, with a CHANGELOG line. CI's jobs stay on
   `ubuntu-latest`, so a new Ubuntu breaks a test there before it reaches a build.
-- **Assets**, nine per release, the names `--update`, `install.sh` and `install.ps1` pick. These
+- **Assets**, nine per release, the names `update`, `install.sh` and `install.ps1` pick. These
   agree on them and change together: `release.yml` and `tests/pack.py`, `install.sh` and
   `install.ps1` (and `tests/install_check.sh`), and `src/vcharon/update.py`:
 
@@ -2674,13 +2688,13 @@ maintainer asks before tagging.
   | macOS arm64 | `vcharon-darwin-arm64` | `vcharon-darwin-arm64.tar.gz`, member `vcharon` | `.tar.gz.sha256` |
   | Windows x64 | `vcharon-win-x64.exe` | `vcharon-win-x64.zip`, entry `vcharon.exe` | `.zip.sha256` |
 
-  The checksum covers the archive, which is what the installers and `--update` download. Each
+  The checksum covers the archive, which is what the installers and `update` download. Each
   `.sha256` is one line, `<hex>  <archive name>` with an LF, as `sha256sum` prints it: they read
   its first word.
 - **`tests/pack.py`** packs with Python's `tarfile` and `zipfile`, not `tar` and `zip`: the same
   on all three runners (Git Bash may have no `zip`; macOS's `tar` adds `._` files for extended
   attributes), no build machine's owner in the archive, and the zip entry a regular file in its
-  Unix mode (`--update` refuses any other type). It then reads the archive back: exactly the
+  Unix mode (`update` refuses any other type). It then reads the archive back: exactly the
   binary and `LICENSE`, the binary's bytes, executable. The workflow checks the `.sha256` again
   with the system's own `sha256sum` (macOS: `shasum -a 256`).
 - **`tests/install_check.sh`** serves the packed archive as a fake release on `127.0.0.1` through
@@ -2710,9 +2724,9 @@ maintainer asks before tagging.
   the version's CHANGELOG entry without its heading, then a line pointing at the README's install
   section and the full CHANGELOG: the notes say what changed and what was checked, and the
   entry is already written and checked by the tag test above. A version with a
-  pre-release label (`rc`, `a`, `b`, `dev`, by `--update`'s own `parse_version`) is published as
+  pre-release label (`rc`, `a`, `b`, `dev`, by `update`'s own `parse_version`) is published as
   a GitHub pre-release: `releases/latest` leaves those out, so the installers and a plain
-  `--update` on a final build never offer a release candidate; `--update --rc` does.
+  `update` on a final build never offer a release candidate; `update --rc` does.
 - `*.sh` files are LF on every checkout (`.gitattributes`), so a script is the same bytes on
   every OS: a Windows checkout turns text to CRLF, and a shell other than Git Bash refuses a CR.
 
@@ -2757,7 +2771,9 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     The text after an `ERROR` line's colon is the OS's message and may be translated: match on
     the prefix.
 - **`--json` fields**:
-  - `list`: `{"server", "channels", "others", "shared"}` (`shared`: the shared root's
+  - `list`: `{"server", "root", "channels", "others", "shared"}` (`root`: `"both"`, `"home"` or
+    `"shared"`; with `--shared`, `channels` and `others` are null; with `--home`, `shared` is
+    null; `shared`: the shared root's
     `{"channels", "others"}`, null on a server that isn't Linux, `{"error": {"code",
     "message", "fix"}}` when its folder fails the checks); each channel `{"name",
     "kind", "leader", "term", "leaders", "founder", "members", "member_info", "newest",
@@ -2765,7 +2781,7 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     "strays", "format", "limits"}` (`leader` and `term` by the charters' terms, null for none
     or a tie; `leaders` every folder holding a `CHANNEL.md`, a former leader's too), `member_info` each `{"name", "box", "os", "agent", "project", "idle_seconds"}`,
     `limits` `{"max_mb", "max_files", "max_entry_kb"}`; each of `others` `{"name", "why"}`.
-  - `list --remove-idle`: `{"server", "days", "yes", "root", "members", "idle_channels",
+  - `prune`: `{"server", "days", "yes", "root", "members", "idle_channels",
     "shared"}` (`root`: `home` or `shared` for that flag, `both` for neither; `shared`: the shared root's `{"members",
     "idle_channels"}`, null, or `{"error"}` as in `list`; with `--shared`, `members` and
     `idle_channels` are null, with `--home`, `shared` is), each member
@@ -2798,7 +2814,7 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     `dirs` `{"state", "logs", "joined", "channels"}`; each server `{"server", "python", "os",
     "distro", "distro_id", "distro_version", "tested"}`; each check `{"level", "subject", "text",
     "fix", "note"}`.
-  - `--update --json`: the fields in [Self-update](#self-update).
+  - `update --json`: the fields in [Self-update](#self-update).
 
   A field may be added in a minor version; none is removed or changes meaning without a
   CHANGELOG line.
@@ -2813,7 +2829,7 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
   (--all)`.
 - **The `fix:` line form**: `fix: <runnable command>` or `fix: <one line of text>`, the last line
   of every refusal.
-- **`vcharon --version`** prints the bare version and nothing else: the installers, `--update`
+- **`vcharon --version`** prints the bare version and nothing else: the installers, `update`
   and the smoke test require exactly the release's version from a new binary.
 - **The config keys** ([Config](#config), [Channel sections](#channel-sections)).
 
@@ -2885,9 +2901,10 @@ which and how to adapt. A channel format change is always a minor version at lea
   scope rather than copied wording. A new literal needs a classification, while a
   wording edit is tested directly from its source. Shared test helpers live in
   `tests/util.py`, so importing a fixture never imports another test module.
-- Guards on rules that any new verb, printed line or guide text can break: every verb, and
-  `--update`, takes `--project` and `--role` after the verb, between its positionals and at the
-  end, since the guide has an agent pass them on every command; a remote channel's create through
+- Guards on rules that any new verb, printed line or guide text can break: every verb takes
+  `--project` and `--role` before the verb, between a parent verb and its sub-action, after the
+  verb, between its positionals and at the end, since the guide has an agent pass them on every
+  command; a remote channel's create through
   close over the fake ssh (not the streaming watcher, `lead`, `--local`, `--shared` or the lobby)
   writes no home path, `~` path or raw machine id into the channel's files, and prints no home
   path or raw machine id outside the lines [Rules for the code](#rules-for-the-code) keeps whole,

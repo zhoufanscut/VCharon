@@ -46,11 +46,11 @@ Lines; * marks the ones that count for --until-change:
   * to all: <id> — <title>  (<path>)
                                    a new entry, in the entries' own time order
       next: the leader closed the channel: don't start your watcher again, stop it if it
-          runs (vcharon watch C --stop <flags>), then run: vcharon leave C <flags>
+          runs (vcharon unwatch C <flags>), then run: vcharon leave C <flags>
                                    right after the leader's entry to @all titled CLOSED, for a
                                    member (never the leader); with the flags from its record
-      next: <leader> offers you the lead of C: stop your watcher if it runs (vcharon watch C
-          --stop <flags>), then run: vcharon lead C <flags> ; then tell your user
+      next: <leader> offers you the lead of C: stop your watcher if it runs (vcharon unwatch C
+          <flags>), then run: vcharon lead take C <flags> ; then tell your user
                                    right after the leader's HANDOFF to the member, whose lead:
                                    header names it
       next: <name> leads C now: send reports, DONE and requests to @<name>
@@ -102,7 +102,7 @@ Lines; * marks the ones that count for --until-change:
                                    (cli.py): start it again, which runs the new one;
                                    EXIT orphaned when a binary's bootloader process is gone
                                    (killed with SIGKILL): no one is left to read the watcher;
-                                   EXIT stopped when vcharon watch C --stop asked it to end
+                                   EXIT stopped when vcharon unwatch C asked it to end
                                    (stop.StopRequest): don't start it again
     EXIT interrupted               the last line after a Ctrl-C (exit 130) or, on POSIX, a
                                    SIGTERM (exit 143), once the sync child is stopped
@@ -143,7 +143,7 @@ round after its scan worked; a remote member's sync child, marked by channels.WA
 through its down plan. At most one metadata write every 30 s, best effort, and never a line
 here: whoami C shows the ages.
 
-vcharon watch C --stop (stop.ask_stop) writes a request file beside the snapshot's lock and
+vcharon unwatch C (stop.ask_stop) writes a request file beside the snapshot's lock and
 waits for the lock to come free. The watcher clears a stale one at its start, under the lock,
 and looks for one at the top of each round, after each round and every STOP_POLL s while it
 waits (between rounds; for its streaming child's next round or restart); it then removes it and
@@ -202,7 +202,7 @@ EXIT_CHANGE, EXIT_QUIET, EXIT_ERROR, EXIT_LOCKED, EXIT_CLOSED = 0, 10, 11, 12, 1
 # a --once check that found nothing new: not 10, whose rule is "start it again at once", which
 # would make a check between steps a loop
 EXIT_NOTHING = 16
-# vcharon watch C --stop asked it to end: not 130 or 143, so an agent can tell it from a stop
+# vcharon unwatch C asked it to end: not 130 or 143, so an agent can tell it from a stop
 # it didn't ask for, and its rule is "don't start it again"
 EXIT_STOPPED = 17
 EXIT_UPDATED = install.EXIT_UPDATED
@@ -221,8 +221,8 @@ _UNSET = object()
 # commands for this membership, as this box runs vcharon (Nexts). Stop first: leave refuses while
 # the watcher holds the member's lock, and a streaming watcher (a Monitor's) doesn't end on its own.
 CLOSED_NEXT = ("  next: the leader closed the channel: don't start your watcher again, stop it if "
-               "it runs (vcharon watch %s --stop %s), then run: vcharon leave %s %s")
-# The lines after the leader's offer of the lead to a member (vcharon lead C --to @<name>, the
+               "it runs (vcharon unwatch %s %s), then run: vcharon leave %s %s")
+# The lines after the leader's offer of the lead to a member (vcharon lead offer C @<name>, the
 # header lead: <name>) and after the taker's word to all once it leads (entries.LEADER_TITLE),
 # their titles matched whole and exact but for spaces around them: the offered member takes it
 # at once (its user's word isn't needed to take an offer; it tells its user after), with the
@@ -230,7 +230,7 @@ CLOSED_NEXT = ("  next: the leader closed the channel: don't start your watcher 
 # while it runs; each member is told where its reports go now, and a former leader that it
 # closes nothing now (Nexts)
 HANDOFF_NEXT = ("  next: %s offers you the lead of %s: stop your watcher if it runs (vcharon "
-                "watch %s --stop %s), then run: vcharon lead %s %s ; then tell your user")
+                "unwatch %s %s), then run: vcharon lead take %s %s ; then tell your user")
 LEADER_NEXT = "  next: %s leads %s now: send reports, DONE and requests to @%s"
 LEADER_NEXT_FORMER = "; you are a member now; only %s closes"
 # The titles of the entries join, a rejoin and leave post (in a lobby, to their poster only),
@@ -247,7 +247,7 @@ ONCE_BUSY_FIX = ("run vcharon watch %s --once %s again after your next step; 3 t
 LOCKED_FIX = ("the PID, if shown, holds the lock: this membership's watcher, or its create, join, "
               "leave or close. Your watcher you still see: keep using it. A command of yours: let "
               "it end. Not yours: ask your user. Your watcher you lost: stop it, then start "
-              "yours: vcharon watch %s --stop %s")
+              "yours: vcharon unwatch %s %s")
 
 
 def error_key(line):
@@ -866,7 +866,7 @@ class _Watch:
         leaves closes one round after the watcher first sees past it; the cap lets an entry that
         lags one round behind a higher-numbered day-file entry still be printed. A folder with
         a file that couldn't be read (unread) is skipped. Only day files count: a founder's
-        CHANNEL.md #2, or an old --file file, stays for good and would pin the low mark. Else a
+        CHANNEL.md #2, or an old --into file, stays for good and would pin the low mark. Else a
         member that joins after another's cleanup keeps every later number of that folder in
         its list for good."""
         low = {}
@@ -1084,7 +1084,7 @@ def _loop(w, every, sleep, step, timer, at_once, until_change, max_minutes, max_
     too). updated(): whether vcharon's code changed since the start (install.Watchdog),
     asked at the top of each round, before any other work: EXIT updated (DESIGN, "Running
     watchers"); orphaned(): whether a binary's bootloader parent is gone, asked next: EXIT
-    orphaned. stopped(): whether vcharon watch C --stop asked it to end (StopRequest.asked),
+    orphaned. stopped(): whether vcharon unwatch C asked it to end (StopRequest.asked),
     asked first at the top of each round and again after each round: EXIT stopped."""
     start = timer() if start is None else start
     errors = 0

@@ -652,8 +652,8 @@ class ListJsonTest(ChannelCase):
         self.assertEqual((code, err), (0, ""))
         [line] = out.splitlines()
         doc = json.loads(line)
-        self.assertEqual(sorted(doc), ["channels", "others", "server", "shared"])
-        self.assertEqual(doc["server"], "fake-dest")
+        self.assertEqual(sorted(doc), ["channels", "others", "root", "server", "shared"])
+        self.assertEqual((doc["server"], doc["root"]), ("fake-dest", "both"))
         # the shared root of the fake server (this box), empty here; none on macOS or Windows
         self.assertEqual(doc["shared"], {"channels": [], "others": []} if fsops.LINUX else None)
         [ch] = doc["channels"]
@@ -930,16 +930,17 @@ class FixRoundTripTest(ChannelCase):
 
     def test_the_help_examples_parse(self):
         parser = cli._parser()
-        for verb in client_env.COMMANDS:
-            if verb.startswith("--"):
-                continue
-            with self.subTest(verb=verb):
-                code, out, err = self.run_cli(verb, "--help")
+        targets = [(v,) for v in cli.COMMANDS]
+        targets += [("lead", "offer"), ("lead", "take"), ("skill", "install")]
+        for path in targets:
+            with self.subTest(verb=" ".join(path)):
+                code, out, err = self.run_cli(*path, "--help")
                 self.assertEqual((code, err), (0, ""))
                 [example] = [l for l in out.splitlines() if l.startswith("example: ")]
-                self.assertTrue(example.startswith("example: vcharon %s" % verb), example)
+                self.assertTrue(example.startswith("example: vcharon %s" % " ".join(path)),
+                                example)
                 [argv] = commands(example[len("example: "):])
-                self.assertEqual(argv[0], verb)
+                self.assertEqual(tuple(argv[:len(path)]), path)
                 parser.parse_args(argv)
 
 
@@ -1036,11 +1037,17 @@ HINT_VALUES = {
     ('channel_cmd/leave_cmd.py', '_leave_held', 0): ('game', FLAGS, 'game', FLAGS),
     ('channel_cmd/list_cmd.py', 'OWN_TEXT', 0): ('game', FLAGS),
     ('channel_cmd/list_cmd.py', 'REMOVE_NEXT', 0): ('--server dev --days 30 game',),
-    ('channel_cmd/list_cmd.py', 'run_list', 0): (),
     ('channels.py', 'OFFER_HINT', 0): ('laptop-ui', 'game', 'mac-web'),
     ('channels.py', '_take_marker', 0): ('game',),
     ('charter.py', 'RULES', 0): (),
+    ('cli.py', 'DOCTOR_SERVER_HINT', 0): ('dev',),
+    ('cli.py', 'LEAD_MIGRATION_HINT', 0): (),
+    ('cli.py', 'PING_ALIAS_HINT', 0): ('dev',),
+    ('cli.py', 'PING_HELP_HINT', 0): (),
+    ('cli.py', 'PRUNE_MIGRATION_HINT', 0): (),
     ('cli.py', 'TOP_HELP', 0): (),
+    ('cli.py', 'UNWATCH_HELP_HINT', 0): (),
+    ('cli.py', 'UNWATCH_MIGRATION_HINT', 0): ('game',),
     ('cli.py', '_setup', 0): (),
     ('cli.py', '_sync', 0): ('game', FLAGS),
     ('config.py', 'BOX_COMMENT', 0): ('linux',),
@@ -1151,12 +1158,12 @@ class HintInventoryTest(unittest.TestCase):
                     parse(self, argv)
 
 
-class StopFixTest(unittest.TestCase):
+class UnwatchFixTest(unittest.TestCase):
     def test_its_pointer_and_its_command(self):
         # the section pointer's comma sticks to the topic, so HINTS can't parse the whole text
         pointer, command = commands(stop.STOP_FIX % ("game", FLAGS))
         self.assertEqual(pointer, ["guide", "watch,", "Stopping it"])
-        self.assertEqual(command, ["watch", "game", "--stop"] + FLAGS.split())
+        self.assertEqual(command, ["unwatch", "game"] + FLAGS.split())
         parse(self, command)
 
 

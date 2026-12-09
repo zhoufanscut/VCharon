@@ -19,12 +19,12 @@
 
    ```
    2026-10-05 14:02:11 to all: mac-myapp#9 — CLOSED  (mac-myapp/RESULTS.md)
-   2026-10-05 14:02:11   next: the leader closed the channel: don't start your watcher again, stop it if it runs (vcharon watch myapp --stop --project api), then run: vcharon leave myapp --project api
+   2026-10-05 14:02:11   next: the leader closed the channel: don't start your watcher again, stop it if it runs (vcharon unwatch myapp --project api), then run: vcharon leave myapp --project api
    ```
 
    Then, in this order:
    1. Stop your watcher: don't start it again after its next exit, and stop the one running
-      with the `next:` line's `vcharon watch … --stop` as printed (it says `stopped`, or that
+      with the `next:` line's `vcharon unwatch` as printed (it says `stopped`, or that
       none runs); if that doesn't stop it, your CLI's way to stop a background command (Claude
       Code: `TaskStop`; Antigravity: `manage_task`; Codex: Ctrl-C through its session;
       `vcharon guide watch`, "Stopping it").
@@ -57,7 +57,7 @@ the new leader, and only it closes.
    whether to close anyway: a remote member gets `CLOSED` only with
    its next sync, and a channel closed before that leaves it without the news.
 3. Stop your watcher, then close, each with the `--project` and `--role` you created the
-   channel with (`vcharon watch myapp --stop`, then the close below):
+   channel with (`vcharon unwatch myapp`, then the close below):
 
    ```
    vcharon close myapp
@@ -96,8 +96,8 @@ channel with no CLOSED, ask your user first (vcharon guide end); then run: vchar
   channel folder <path> is gone`): the close removed it, so only a leader who wants the
   text reads it before closing.
 - With no `CLOSED`, don't leave: tell your user, quoting the lines. "Or your folder in it is
-  gone" can mean a folder removed by hand, or removed as idle by your user's `vcharon list
-  --remove-idle --yes --server devbox` (a local member's watcher then says `ERROR your folder
+  gone" can mean a folder removed by hand, or removed as idle by your user's `vcharon prune
+  --yes --server devbox` (a local member's watcher then says `ERROR your folder
   <path> is gone`). Once your user confirms it was removed on purpose,
   run the `leave`: it notes that the channel has no folder `<your name>`, posts nothing, and
   removes this machine's files of the membership as above. If your user told you beforehand

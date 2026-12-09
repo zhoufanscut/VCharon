@@ -27,14 +27,14 @@ CLOSED_PREFIX = ".vcharon-closed-"
 # A member's folder removed as idle (prune) is renamed to this at the root's top, then deleted;
 # a leftover is noted by list, as a closed channel's is
 REMOVED_PREFIX = ".vcharon-removed-"
-# The most files and folders (each folder itself included) one list --remove-idle run removes
+# The most files and folders (each folder itself included) one prune run removes
 # from a work channel, one folder or several together: every remote member's next down deletes
 # their copies in one plan, which the dir sink refuses over its max_deletes default of 500
 # (sink.py); 50 under it, so the plan's other deletes (a member's own, a moved file)
 # still fit. A folder over it is never removed; a lobby's down has no such limit (config.py,
 # MAILBOX_KIND)
 PRUNE_MAX_ITEMS = 450
-# list --remove-idle's --days: its default, and the most the command line takes
+# prune's --days: its default, and the most the command line takes
 IDLE_DAYS = 14
 IDLE_DAYS_MAX = 3650
 # a member's folder that only these files are in may be released (a failed join or create)
@@ -796,7 +796,7 @@ def _not_gone(e, path):
     return err
 
 
-# --- channel.prune: a member's folder removed as idle (list --remove-idle --yes) ---
+# --- channel.prune: a member's folder removed as idle (vcharon prune --yes) ---
 
 # why prune kept a folder: the keys of its reply's "kept" (the client words them)
 KEPT_GONE = "gone"
@@ -1130,7 +1130,7 @@ CHARTER_MAX = 1 << 20
 MARKER_TRIES = 10
 MARKER_PAUSE = 0.05
 _TERM_NAME = re.compile(r"\A[1-9][0-9]{0,8}\Z")
-OFFER_HINT = ("ask %s to offer it to you: the leader runs vcharon lead %s --to @%s ; if the "
+OFFER_HINT = ("ask %s to offer it to you: the leader runs vcharon lead offer %s @%s ; if the "
               "leader is gone, ask your user")
 GONE_HINT = ("ask your user; or have %s hand the lead over to you: the leader's offer reaches "
              "your watcher")
@@ -1381,7 +1381,7 @@ def _lead_reply(path, name, top):
 def has_left(root, channel, name, tick=_no_tick):
     """Whether <root>/<channel>/<name> holds a LEAVE of name numbered after its last JOIN or
     REJOIN (entries.has_left), on live server state. Returns {"left": bool}. Used on demand by
-    lead --to so a remote leader doesn't rely on a stale local copy."""
+    lead offer so a remote leader doesn't rely on a stale local copy."""
     _check_names(channel, name)
     path = os.path.join(root, channel)
     if not _is_real_dir(path):

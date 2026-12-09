@@ -29,7 +29,7 @@ from ..proto import VCharonError
 NAME = "vcharon"
 MARKER = ("<!-- written by vcharon skill install, which replaces this file: "
           "keep your own edits elsewhere -->")
-# the fix for copies of an older version (doctor, --update): the agents' flags, so a user's own
+# the fix for copies of an older version (doctor, update): the agents' flags, so a user's own
 # file of another agent doesn't refuse the run
 FIX = "vcharon skill install %s"
 # agent -> the folder under the home that holds its user skills; its first part (~/.claude,

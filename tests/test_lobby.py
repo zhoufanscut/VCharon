@@ -580,17 +580,17 @@ class PostTest(LobbyCase):
                               r"12:00:00\n\Z" % TODAY)
         [e] = entries.parse_file(os.path.join(self.lobby_folder(), TODAY))
         self.assertEqual(e.to, ("@all",))
-        # --file as in a work channel; --steps refused
-        code, out, _ = self.post(T0, "--to", "@linux-web", "--file", "notes.md")
+        # --into as in a work channel; --steps refused
+        code, out, _ = self.post(T0, "--to", "@linux-web", "--into", "notes.md")
         self.assertIn(" into mac-web/notes.md, to @linux-web at ", out)
-        # a refused --file points at the day file, not a work channel's RESULTS.md
-        day_fix = "leave out --file: a lobby post goes into your day file chat-YYYY-MM-DD.md"
+        # a refused --into points at the day file, not a work channel's RESULTS.md
+        day_fix = "leave out --into: a lobby post goes into your day file chat-YYYY-MM-DD.md"
         for name, fix in (("x.txt", day_fix), ("MEMBER.md", day_fix),
                           ("nope/x.md", "make nope/ in your own folder first, or " + day_fix)):
             with self.subTest(name=name):
-                code, _, err = self.post(T0, "--to", "@linux-web", "--file", name)
+                code, _, err = self.post(T0, "--to", "@linux-web", "--into", name)
                 self.assertEqual((code, err.splitlines()[1]), (1, "  fix: " + fix))
-        # a usage error (exit 3), as create lobby and close lobby are; --file STEPS.md too,
+        # a usage error (exit 3), as create lobby and close lobby are; --into STEPS.md too,
         # for both the founder (linux) and another member (mac)
         code, _, err = self.post(T0, "--to", "@all", "--steps")
         self.assertEqual((code, err.splitlines()[:2]),
@@ -598,10 +598,10 @@ class PostTest(LobbyCase):
         for box in ("linux", "mac"):
             for flag_name in ("STEPS.md", "steps.md"):
                 with self.subTest(box=box, file=flag_name):
-                    code, out, err = self.post(T0, "--to", "@all", "--file", flag_name, box=box)
+                    code, out, err = self.post(T0, "--to", "@all", "--into", flag_name, box=box)
                     self.assertEqual((code, out, err.splitlines()[:2]),
                                      (3, "", ["ERROR config: a lobby has no plan",
-                                              "  fix: post without --file %s" % flag_name]))
+                                              "  fix: post without --into %s" % flag_name]))
 
     def test_midnight(self):
         # the command named the day file at 23:59:59.999 (the path given); the heading's
@@ -623,8 +623,8 @@ class PostTest(LobbyCase):
         write_tree(folder, {"chat-2026-10-21.md": entries.build(
             "2026-10-21 10:00:00", "mac-web", 90, "old", ["@all"]).encode("utf-8"),
             "chat-2026-10-22.md": b"# chat\n", "chat-2026-13-40.md": b"x", "notes.md": b"n"})
-        # a new file of --file: no cleanup
-        code, out, _ = self.post(T0, "--to", "@all", "--file", "new.md")
+        # a new file of --into: no cleanup
+        code, out, _ = self.post(T0, "--to", "@all", "--into", "new.md")
         self.assertEqual(code, 0)
         self.assertNotIn("removed", out)
         self.assertIn("chat-2026-10-21.md", self.files())
@@ -768,7 +768,7 @@ class WatchTest(LobbyWatchCase):
                          ["to all: win#3 — hello  (win/%s)" % TODAY])
 
     def test_charter_and_old_files_dont_hold_the_mark_down(self):
-        # the founder's CHANNEL.md #2, and win's notes.md #2 (an old --file post), stay for
+        # the founder's CHANNEL.md #2, and win's notes.md #2 (an old --into post), stay for
         # good; once the day files' older numbers are gone, the list of numbers seen is empty
         # again a round later all the same
         write_tree(self.tree, {"win/MEMBER.md": member_md("win", "mac", "lobby")})

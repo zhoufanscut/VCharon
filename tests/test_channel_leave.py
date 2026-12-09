@@ -25,9 +25,9 @@ from tests.util import (
 
 OTHER_MACHINE = "fedcba9876543210fedcba9876543210"
 # leave's fix for the leader, as written (before runnable)
-LEADER_LEAVE_FIX = ("to leave, first offer the lead to a member (vcharon lead %s --to @NAME) and "
-                    "wait until it takes it; or end the channel with CLOSED to @all after every "
-                    "member's DONE, then a close; how: vcharon guide end")
+LEADER_LEAVE_FIX = ("to leave, first offer the lead to a member (vcharon lead offer %s @NAME) "
+                    "and wait until it takes it; or end the channel with CLOSED to @all after "
+                    "every member's DONE, then a close; how: vcharon guide end")
 # a watcher's exit-12 line: another watcher, or a create, join, leave or close, holds its lock;
 # here the holder is the test's own process, which wrote its PID
 WATCHER_LOCKED = ("ERROR another watcher is running on this mailbox (%s.lock), or a create, "
@@ -36,7 +36,7 @@ WATCHER_LOCKED = ("ERROR another watcher is running on this mailbox (%s.lock), o
 WATCHER_LOCKED_FIX = ("  fix: the PID, if shown, holds the lock: this membership's watcher, or "
                       "its create, join, leave or close. Your watcher you still see: keep using "
                       "it. A command of yours: let it end. Not yours: ask your user. Your watcher "
-                      "you lost: stop it, then start yours: vcharon watch game --stop %s")
+                      "you lost: stop it, then start yours: vcharon unwatch game %s")
 
 
 def watcher_locked(snapshot, flags):
@@ -185,7 +185,7 @@ class LeaveCloseTest(ChannelCase):
         # the watcher lock held: refused before anything on the server changes
         child = hold(self, lock)
         self.assertEqual(self.refusal("close", "game", "--project", "ui")[1],
-                         client_env.runnable("stop the watcher with vcharon watch game --stop "
+                         client_env.runnable("stop the watcher with vcharon unwatch game "
                                            "--project ui (a create, join, leave or close: let "
                                            "it end), then run this again"))
         release(child)

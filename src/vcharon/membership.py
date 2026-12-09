@@ -42,7 +42,7 @@ PROJECT_MAX = 14
 _ROLE = re.compile(r"\A[a-z0-9]{1,6}\Z")
 _NOT_NAME = re.compile(r"[^a-z0-9_]+")
 # the fix of leave's and close's refusal while the watcher's lock is held
-WATCHING_FIX = ("stop the watcher with vcharon watch %s --stop %s (a create, join, leave or "
+WATCHING_FIX = ("stop the watcher with vcharon unwatch %s %s (a create, join, leave or "
                 "close: let it end), then run this again")
 # what a lobby post's cleanup prints
 REMOVED_OLD = "  removed %s (older than %d days)"
@@ -879,7 +879,7 @@ def record_server(cfg, record, log, stack):
 
 def where_flag(server, join=False):
     """--local or --server ALIAS; for a join's command, --shared after it for a shared root
-    (list's --shared, only with --remove-idle, is that command's to add)."""
+    (list's and prune's --shared is those commands' to add)."""
     flag = "--local" if server.ssh is None else "--server %s" % server.ssh
     return flag + " --shared" if join and server.shared else flag
 
@@ -901,7 +901,7 @@ def need_machine(server):
 def shared_listing(server):
     """(server's shared root, its listing, None); (None, None, None) on a server that can't
     have one (not Linux, as its helper says); (None, None, the error) when the shared folder
-    fails its checks (channels.shared_root): list and list --remove-idle (with neither --home
+    fails its checks (channels.shared_root): list and prune (with neither --home
     nor --shared) show the root in the home as usual and name the problem, since a user who
     never uses --shared must still list (DESIGN, "The shared root"). Any other error stops the
     command."""
