@@ -112,8 +112,8 @@ class GuideCommandTest(FakeSshCase):
         lines = err.splitlines()
         self.assertEqual(lines[0], "ERROR config: there is no guide topic 'bogus'")
         self.assertEqual(lines[1], client_env.runnable(
-            "  fix: the topics are start, member, post, watch, claude, codex, opencode, read, "
-            "rules, lobby, lead, end and errors: vcharon guide start"))
+            "  fix: the topics are start, member, post, watch, claude, codex, opencode, agy, "
+            "read, rules, lobby, lead, end and errors: vcharon guide start"))
         self.assertEqual(len(lines), 2, err)
 
 
@@ -481,7 +481,10 @@ class GuideSizeTest(FakeSshCase):
         # What the skill and the start topic have an agent run, each in one tool call: the
         # bare guide, a role's topics with the rules and its CLI's topic, and any single topic
         clis = [agent for agent in client_env.AGENTS if agent in guide.TOPICS]
-        self.assertLessEqual({"claude", "codex", "opencode"}, set(clis))
+        # agy has a CLI guide topic without a detected env var in client_env.AGENTS
+        if "agy" in guide.TOPICS and "agy" not in clis:
+            clis.append("agy")
+        self.assertLessEqual({"claude", "codex", "opencode", "agy"}, set(clis))
         readings = [[]] + [[topic] for topic in guide.TOPICS]
         readings += [[role, "rules", one] for role in ("member", "lobby") for one in clis]
         for words in readings:
@@ -612,7 +615,7 @@ def headings(path):
 # The topics an agent reads before it joins or creates: what a member, a leader or a lobby's
 # member does, the rules, and its CLI's part. The others are reference, read when something
 # points there, so a line vcharon prints on the normal path names only these
-BEFORE_JOINING = ("member", "rules", "lobby", "lead", "claude", "codex", "opencode")
+BEFORE_JOINING = ("member", "rules", "lobby", "lead", "claude", "codex", "opencode", "agy")
 # (file in the package, the constant or function, topic) -> why that line may point into the
 # reference topics: a refusal's fix line or a note on a rare case, which the agent reads when it
 # happens. A bare `vcharon guide` prints an index, so names no topic.
@@ -771,7 +774,7 @@ class NamedSectionTest(unittest.TestCase):
     def test_watch_names_each_cli_topic(self):
         # the CLIs' parts are topics of their own: watch must say which to read next
         text = guide.text("watch")
-        for topic in ("claude", "codex", "opencode"):
+        for topic in ("claude", "codex", "opencode", "agy"):
             with self.subTest(topic=topic):
                 self.assertIn(topic, guide.TOPICS)
                 self.assertIn("`vcharon guide %s`" % topic, text)

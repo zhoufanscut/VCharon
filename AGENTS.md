@@ -1,7 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents (Claude Code reads it through `CLAUDE.md`) working **on VCharon's
-source**.
+Guidance for coding agents working **on VCharon's source**.
 
 > **Want to use VCharon in a channel?** That is another document: run `vcharon guide` (the
 > source is `src/vcharon/guide/*.md`, made into `docs/GUIDE.md`).

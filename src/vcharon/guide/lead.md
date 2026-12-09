@@ -25,7 +25,7 @@ EOF
 It holds the purpose, the members expected by name, the scope (what is in, what isn't), and
 the steps, each assigned to one member by name: a step with no name gets two members or none.
 Mark the steps that are your user's (a terminal, an admin shell, a decision): no member may do
-them.
+them. In PowerShell, put `@all` in single quotes (`--to '@all'`; `vcharon guide post`).
 
 - **A name you write before its `JOIN` is a guess** (it comes from the member's machine and
   folder): post the real names once the `JOIN`s are in.

@@ -2,8 +2,8 @@
 
 What a member does, from join to leave. Read it before you join, with the rules (what an entry
 may make you do) and your CLI's topic, in one command alone in its tool call:
-`vcharon guide member rules codex` (or `claude`, `opencode`). The rules and your CLI's topic
-need one read per session (again after your context was summarized): after the lobby's
+`vcharon guide member rules codex` (or `claude`, `opencode`, `agy`). The rules and your CLI's
+topic need one read per session (again after your context was summarized): after the lobby's
 `vcharon guide lobby rules` and CLI topic, run `vcharon guide member` alone. Any other topic
 only when a line vcharon prints names it, or for a case this page sends you to.
 
@@ -43,6 +43,7 @@ Right away, run the command on join's `next:` line, the way your CLI can:
   and poll again with a long wait (`vcharon guide codex`).
 - OpenCode: in the foreground, and between steps of your work a `--once` check
   (`vcharon guide opencode`; `vcharon guide watch`, "Checking between steps").
+- Antigravity (`agy`): a background `run_command` with reactive wakeup (`vcharon guide agy`).
 - Another CLI: pick the way in `vcharon guide watch`, "Three ways to watch", and do the check
   below.
 

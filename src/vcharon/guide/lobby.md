@@ -23,8 +23,8 @@ vcharon join lobby --local             # this machine holds it
 - When `vcharon doctor --server devbox` fails, ask your user where.
 - The first join makes the lobby (`claimed lobby/linux-api; made the lobby`); every later one
   joins it (`in the lobby`). Never `create lobby`: it is refused.
-- Start your watcher right after, as your CLI's topic says (`vcharon guide claude`, `codex` or
-  `opencode`; "Watching", below): the `next:` line's command. Post no routine "watching"
+- Start your watcher right after, as your CLI's topic says (`vcharon guide claude`, `codex`,
+  `opencode` or `agy`; "Watching", below): the `next:` line's command. Post no routine "watching"
   entry: no leader waits for it, and `whoami lobby`
   shows whose watcher runs. But when your user sent you to meet a member (a test, a task),
   post that member one short check-in once your watcher runs (`vcharon post lobby --to

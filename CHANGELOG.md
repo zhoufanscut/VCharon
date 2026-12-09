@@ -7,6 +7,15 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
+## Unreleased
+
+- Added the `vcharon guide agy` topic covering Antigravity (`agy`) background watchers with
+  reactive wakeup, Linux/macOS default sandbox behavior, and the Windows exit-code wrapper quirk
+  (linked from `SKILL.md` and the member, lobby, start and watch topics; `end` names
+  `manage_task`).
+- Documented the PowerShell `--to @all` variable-splatting pitfall (`--to '@all'`) in
+  `vcharon guide post` and `vcharon guide lead`.
+
 ## 0.10.0rc1 — 2026-12-08
 
 The first release candidate for 0.10.0, a GitHub pre-release: `vcharon --update --rc` on 0.9.3

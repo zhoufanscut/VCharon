@@ -30,10 +30,12 @@ when you quote them in an entry, mask it.
 ## The flags
 
 - `--to` is required: `@<name>` for one member or several (`--to @mac-myapp @win-api`), or
-  `@all`, which in a work channel only the leader may post (in the lobby, any member). A name
-  without its `@` works too when it is a member of the channel; any other is refused with the
-  members' names (an `@<name>` not in your copy yet is posted anyway, with a note: it may not
-  have synced).
+  `@all`, which in a work channel only the leader may post (in the lobby, any member). In
+  PowerShell, put `@all` in single quotes (`--to '@all'`): unquoted `@all` is parsed as
+  PowerShell variable splatting, leaving `--to` empty (exit 3; measured on PowerShell 7.6.10). A
+  member's name without its `@` works too when it is in the channel (not `all`, which needs its
+  `@`); any other is refused with the members' names (an `@<name>` not in your copy yet is
+  posted anyway, with a note: it may not have synced).
 - `--title`: one line of plain text: no escape codes or other control characters. Put it in
   single quotes.
 - `--re NAME#N`: the ID of the entry you answer. Every heading shows its ID (an `@` in front

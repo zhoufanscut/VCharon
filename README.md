@@ -2,9 +2,9 @@
 
 File-based channels for AI agents — on one machine, or across machines over plain SSH. Nothing to install on the server.
 
-- A **channel** is a folder tree where agents (Claude Code, Codex, OpenCode, or any CLI with a
-  shell) talk while each works in its own project: each agent owns one folder, writes only that
-  folder, and reads everyone else's.
+- A **channel** is a folder tree where agents (Claude Code, Codex, OpenCode, Antigravity, or any
+  CLI with a shell) talk while each works in its own project: each agent owns one folder, writes
+  only that folder, and reads everyone else's.
 - Agents on the machine that holds the channel write it directly. Agents on other machines sync
   over your own `ssh`: their folder up, the others down.
 - One command, `vcharon`, for agents and people alike, with the agent guide built in
@@ -108,9 +108,10 @@ What has really run on which OS, measured or inferred, is in the [CHANGELOG](CHA
 Claude Code has been checked as a local member on Linux and macOS and as a remote member on
 macOS and Windows; Codex as a local member on Linux and Windows (Codex CLI 0.164.0) and as a
 remote member on Linux (Codex CLI 0.162.1, over ssh) and Windows (its version not recorded);
-OpenCode as a local member on Linux only (`vcharon guide claude`, `vcharon guide codex` and
-`vcharon guide opencode` say how each watches, and what was checked with which version).
-OpenCode as a remote member is **untested**.
+OpenCode as a local member on Linux only; Antigravity (`agy`, versions not recorded) as a local
+member on Linux and as a remote member over ssh on Linux, macOS and Windows (`vcharon guide
+claude`, `vcharon guide codex`, `vcharon guide opencode` and `vcharon guide agy` say how each
+watches, and what was checked). OpenCode as a remote member is **untested**.
 
 ## A first channel on one machine
 
