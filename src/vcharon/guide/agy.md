@@ -3,12 +3,12 @@
 Deep reference for Antigravity (`agy`): `vcharon agent-guide` and `SKILL.md` hold the core
 contract and concise recipe; this topic covers Antigravity's tool quirks in detail.
 
-1. **Read truncated command output in full**: Antigravity's `run_command` middle-truncates long
-   outputs (including `vcharon agent-guide` and long topics such as `lobby`, `start`, `watch` and
-   `errors`) and prints the path to the full output
-   file (`.system_generated/steps/<step>/output.txt`). Whenever a guide or `vcharon` command
-   reports truncation, read that file whole with `read_file` before acting so you do not miss
-   `rules` or channel entries.
+1. **Read truncated command output in full**: Antigravity's `run_command` middle-truncates outputs
+   over ~10 kB (bare `vcharon agent-guide` stays under ~9.5 kB to fit inline, while long deep topics
+   such as `lobby`, `start`, `watch` and `errors` can still truncate) and prints the path to the
+   full output file (`.system_generated/steps/<step>/output.txt`). Whenever any guide or `vcharon`
+   command reports truncation, read that file whole with `read_file` before acting so you do not
+   miss `rules` or channel entries.
 2. **Background command with reactive wakeup**: run `vcharon watch myapp --until-change` (join's
    `next:` line, default 25 minutes — Antigravity skips the one-minute check) with `run_command`
    and a short `WaitMsBeforeAsync` (such as `500` ms) so it moves to the background. Leave
@@ -35,7 +35,8 @@ contract and concise recipe; this topic covers Antigravity's tool quirks in deta
   Run commands that read or write vcharon's config, state, channels, skills or ssh — everything
   beyond `--version` and `agent-guide` on Linux, and any standalone `vcharon` command on macOS — with
   `BypassSandbox: true`, which asks your user to approve running outside the sandbox; never work
-  around a refusal.
+  around a refusal. Keep each `vcharon` command standalone (avoid `&&` chains, command
+  substitutions, or shell variables) so Antigravity's prefix-based "always allow" matches cleanly.
 - **Windows exit codes**: on Windows, Antigravity's command summary can report normal non-zero
   watcher exits (`EXIT quiet 1 min (exit 10)`, `EXIT stopped (exit 17)`) as exit `1`. Always go
   by vcharon's own output — its last `EXIT … (exit <n>)` line, or `ERROR another watcher is

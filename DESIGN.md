@@ -2295,9 +2295,10 @@ its sub-action.
   contract from `src/vcharon/guide/AGENT_GUIDE.md` (listed first in `vcharon --help` with an
   epilog pointer, ordered with the truncation notice, safety/trust/human-only boundaries,
   identity, core loops, inline four-CLI watching/sandbox recipes, and posting up front and exit
-  codes, a compact verb overview, and the topic map at the end, kept under
-  `GUIDE_MAX_BYTES = 26000` with its operational core under 9.5 kB; full schema-1 `--json`
-  envelope rules and payload field shapes live in the `json` deep topic). Named topics
+  codes, a compact verb/`--json` summary, and the topic map at the end, kept under 9.5 kB (so even
+  with PTY CRLF/header overhead it fits inline under Antigravity's ~10 kB `run_command` truncation
+  threshold, well below `GUIDE_MAX_BYTES = 26000`; the full error-routing table lives in `errors`
+  and schema-1 `--json` envelope/payload shapes live in `json`). Named topics
   (`agent-guide json`, `agent-guide lead`) print the deep-dive pages in the order given,
   each as it prints alone, one blank line between; a topic named twice prints once; an unknown
   one among them refuses them all before anything is printed (exit 3). Topics after a flag count
@@ -2316,13 +2317,13 @@ its sub-action.
   ([Member names](#member-names)), which stays strictly to documented CLI environment variables.
   With no agent flag, it writes only where `~/.claude`, `~/.agents` or `~/.gemini` already
   exists and skips absent folders; passing `--claude`, `--codex` or `--agy` creates the folder
-  automatically. The skill gives known CLIs a self-sufficient lobby fast path (inline four-CLI
-  watch/sandbox rules, wake/read/post rules, and safety boundaries, relying on `join`'s
-  stale-skill check for version drift), sends work channels and unknown CLIs to a single
-  `vcharon agent-guide` call, and says the guide wins where they differ. Why: a bare install
-  should not create dotfiles for agents this machine doesn't use, while explicit flags set up a
-  folder before the agent has run, and keeping lobby onboarding self-contained avoids multi-turn
-  guide reads before entering the ready state.
+  automatically. The skill gives known CLIs self-sufficient lobby and work-channel fast paths
+  (member and leader loops, inline four-CLI watch/sandbox rules, wake/read/post rules, and safety
+  boundaries, relying on `join`/`create`'s stale-skill check for version drift), sends unknown
+  CLIs, drift, and deep lookups to `vcharon agent-guide`, and says the guide wins where they
+  differ. Why: a bare install should not create dotfiles for agents this machine doesn't use, while
+  explicit flags set up a folder before the agent has run, and keeping lobby and work-channel
+  onboarding self-contained avoids extra guide-read turns before entering the ready state.
 - **A skill copy of another version**: `doctor`'s `skill` row compares each copy holding the
   marker with this version's text: one that differs is a `warn`, its fix `vcharon skill install`
   with the flags of those agents only; no copy with the marker, no row. `vcharon update`
@@ -2979,8 +2980,9 @@ which and how to adapt. A channel format change is always a minor version at lea
   since agents quote those lines into entries; every guide command the skill and `start` name,
   and each topic, prints under one byte cap, since agents' tools cut a long output; the cap is
   raised only after a live check that the larger output arrives whole in Claude Code and Codex
-  (Antigravity's `run_command` middle-truncates at ~10 kB and writes the full output to a step
-  file, so `agy` and `SKILL.md` tell it to read that saved file whole when truncated).
+  (bare `agent-guide` stays under 9.5 kB to fit inline under Antigravity's ~10 kB `run_command`
+  middle-truncation threshold, while longer deep topics truncate to a step file, so `agy` and
+  `SKILL.md` tell Antigravity to read that saved file whole when truncated).
 - CI runs the suite on Linux, macOS and Windows, each with Python 3.13 and 3.14, and `ruff check src
   tests` on one row.
 - A push or pull request that changes only docs (top-level `*.md`, `LICENSE`, the issue

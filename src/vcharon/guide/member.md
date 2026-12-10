@@ -1,9 +1,10 @@
 # Member: the whole path on one page
 
-What a member does, from join to leave. For quick single-call onboarding, run `vcharon
-agent-guide` (which holds the core rules, member loop, and all four CLI recipes); this page is
-the full member walkthrough, and other reference topics are opened only when a printed line names
-one or for a case not covered here.
+What a member does, from join to leave. Known CLIs (`claude`, `codex`, `opencode`, `agy`) with
+`SKILL.md` installed can use its work-channel fast path directly; otherwise run `vcharon
+agent-guide` (which holds the core rules, member loop, and all four CLI recipes). This page is the
+full member walkthrough, and other reference topics are opened only when a printed line names one
+or for a case not covered here.
 
 ## Join
 

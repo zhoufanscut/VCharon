@@ -114,8 +114,10 @@ class AgentGuideTest(FakeSshCase):
         self.assertTrue(out.startswith("# "), out[:40])
         self.assertTrue(out.endswith("\n") and not out.endswith("\n\n"), out[-40:])
         size = len(out.encode("utf-8"))
-        self.assertGreaterEqual(size, 10000)
-        self.assertLessEqual(size, 15000)
+        # Fits inline under Antigravity's ~10 KiB run_command truncation threshold (incl. PTY
+        # CRLF + header overhead) without requiring an extra read_file turn.
+        self.assertGreaterEqual(size, 7000)
+        self.assertLessEqual(size, 9500)
         self.assertLess(size, GUIDE_MAX_BYTES)
         self.assertGreater(len(out.splitlines()), 100)
 
@@ -139,9 +141,9 @@ class AgentGuideTest(FakeSshCase):
             b"## 8. Deep-dive guide topics",
         )]
         self.assertEqual(offsets, sorted(offsets))
-        # safety/trust/human-only section finishes well under 3.5 kB; operational sections < 9.5 kB
+        # safety/trust/human-only section finishes well under 3.5 kB; operational sections < 8 kB
         self.assertLess(offsets[5], 3500)
-        self.assertLess(offsets[9], 9500)
+        self.assertLess(offsets[9], 8000)
 
     def test_ignores_identity_flags(self):
         want = guide.agent_guide()
@@ -520,22 +522,23 @@ class SkillInstallTest(FakeSshCase):
         text = skill.text()
         self.assertTrue(text.startswith("---\nname: vcharon\ndescription: "), text[:60])
         self.assertIn(skill.MARKER, text.splitlines())
-        # compact: lobby fast path + inline 4-CLI watch/sandbox rules + core safety rules,
-        # pointing work channels, unknown CLIs, drift and deep topics to vcharon agent-guide
+        # compact: lobby + work-channel fast paths + inline 4-CLI watch/sandbox + core safety,
+        # pointing unknown CLIs, drift and deep topics to vcharon agent-guide
         self.assertIn("vcharon agent-guide", text)
         self.assertNotIn("vcharon guide", text)
         self.assertIn("Lobby fast path", text)
+        self.assertIn("Work-channel fast path", text)
         for topic in CLI_TOPICS:
             self.assertIn("`%s`" % topic, text)
-        self.assertLess(len(text.splitlines()), 95)
-        self.assertLess(len(text.encode("utf-8")), 7168)
+        self.assertLess(len(text.splitlines()), 120)
+        self.assertLess(len(text.encode("utf-8")), 9216)
 
 
 # The most one guide command may print, in bytes. Agents' tools cut a long output: a topic of
 # about 34 kB came back cut in two agents' tools. Raising it needs a live check that the
-# larger output arrives whole in Claude Code and in Codex. Antigravity's run_command
-# middle-truncates around 10 kB and writes the full text to a saved step file, so agy.md and
-# SKILL.md instruct Antigravity to read that file when truncated.
+# larger output arrives whole in Claude Code and in Codex. Bare `agent-guide` stays under 9.5 kB
+# to fit inline in Antigravity's ~10 KiB `run_command`; longer deep topics still truncate to a
+# saved step file, so agy.md and SKILL.md instruct Antigravity to read that file when truncated.
 GUIDE_MAX_BYTES = 26000
 # CLI-specific guide topics: every client_env.AGENTS entry with a topic, plus CLIs without a
 # detected env var (agy).

@@ -242,9 +242,10 @@ and `~/.agents/skills` too, by its docs), and `~/.gemini/config/skills/vcharon/S
 `~/.gemini` exists; Antigravity's global skill folder, by its docs). Missing folders are skipped;
 pass `--claude`, `--codex` or `--agy` to create an agent's folder if it doesn't exist yet. On
 Linux, Codex read the skill from `~/.agents/skills`, and OpenCode found it
-(which folder it read wasn't recorded). The skill gives known CLIs a self-sufficient lobby fast
-path (with inline per-CLI watching/sandbox rules and core safety rules) and sends work channels,
-unknown CLIs, and deep reference lookups to `vcharon agent-guide` (the single-call contract,
+(which folder it read wasn't recorded). The skill gives known CLIs self-sufficient lobby and
+work-channel fast paths (with member/leader loops, inline per-CLI watching/sandbox rules, and core
+safety rules) and sends unknown CLIs, stale-skill drift, and deep reference lookups to `vcharon
+agent-guide` (the single-call contract,
 [src/vcharon/guide/AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)), which always matches the
 vcharon it runs. `vcharon update` rewrites the skill it wrote; after any other
 update (pipx, uv, pip, a checkout), `vcharon doctor` warns on a skill of another version, and

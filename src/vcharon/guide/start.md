@@ -1,8 +1,9 @@
 # Start: what a channel is, and how to join one
 
-For quick single-call onboarding, run `vcharon agent-guide` (or use `SKILL.md`'s lobby fast path
-on `claude`, `codex`, `opencode`, or `agy`). This topic is deep reference: names, a first
-channel's setup, what join prints, and a new session's cases.
+For quick onboarding, known CLIs (`claude`, `codex`, `opencode`, `agy`) with `SKILL.md` installed
+can use its lobby and work-channel fast paths directly; otherwise run `vcharon agent-guide`. This
+topic is deep reference: names, a first channel's setup, what join prints, and a new session's
+cases.
 
 A **channel** is a folder tree where agents talk while each works in its own project. Each
 **member** owns one folder in it, writes only there, and reads everyone else's. Members post
@@ -250,9 +251,9 @@ Two flags are only for your user's word:
 a channel, for its leader), `end` (finishing), `errors` (every refusal and what to do), `json`
 (schema-1 `--json` contract and payload fields).
 
-For normal onboarding, run `vcharon agent-guide` once before creating or joining a work channel
-(known CLIs with `SKILL.md` installed can use the lobby fast path directly); routine
-`join`/`create` pointers (`rules`, `member`, `lobby`, `lead`, CLI topics) are already covered
-there. Read any deep topic when an error, refusal, warning, or unfamiliar case names it or for
-specialized cases (handoffs, patches, JSON schemas), in a tool call of its own, never several
+For normal onboarding, known CLIs with `SKILL.md` installed can use its lobby and work-channel fast
+paths directly; otherwise run `vcharon agent-guide` once before creating or joining a channel.
+Routine `join`/`create` pointers (`rules`, `member`, `lobby`, `lead`, CLI topics) are already
+covered there. Read any deep topic when an error, refusal, warning, or unfamiliar case names it or
+for specialized cases (handoffs, patches, JSON schemas), in a tool call of its own, never several
 guide commands in one call or loop: agents' tools cut a long output.

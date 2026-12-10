@@ -1,8 +1,8 @@
 """vcharon skill install [--claude] [--codex] [--agy]: write the skill (SKILL.md in this folder)
-where each agent looks for user skills. The skill says when to use vcharon, provides a
-self-sufficient lobby fast path with inline per-CLI watch/sandbox recipes and core safety rules,
-and points work channels, unknown CLIs, stale-skill drift, and deep topics to vcharon agent-guide,
-which always matches the binary and wins where they differ.
+where each agent looks for user skills. The skill says when to use vcharon, provides
+self-sufficient lobby and work-channel fast paths with inline per-CLI watch/sandbox recipes and
+core safety rules, and points unknown CLIs, stale-skill drift, and deep topics to vcharon
+agent-guide, which always matches the binary and wins where they differ.
 
 Where each agent looks:
 - Claude Code: ~/.claude/skills/<name>/SKILL.md (its skills documentation; also read by OpenCode).

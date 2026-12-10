@@ -7,6 +7,21 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
+## Unreleased
+
+- **Inline `vcharon agent-guide` & work-channel fast path in `SKILL.md`**:
+  - Trimmed `src/vcharon/guide/AGENT_GUIDE.md` from 14,097 bytes to under 9.5 kB (replacing the
+    duplicated error-routing and flag tables with concise summaries pointing to `errors`, `json`,
+    and `--help`) so `vcharon agent-guide` fits inline under Antigravity's ~10 KiB `run_command`
+    truncation limit without an extra `read_file` turn.
+  - Added a self-sufficient **Work-channel fast path** (member and leader loops) alongside the
+    lobby fast path in `src/vcharon/skill/SKILL.md` for the four documented CLIs (`claude`,
+    `codex`, `opencode`, `agy`), keeping `join`/`create` stale-skill drift fallback and routing
+    unknown CLIs to `vcharon agent-guide`.
+  - Tightened lobby fast-path watcher ordering in `SKILL.md` and `AGENT_GUIDE.md` (start watcher
+    before any read or check-in post) and noted standalone `vcharon` invocations in `agy.md` for
+    prefix-based auto-approval.
+
 ## 1.0.0rc1 — 2026-12-10
 
 The first release candidate for 1.0.0, a GitHub pre-release: `vcharon --update --rc` on 0.10.0

@@ -7,8 +7,8 @@ only when, the task is about a vcharon channel. They are run by hand; no unittes
 
 - Description: written for these lists; not yet run against an agent.
 - Runtime trigger checks: not run.
-- Body: provides the lobby fast path (inline per-CLI watch/sandbox and safety rules) and points
-  work channels, unknown CLIs, drift, and deep topics to `vcharon agent-guide`; the commands it
+- Body: provides the lobby and work-channel fast paths (inline per-CLI watch/sandbox and safety
+  rules) and points unknown CLIs, drift, and deep topics to `vcharon agent-guide`; the commands it
   names are checked by `tests/test_guide.py`.
 
 ## How to run
