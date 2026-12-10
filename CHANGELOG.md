@@ -7,7 +7,15 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
-## Unreleased
+## 1.0.0rc1 — 2026-12-10
+
+The first release candidate for 1.0.0, a GitHub pre-release: `vcharon --update --rc` on 0.10.0
+offers it; a plain `--update` on 0.10.0 doesn't. Once on 1.0.0rc1, use `vcharon update` (a plain
+`vcharon update` on a pre-release build follows later release candidates and 1.0.0).
+
+**Updating from 0.10.0:** wire protocol 5, channel format, `vcharon.ini`, `channels.d/*.ini`, and
+`state/*.json` remain compatible with zero resets. `vcharon --update --rc` rewrites installed skill
+copies with the new `1.0.0rc1` binary.
 
 **Breaking CLI changes (DESIGN.md's "Stable"):**
 
@@ -96,6 +104,16 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
 - Marked `vcharon sync --repeat S` explicitly as internal in `--help`.
 - Added targeted exit-3 migration hints for `vcharon doctor ALIAS` (`--server ALIAS`) and
   `vcharon ping --server ALIAS` (positional `ALIAS`).
+
+Checked: the unit suite on Linux (measured, Python 3.13.5: 1929 tests — 1892 OK, 37 skipped, run
+via `tests/parallel.py` plus the SIGHUP `SIG_DFL` check and the 3 orphan-reaping tests after the
+version change), Ruff, the 100-character Python line check, and `release.yml`'s tag/notes check.
+CI before the version change (commit `980eec7`) passed on Linux, macOS and Windows with Python
+3.13 and 3.14, Ruff, `docs.yml`, and its real-SSH job on Linux (measured, 2026-12-10).
+
+Not run on this build: local PyInstaller binary build and smoke test (verified on Linux, macOS and
+Windows by `release.yml`), and the interactive multi-OS + SSH live agent round (planned on
+`1.0.0rc1` before `1.0.0`).
 
 ## 0.10.0 — 2026-12-09
 
