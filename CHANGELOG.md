@@ -7,6 +7,76 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
+## 1.0.0 — 2026-12-10
+
+1.0.0rc2's code — the first stable 1.0.0 release. Next to 0.10.0 (the previous final release),
+the changes are those in 1.0.0rc1 and 1.0.0rc2, summarized below. `vcharon --update` on 0.10.0
+or `vcharon update` on 1.0.0rc1 or 1.0.0rc2 offers it (updating rewrites installed `SKILL.md`
+copies with the new 1.0.0 binary).
+
+**Updating from 0.10.0, 1.0.0rc1 or 1.0.0rc2:** wire protocol 5, channel format (formats up to
+2), `vcharon.ini`, `channels.d/*.ini` and `state/*.json` remain compatible with zero resets.
+
+**Breaking CLI changes since 0.10.0 (DESIGN.md's "Stable"):**
+
+- **Verb splits & migration hints**: `vcharon --update` is now `vcharon update`; `vcharon list
+  --remove-idle` is now `vcharon prune` (`list` is read-only and accepts `[C ...]`,
+  `--home`/`--shared`, and `"root"` in `--json`); `vcharon watch C --stop` is now `vcharon
+  unwatch C` (`--until-change` and `--once` are mutually exclusive); `vcharon lead C --to @NAME`
+  and `lead C [--gone]` are now `vcharon lead offer C @NAME` and `vcharon lead take C [--gone]`.
+  Removed 0.10.0 spellings (plus `doctor ALIAS` and `ping --server ALIAS`) print exit-3 migration
+  hints.
+- **`post` flags**: `--file` is renamed to `--into` (mutually exclusive with `--steps`);
+  `--body-file PATH` (`-` for UTF-8 stdin, mutually exclusive with `--body`) is added; `--to`
+  repeats and splits commas/spaces (safe before `C`) and normalizes bare `all` to `@all`
+  (avoiding PowerShell `@all` variable splatting).
+- **Uniform schema-1 `--json` contract**: every structured `--json` verb prints exactly one JSON
+  object on stdout (`"schema": 1`, `"ok": true | false`, empty stderr on both success and
+  failure, including partial failures and exit-3 JSON errors on text-only verbs `agent-guide`,
+  `watch`, `sync`, `key` and `skill install`).
+- **Unified `vcharon agent-guide [TOPIC ...]` & fast-path `SKILL.md`**: `vcharon guide` is merged
+  into `vcharon agent-guide` (trimmed to 9,468 bytes to fit inline under Antigravity's ~10 KiB
+  `run_command` truncation limit), with the new `json` deep topic and `docs/GUIDE.md` removed;
+  added `--agent agy`, global flag hoisting (`--project`, `--role`, `-v`, `--json`), one-minute
+  check skip for all four documented CLIs (`claude`, `codex`, `opencode`, `agy`), and
+  self-sufficient lobby and work-channel fast paths in `SKILL.md`. See `1.0.0rc1` and `1.0.0rc2`
+  below for full details and adaptation notes.
+
+Checked: the unit suite on Linux (measured, Python 3.13.5, `umask 022`, after the version
+change): 1929 tests — 1892 OK, 37 skipped (1889 OK, 37 skipped in the full serial CI run with
+`SIGHUP` reset to `SIG_DFL`, plus the 3 orphan-reaping tests passing outside the sandbox PID
+namespace), Ruff, the 100-character Python line check, `tests.test_guide` and
+`tests.test_old_name` after the changelog edit, and `release.yml`'s tag/notes check.
+
+Checked: CI and Release workflows on `1b19c8a` (`1.0.0rc2`, identical code; measured,
+2026-12-10): `CI` passed on Linux, macOS and Windows with Python 3.13 and 3.14, Ruff, and the
+real-SSH job on Linux; `Docs` passed; `Release` built, tested, smoke-tested, checked real SSH
+flow on Linux, packed and installer-checked `vcharon-linux-x64`, `vcharon-darwin-arm64` and
+`vcharon-win-x64`.
+
+Checked: interactive multi-OS + SSH live rounds on `1.0.0rc2` standalone binaries with
+Antigravity (`agy`) — zero code bugs (measured, 2026-12-10): local Debian 13 `linux-x64` leader
+(bash 5.2.37, bundled Python 3.13.18) paired over SSH with (1) remote Debian 13 `linux-x64`
+(bash 5.2.37, bundled Python 3.13.18) and Windows NT `10.0.26300.0` `win-x64` (`pwsh` 7.6.11,
+bundled Python 3.13.17) in one 3-member channel, and (2) remote macOS `27.2.1` (Darwin `27.2.0`)
+`darwin-arm64` (`zsh` 5.9, bundled Python 3.13.17) in a second channel. Covered `SKILL.md`
+work-channel fast-path onboarding on all three OSes, whole inline delivery (zero truncation) of
+bare `vcharon agent-guide` and `vcharon agent-guide json` on Linux, Windows and macOS (`lead`
+also on Linux), `doctor --server --json` (protocol 5, 4 MiB echo), `update --check --json`,
+`list --json`, dry-run `prune --json`, all 8 exit-3 migration hints (text and `--json`),
+schema-1 `--json` error envelopes with 0-byte stderr (`-v --json`, missing `read` ID, text-only
+`--json`, hoisted global flags, live transient `busy` warnings on Windows `post` and macOS `lead
+offer`), `post` flags (non-leader `--to all` refusal, PowerShell leader `--to all`, comma and
+pre-channel repeated `--to`, `--into`, `--body-file` path and `-` stdin UTF-8, mutexes),
+byte-identical cross-SSH non-`.md` file sync across Linux/Windows and macOS/Linux, `unwatch
+--json`, `watch --once` (`EXIT nothing new (exit 16)`), Windows exit-code summary collapse
+(`16`/`17` -> `1`) vs Linux/macOS preservation (`16`/`17`), macOS standalone sandbox `semctl`
+behavior, 4-term (Linux -> Windows -> Linux -> Linux) and 3-term (Linux -> macOS -> Linux) SSH
+leader handoff round-trips, and `DONE` -> `CLOSED` -> `LEAVE` -> `close`.
+
+Not run on this build: local PyInstaller binary build and smoke test (verified on Linux, macOS
+and Windows by `release.yml`), and Windows Antigravity sandbox.
+
 ## 1.0.0rc2 — 2026-12-10
 
 The second release candidate for 1.0.0, a GitHub pre-release: a plain `vcharon update` on
