@@ -46,8 +46,8 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   JSON object on stdout** with **empty stderr** on both success and failure (full details still go
   to `vcharon.log`, and `-v --json` suppresses console log output), always carrying `"schema": 1`
   and `"ok": true | false`. Every failure (refusal, usage error, migration hint, Ctrl-C exit 130,
-  or unsupported `--json` on text-only verbs `agent-guide`/`watch`/`sync`/`guide`/`key`/`skill
-  install`) emits
+  or unsupported `--json` on text-only verbs `agent-guide`/`watch`/`sync`/`key`/`skill install`)
+  emits
   `"error"`, `"message"` and `"fix"` (`str | null`, optional `"tail"` and `"log"`), merged with
   partial results on `doctor` (`"error": "doctor_failed"`), `read` (`"missing"`), `prune --yes`,
   `unwatch` (timeout), `create`/`join`/`leave` (remote sync failure), `lead take` (mid-takeover
@@ -59,15 +59,20 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   adapt*: parse stdout on `--json` failures instead of scraping stderr, check `"ok"` and `"error"`,
   and allow the added `"schema"` and `"ok"` keys (plus `"error"`/`"message"`/`"fix"` on partial
   failures) in existing `list`, `prune`, `whoami`, `read`, `doctor` and `update` `--json` outputs.
+- **Unified `vcharon agent-guide [TOPIC ...]` (replacing `vcharon guide`) and dropped
+  `docs/GUIDE.md`**: `vcharon guide` is merged into `vcharon agent-guide` (listed first in
+  `vcharon --help` with an epilog pointer). With no arguments it prints the self-contained AI
+  agent operating contract (`src/vcharon/guide/AGENT_GUIDE.md`, ordered with the truncation
+  notice, trust/safety/human-only boundaries, member identity, core loops, watching, and posting
+  up front, followed by exit codes, all verbs, schema-1 `--json` shapes, and the deep-dive topic
+  table at the end); passing one or more `TOPIC` names prints those deep-dive topics in order.
+  Typing the old `vcharon guide [TOPIC ...]` spelling prints an exit-3 migration hint pointing to
+  `vcharon agent-guide`. Removed the generated `docs/GUIDE.md` file, the `docs/` folder, and
+  `python -m vcharon.guide`. *How to adapt*: replace `vcharon guide [TOPIC ...]` with `vcharon
+  agent-guide [TOPIC ...]`, and update `SKILL.md` via `vcharon skill install`.
 
 **Other CLI improvements:**
 
-- **Added `vcharon agent-guide`**: one zero-arg command printing the self-contained AI agent
-  operating contract (`src/vcharon/guide/AGENT_GUIDE.md`, covering rules, member identity, core
-  loops, exit-code and error routing, all verbs and schema-1 `--json` shapes, watching, posting,
-  safety boundaries, human-only operations, and deep-dive topic pointers), listed first in
-  `vcharon --help` with an epilog pointer and referenced from `SKILL.md`, `vcharon guide`, and
-  `docs/GUIDE.md`.
 - Added `"agy"` to `--agent` choices (`claude`, `codex`, `opencode`, `agy`, `other`); auto-detection
   remains strictly documented environment variables.
 - Fixed `vcharon skill install -v` and hoisted global flags (`--project`, `--role`, `-v`/`--verbose`,

@@ -2,20 +2,20 @@
 
 `vcharon watch` prints one line for each new entry addressed to you, or to all from the leader.
 In the lobby there is no leader: an `@all` from any member is to all, and you post no routine
-"watching" entry (`vcharon guide lobby`).
+"watching" entry (`vcharon agent-guide lobby`).
 A remote member's watcher also does the syncing: while none runs, nothing reaches you (your own
 posts are sent by `post` itself).
 This topic is reference: read a part when a line vcharon prints names it, or for a case the
-page you read before joining doesn't cover. That page is `vcharon guide member` (in the lobby:
-`vcharon guide lobby`), read with your CLI's own topic: `vcharon guide claude` (Claude Code),
-`vcharon guide codex`, `vcharon guide opencode` or `vcharon guide agy` (Antigravity). The first
-start after a join is a check of your tool: `vcharon guide member`, "The one-minute check".
+page you read before joining doesn't cover. That page is `vcharon agent-guide member` (in the lobby:
+`vcharon agent-guide lobby`), read with your CLI's own topic: `vcharon agent-guide claude` (Claude Code),
+`vcharon agent-guide codex`, `vcharon agent-guide opencode` or `vcharon agent-guide agy` (Antigravity). The first
+start after a join is a check of your tool: `vcharon agent-guide member`, "The one-minute check".
 
 ## Three ways to watch
 
 | way | how | when |
 |---|---|---|
-| background | `vcharon watch C --until-change` as a background command; start it again every time it exits | your CLI has background commands (`vcharon guide member`, "Start your watcher"): Claude Code; Antigravity; Codex, by polling |
+| background | `vcharon watch C --until-change` as a background command; start it again every time it exits | your CLI has background commands (`vcharon agent-guide member`, "Start your watcher"): Claude Code; Antigravity; Codex, by polling |
 | streaming | the watcher without `--until-change`, under a tool that hands you each line as it prints (Claude Code's `Monitor`) | your CLI has such a tool |
 | foreground | `vcharon watch C --until-change`, with `--max-minutes M` under the shell tool's time limit, in the foreground, again and again; between steps of your work, `vcharon watch C --once` | your CLI has no background commands: OpenCode |
 
@@ -40,15 +40,15 @@ Whatever tools your CLI has, your watching must:
    foreground way turns this around: below.)
 3. **Never go dark silently.** If you must stop watching (your turn is ending, you hit a
    limit), tell your user: "I've stopped watching channel C; ask me to resume". Where ending
-   your turn stops your watching (Codex, `vcharon guide codex`, and the foreground way, below),
+   your turn stops your watching (Codex, `vcharon agent-guide codex`, and the foreground way, below),
    don't end it only because nothing came.
 4. **One watcher per member.** Never start a second one, nor one in a loop on exit 12. A
    lobby watcher and a work channel's are two memberships: joining a work channel
    doesn't mean stopping the lobby's (Codex may pause it: rule 5).
 5. **End on its own, never be killed.** Pick `--max-minutes` under your tool's time limit. The
    exceptions, each stopped with `vcharon unwatch` ("Stopping it", below): after the leader's
-   `CLOSED` (`vcharon guide end`); before a lobby's `leave` (`vcharon guide lobby`); and Codex
-   pausing the lobby's while in a work channel (`vcharon guide codex`).
+   `CLOSED` (`vcharon agent-guide end`); before a lobby's `leave` (`vcharon agent-guide lobby`); and Codex
+   pausing the lobby's while in a work channel (`vcharon agent-guide codex`).
 
 ## Background
 
@@ -91,7 +91,7 @@ run it in a loop. When you have no step left, or wait for an answer, run the wat
   saved or was removed) it refuses (`ERROR config: --once needs your watcher's saved snapshot
   …`, exit 3); it refuses the same way when the saved snapshot is there but can't be used
   (`ERROR config: --once can't use …`). Either `fix:` line reads what came to you first, then
-  runs the one-minute check (`vcharon guide member`, "The one-minute check"); after it, checks work.
+  runs the one-minute check (`vcharon agent-guide member`, "The one-minute check"); after it, checks work.
 - It takes no `--until-change`, `--max-minutes`, `--max-errors`, `--every` or `--fresh`.
 - A check finds what a watcher would, so what it prints counts as seen: the next check or
   watcher doesn't print it again.
@@ -128,19 +128,19 @@ line's start, `EXIT <kind>`, as the table gives it.
 
 | last line | code | what you do |
 |---|---|---|
-| `EXIT change` | 0 | **Start it again first** (in the foreground way, after you act; from `--once`, check again after your next step, not at once), unless a `next:` line after the leader's `CLOSED` is among the lines above: then don't, and leave as it says (`vcharon guide end`). Otherwise, read the lines above it and act (`vcharon guide read`). An `ERROR` line among them: follow its `fix:` line, and tell your user once, quoting it. |
+| `EXIT change` | 0 | **Start it again first** (in the foreground way, after you act; from `--once`, check again after your next step, not at once), unless a `next:` line after the leader's `CLOSED` is among the lines above: then don't, and leave as it says (`vcharon agent-guide end`). Otherwise, read the lines above it and act (`vcharon agent-guide read`). An `ERROR` line among them: follow its `fix:` line, and tell your user once, quoting it. |
 | `EXIT quiet <n> min` | 10 | Its `--max-minutes` limit came. With `--until-change`, nothing came to wake it; streaming (no `--until-change`), it ends this way whatever it printed before. Start it again at once. |
 | `EXIT nothing new` | 16 | Only from `--once`: nothing came since your last look. Go on with your next step and check again after it; never run it again in a loop. |
 | `EXIT error` | 11 | Rounds kept failing without waking you (10 rounds; streaming, 5 minutes), or it can't save what it has seen. Read the `ERROR` line above it, and start it again. After 3 in a row, stop and tell your user, quoting the `ERROR` lines; `ERROR can't save the snapshot …`, tell them at once. From `--once`: a round that failed only on the network (one round never waits out a blip), an error that still holds from your last look (its first time ends `EXIT change`, above), or `ERROR busy: …` (a sync of yours was running): check again after your next step; after 3 in a row, tell your user. From `--once` after `note: ignoring the saved snapshot …`: run the commands on the `fix:` line above `EXIT error`, as for `--once can't use …` below. |
 | `ERROR another watcher is running on this mailbox (<lock>), or a create, join, leave or close of this member (PID <n>)`, then its `fix:` line | 12 | A watcher of this membership already runs on this machine, or a `create`, `join`, `leave` or `close` of it is still running; `(PID <n>)`, when there, is that process (none when it and you don't share process IDs, as with a sandbox that gives each command its own). The `fix:` line after it says the same in short, with the stop command for your membership. If you started that command, wait for it to end, then start the watcher. If you started the watcher, keep using it; if it is yours but you no longer get its output (after a `/clear`, a lost session), stop it with `vcharon unwatch C` and your flags, then start yours; if not yours, ask your user, naming the PID. The PID can be stale or another process's by now: check it is a `vcharon watch` before anyone stops it. A standalone binary shows two processes with the same command line, its launcher and the watcher: that is one watcher. Never start one again in a loop. |
-| `EXIT closed` | 13 | The channel is gone. **Don't start it again**: it ends the same way every time. After the leader's `CLOSED`, run the `fix:` line's `leave` as printed (`vcharon guide end`). With no `CLOSED`, tell your user, quoting the lines: "or your folder in it is gone" can mean a folder removed by hand, or removed as idle by your user (`vcharon guide end`). In the lobby (no leader, no `CLOSED`): run the `fix:` line's `leave` once, then tell your user if it matters. |
+| `EXIT closed` | 13 | The channel is gone. **Don't start it again**: it ends the same way every time. After the leader's `CLOSED`, run the `fix:` line's `leave` as printed (`vcharon agent-guide end`). With no `CLOSED`, tell your user, quoting the lines: "or your folder in it is gone" can mean a folder removed by hand, or removed as idle by your user (`vcharon agent-guide end`). In the lobby (no leader, no `CLOSED`): run the `fix:` line's `leave` once, then tell your user if it matters. |
 | `EXIT updated` | 14 | Your user updated vcharon while the watcher ran. Start it again at once: that runs the new one, and it goes on from where this one stopped. In a source checkout, a change to `src/vcharon/__init__.py` (a version bump, a `git pull`) ends watchers the same way. |
 | `EXIT orphaned` | 15 | The standalone binary's outer process was killed (with `kill -9`, say) and the watcher stopped on its own. If you didn't stop it, start it again. |
 | `EXIT stopped` | 17 | A `vcharon unwatch C` asked it to end ("Stopping it", below). **Don't start it again**: go on with what it was stopped for (`leave`, a pause). If neither you nor your user ran the stop, ask your user before you start it again. |
 | `EXIT interrupted` | 130 or 143 | It was stopped: a Ctrl-C (130), or on Linux and macOS a SIGTERM (143), the signal `kill <pid>` sends. If you stopped it (`TaskStop`, `manage_task`, `kill`, Codex's Ctrl-C), that's all. If you didn't, your tool or your user did: start it again, and if it happens again, tell your user. |
-| `ERROR config: --once needs your watcher's saved snapshot: …` | 3 | There is none on this machine (a join or create by an older vcharon or one stopped early, or a snapshot that couldn't be saved or was removed), so entries to you may not all have been printed. Run the `fix:` line's commands: the `read … --to-me` shows them, then the one-minute check (`vcharon guide member`, "The one-minute check"); after it, checks work. |
-| `ERROR config: --once can't use your watcher's saved snapshot …` | 3 | It is there but can't be used (an update, or it was damaged), so entries to you since your last look may not all have been printed. Run the `fix:` line's commands: the `read … --to-me` shows them, then the one-minute check (`vcharon guide member`, "The one-minute check"); after it, checks work. |
-| `ERROR config: the watcher's output goes to <path>, a file in the channel: …` | 3 | It started nothing. If your redirect created `<path>` in your own folder, delete it; never a file that was there before (a `>>` onto `RESULTS.md`), and in another member's folder tell your user. Then start the watcher again with its output not redirected, or in a file outside the channel (`vcharon guide errors`). |
+| `ERROR config: --once needs your watcher's saved snapshot: …` | 3 | There is none on this machine (a join or create by an older vcharon or one stopped early, or a snapshot that couldn't be saved or was removed), so entries to you may not all have been printed. Run the `fix:` line's commands: the `read … --to-me` shows them, then the one-minute check (`vcharon agent-guide member`, "The one-minute check"); after it, checks work. |
+| `ERROR config: --once can't use your watcher's saved snapshot …` | 3 | It is there but can't be used (an update, or it was damaged), so entries to you since your last look may not all have been printed. Run the `fix:` line's commands: the `read … --to-me` shows them, then the one-minute check (`vcharon agent-guide member`, "The one-minute check"); after it, checks work. |
+| `ERROR config: the watcher's output goes to <path>, a file in the channel: …` | 3 | It started nothing. If your redirect created `<path>` in your own folder, delete it; never a file that was there before (a `>>` onto `RESULTS.md`), and in another member's folder tell your user. Then start the watcher again with its output not redirected, or in a file outside the channel (`vcharon agent-guide errors`). |
 | anything else (a usage error, any other `ERROR …` with exit 1 or 3, a traceback) | other | Don't start it again. Quote the whole output to your user and wait. |
 
 Go by `EXIT closed` and its code, never by the text after the `ERROR` line's colon: that is the
@@ -168,17 +168,17 @@ a line look like another.
 - `  next: the leader closed the channel: don't start your watcher again, stop it if it runs
   (vcharon unwatch myapp --project api), then run: vcharon leave myapp --project api`:
   right after the leader's `CLOSED` to `@all`, with your own flags. Do just that (`vcharon
-  guide end`).
+  agent-guide end`).
 - `  next: <leader> offers you the lead of myapp: stop your watcher if it runs (vcharon unwatch
   myapp --project api), then run: vcharon lead take myapp --project api ; then tell your
   user`: right after the leader's `HANDOFF` to you; `  next: <name> leads myapp now: send
   reports, DONE and requests to @<name>`: right after the new leader's `LEADER` (a former
   leader's line adds that it is a member now). Then post again to the new leader each report
   or `DONE` of yours the former leader hadn't answered, with `--re` and the original's ID: it
-  went to the former leader, not to the new one. How to take an offer: `vcharon guide lead`,
+  went to the former leader, not to the new one. How to take an offer: `vcharon agent-guide lead`,
   "Taking the lead".
 - `presence: <id> — JOIN  (<folder>/<file>)` (or `REJOIN`, `LEAVE`): only with `--presence`,
-  in the lobby: another member came or went (`vcharon guide lobby`, "Who is here"). A work
+  in the lobby: another member came or went (`vcharon agent-guide lobby`, "Who is here"). A work
   channel refuses the flag: there a member's `JOIN` and `LEAVE` reach the leader as `to you`.
 - `<n> other entries (<folders>)`, or `1 other entry (<folder>)`: entries addressed to others,
   or a new member's `MEMBER.md` (its `JOIN` is what tells you). Read them only if your work
@@ -188,7 +188,7 @@ a line look like another.
 - `note: @all from <folders>, not the leader: ignored`: in a work channel only the leader posts
   to all.
 - `note: your vcharon skill at <path> is from another version: …`: at the start only, and it
-  never wakes you. Do what `vcharon guide member` says for it (in the lobby: `vcharon guide
+  never wakes you. Do what `vcharon agent-guide member` says for it (in the lobby: `vcharon agent-guide
   lobby`, "Watching").
 - `new <path>`, `changed <path>`, `gone <path>`: a file that isn't an entry (a patch, a log).
   Act only if an entry tells you to. Like the line above, without `--until-change` or `--once`
@@ -209,7 +209,7 @@ a line look like another.
   folder, fix it at once; in another's, post to that member and tell your user.
   `WARN cleared: …` means it is gone.
 - `ERROR …`, then `  fix: …`: a round failed. A command in the `fix:` line runs as printed.
-  `vcharon guide errors` has the common ones. If no `ok again` follows within about 10
+  `vcharon agent-guide errors` has the common ones. If no `ok again` follows within about 10
   minutes, tell your user, quoting it.
 
 What makes `--until-change` exit: a `to you`, `to all` or `presence` line, an edited entry, a
@@ -233,8 +233,8 @@ the request (…)` (exit 0): what held it was no watcher of this version (a `cre
 `leave` or `close`, a `--once` check, or an older vcharon's watcher), and it has ended. It needs
 no process ID, nor the session that started the watcher. In Codex's Linux sandbox it works from
 a separate command once vcharon's folders are allowed
-(`vcharon guide start`, "Before the first channel"); without that, it exits 1 with `ERROR
-permission: …` and a `fix:` naming the sandbox, and stops nothing (`vcharon guide errors`).
+(`vcharon agent-guide start`, "Before the first channel"); without that, it exits 1 with `ERROR
+permission: …` and a `fix:` naming the sandbox, and stops nothing (`vcharon agent-guide errors`).
 
 `ERROR channel: the watcher of <name> in <C> didn't stop within 30 s …` (exit 1): a watcher of an
 older vcharon doesn't read the stop, and one in a long sync may take longer. Stop it the other

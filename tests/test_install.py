@@ -631,8 +631,8 @@ class ImportsAtStartTest(unittest.TestCase):
         ran = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True,
                              timeout=60, check=False)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(json.loads(ran.stdout), ["vcharon.__main__", "vcharon.guide.__main__",
-                                                  "vcharon.helper", "vcharon.update"])
+        self.assertEqual(json.loads(ran.stdout), ["vcharon.__main__", "vcharon.helper",
+                                                  "vcharon.update"])
 
 
 

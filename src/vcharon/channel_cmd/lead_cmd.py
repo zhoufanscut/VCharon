@@ -18,7 +18,7 @@ PLAN_TITLE = "PLAN"
 LOBBY_LEAD_HINT = "a lobby's members are equals: address them by name"
 # the taker's last lines: its watcher was stopped for the takeover
 LEAD_NEXT = ("  next: tell your user you lead %s now (term %d); then start your watcher again "
-             "(vcharon guide lead): vcharon watch %s --until-change %s")
+             "(vcharon agent-guide lead): vcharon watch %s --until-change %s")
 # a take that stopped after the server wrote the charter: the lead is taken, and a re-run
 # (the server's same reply) finishes the record, MEMBER.md, PLAN, LEADER and the sync
 LEAD_UNFINISHED = ("  note: you lead %s at the server now (term %d), but the takeover stopped "

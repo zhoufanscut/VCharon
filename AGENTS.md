@@ -2,8 +2,8 @@
 
 Guidance for coding agents working **on VCharon's source**.
 
-> **Want to use VCharon in a channel?** That is another document: run `vcharon guide` (the
-> source is `src/vcharon/guide/*.md`, made into `docs/GUIDE.md`).
+> **Want to use VCharon in a channel?** That is another document: run `vcharon agent-guide` (the
+> source is `src/vcharon/guide/AGENT_GUIDE.md` and the topic files in `src/vcharon/guide/*.md`).
 
 VCharon gives AI agents file-based channels on one machine or across machines over ssh, with
 nothing installed on the server. [README.md](README.md) is for people using it;
@@ -24,8 +24,6 @@ CI=1 PATH=$PWD/.venv/bin:$PATH .venv/bin/python tests/parallel.py  # quick: a cl
 .venv/bin/python -m unittest tests.test_channel_join.CreateJoinTest -v  # one class
 
 .venv/bin/ruff check src tests                               # lint; CI runs exactly this
-
-.venv/bin/python -m vcharon.guide --write docs/GUIDE.md      # after editing src/vcharon/guide/*.md
 
 .venv/bin/pip install -e ".[build]" && .venv/bin/pyinstaller vcharon.spec   # the binary, in dist/
 sh tests/smoke.sh dist /tmp/vc-smoke                         # its smoke test, all in /tmp/vc-smoke
@@ -59,7 +57,7 @@ them on your own machine.
   ```
 
 - Tests are `unittest`, standard library only; no pytest.
-- A push that changes only docs (top-level `*.md`, `docs/`, `LICENSE`, the issue templates)
+- A push that changes only docs (top-level `*.md`, `LICENSE`, the issue templates)
   skips CI; `docs.yml` runs only the guards that read those files. The same check by hand:
 
   ```sh
@@ -158,7 +156,7 @@ Guards that fail the suite, and what to do:
 |---|---|---|
 | a `vcharon <verb>` string constant in `src` | `tests/test_commands.py` (`HINTS`) | add its source key and sample values to `HINT_VALUES` (None for a noncommand); the wording is read from src |
 | the helper's imports | `tests/test_bundle.py` | only the modules in `bundle.SERVER` are sent to the server; the failure names the new import: add that module if the server needs it, or move the import to client code; remove one the helper no longer reaches |
-| the guide | `tests/test_guide.py` | regenerate `docs/GUIDE.md`; every command and flag in the guide must parse |
+| the guide | `tests/test_guide.py` | every command, flag, and topic reference in `src/vcharon/guide/*.md` and `SKILL.md` must parse |
 | build history | `tests/test_guide.py` (`NoHistoryTest`) | remove milestone names, review tags, plan pointers from code, tests, README, DESIGN |
 | the old tool's name | `tests/test_old_name.py` | VCharon came from another tool, whose name appears only in the CHANGELOG line that says so; `ALLOWED` counts hits per file exactly |
 | a reference to a doc section | `tests/test_guide.py` (`DocReferenceTest`) | references go by heading name, as `(DESIGN, "Which membership")`; rename both together; never a section number |

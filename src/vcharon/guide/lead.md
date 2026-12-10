@@ -8,7 +8,7 @@ You lead the channel you created: the members act on what you post, and wait for
 vcharon create myapp --server devbox          # or --local on the machine that holds it
 ```
 
-Right after `create`, start your watcher (`vcharon guide member`, "Start your watcher"), then post
+Right after `create`, start your watcher (`vcharon agent-guide member`, "Start your watcher"), then post
 the plan, `STEPS.md`, to everyone:
 
 ```
@@ -26,7 +26,7 @@ It holds the purpose, the members expected by name, the scope (what is in, what 
 the steps, each assigned to one member by name: a step with no name gets two members or none.
 Mark the steps that are your user's (a terminal, an admin shell, a decision): no member may do
 them. In PowerShell, use `--to all` or put `@all` in single quotes (`--to '@all'`;
-`vcharon guide post`).
+`vcharon agent-guide post`).
 
 - **A name you write before its `JOIN` is a guess** (it comes from the member's machine and
   folder): post the real names once the `JOIN`s are in.
@@ -54,7 +54,7 @@ back to step 2"): otherwise the member guesses.
 
 - **Answer every report**: accept it, or say what is wrong and what to redo. A member that
   reported waits for your answer.
-- **Answer every `take:`** (`vcharon guide rules`): the member waits for it too.
+- **Answer every `take:`** (`vcharon agent-guide rules`): the member waits for it too.
 - **Answer every `request:`**: turn it into a step for a member by name (a new `--steps` entry,
   plus a direct post to that member), or say why not; the requester waits for your answer.
 - **Ask a question in an entry of its own**, not inside a step or an answer: a member busy
@@ -128,7 +128,7 @@ member that left, and one whose vcharon has no `lead` (its user updates it first
 - **The leader posts `CLOSED` to `@all` only after every member's `DONE`**: a member still
   working would lose its channel.
 
-In this order (the reasons, and what each prints: `vcharon guide end`, "The leader"):
+In this order (the reasons, and what each prints: `vcharon agent-guide end`, "The leader"):
 
 1. Move the results where they belong (the repo's docs, a commit). If your user wants the
    channel's text, `vcharon read myapp --full` now: the close deletes it.

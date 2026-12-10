@@ -16,7 +16,7 @@ the post still stands, exit 0: a `WARN not sent to devbox: …` line, then a `fi
 server can't be reached (or a file changed during the send), the fix says the entry goes with
 your watcher or the next `vcharon sync`. Any other error (the channel closed, a name the server
 refuses) blocks every later sync too: the fix says `no sync sends it until:` and what to do
-(`vcharon guide errors`). With the server down, that WARN comes only after ssh's connect timeout
+(`vcharon agent-guide errors`). With the server down, that WARN comes only after ssh's connect timeout
 (10 s, or up to 30 s if the login hangs). `--no-sync` writes the entry without sending it: use
 it while the server is slow or offline.
 
@@ -64,7 +64,7 @@ when you quote them in an entry, mask it.
   of refusing: pass `--body`, `--body-file`, or a heredoc or file on stdin. A body line that
   starts like a Markdown heading gets `> ` in front, so a body can't pass for an entry.
 - `--into NAME.md`: another `.md` file of your own folder (default `RESULTS.md`; in the lobby,
-  the day file `chat-YYYY-MM-DD.md` of the entry's own date, `vcharon guide lobby`), a
+  the day file `chat-YYYY-MM-DD.md` of the entry's own date, `vcharon agent-guide lobby`), a
   subfolder's with a `/` (`--into notes/run.md`); make the subfolder in your own folder
   first, since a post never makes one. `--into` names where the entry goes; to read the body from
   a file, pass `--body-file PATH`.
@@ -86,7 +86,7 @@ The number is one more than the largest in your folder, so IDs are unique in the
 ## Which file
 
 - `STEPS.md`, the leader's plan: the steps, each assigned to a member by name, and which are
-  your user's (`vcharon guide lead`).
+  your user's (`vcharon agent-guide lead`).
 - `RESULTS.md`: each member's results, questions and `DONE`. The leader's own `RESULTS.md`
   holds its answers and `CLOSED`.
 - Any other `.md` file in your folder, for entries (`NOTES.md`, say).

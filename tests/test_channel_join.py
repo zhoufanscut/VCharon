@@ -96,11 +96,11 @@ class CreateJoinTest(ChannelCase):
         # the next steps, with the flags that find the membership from any folder, then the OK
         # line, still the last; an agent other than Claude Code is told to check its tool
         self.assertEqual(out.splitlines()[-4:], [
-            client_env.runnable("  next: start your watcher now (vcharon guide member): "
+            client_env.runnable("  next: start your watcher now (vcharon agent-guide member): "
                               "vcharon watch game --until-change --project ui"),
             client_env.runnable(join_cmd.FIRST_CHECK),
-            client_env.runnable("  then post the plan (vcharon guide lead): vcharon post game "
-                              "--steps --to @all --title '…' --project ui, with the body on "
+            client_env.runnable("  then post the plan (vcharon agent-guide lead): vcharon post "
+                              "game --steps --to @all --title '…' --project ui, with the body on "
                               "stdin"),
             "OK  created game; your folder is %s" % own])
         # the record, the section, the local tree; the run pushed both files
@@ -143,7 +143,7 @@ class CreateJoinTest(ChannelCase):
             ("max files", "1000"), ("max entry kb", "1000")])
         self.assertEqual(dict(ch[0].header)["rules"], join_cmd.RULES)
         # the rules ship with vcharon itself: a command, not a path in a checkout
-        self.assertEqual(join_cmd.RULES, "vcharon guide rules")
+        self.assertEqual(join_cmd.RULES, "vcharon agent-guide rules")
 
     def test_create_local_and_join(self):
         # a server member leads; a Mac member joins over ssh
@@ -215,7 +215,7 @@ class CreateJoinTest(ChannelCase):
         # the watcher is next (a member posts no plan), then the check of the agent's tool,
         # then the note that the steps need its user's word; the OK line stays the last
         self.assertEqual(out.splitlines()[-4:], [
-            client_env.runnable("  next: start your watcher now (vcharon guide member): "
+            client_env.runnable("  next: start your watcher now (vcharon agent-guide member): "
                               "vcharon watch game --until-change --project x --role b"),
             client_env.runnable(join_cmd.FIRST_CHECK),
             "  note: if your user only asked you to join, ask them whether to work on the steps "

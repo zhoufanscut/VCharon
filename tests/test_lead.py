@@ -172,7 +172,7 @@ class OfferTest(LeadCase):
         self.assertIn("  posted LEADER mac-web#", out)
         self.assertEqual(out.splitlines()[-2:], [
             client_env.runnable("  next: tell your user you lead game now (term 2); then start "
-                              "your watcher again (vcharon guide lead): vcharon watch game "
+                              "your watcher again (vcharon agent-guide lead): vcharon watch game "
                               "--until-change --project web"),
             "OK  you lead game (term 2)"])
         chain, path = self.server_charter("mac-web")

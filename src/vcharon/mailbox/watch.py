@@ -197,7 +197,7 @@ STREAM_ERROR_ROUND = 30
 FOLDS = sys.platform in ("win32", "darwin")
 # vcharon's exit code for busy: another run of the job holds its lock (DESIGN, "Lock")
 BUSY = 2
-# exit codes of the watcher itself (vcharon guide watch)
+# exit codes of the watcher itself (vcharon agent-guide watch)
 EXIT_CHANGE, EXIT_QUIET, EXIT_ERROR, EXIT_LOCKED, EXIT_CLOSED = 0, 10, 11, 12, 13
 # a --once check that found nothing new: not 10, whose rule is "start it again at once", which
 # would make a check between steps a loop

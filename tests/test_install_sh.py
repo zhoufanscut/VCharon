@@ -195,8 +195,8 @@ class InstallShTest(unittest.TestCase):
             "Next:",
             "  vcharon --version        check that it runs",
             "  vcharon skill install    so Claude Code, Codex and Antigravity find vcharon:",
-            "                           a skill that points them at vcharon guide",
-            "  vcharon guide            the agent guide"])
+            "                           a skill that points them at vcharon agent-guide",
+            "  vcharon agent-guide      the agent guide"])
         self.assertEqual(self.server.asked, ["/latest", "/download/%s/%s" % (TAG, ASSET),
                                              "/download/%s/%s.sha256" % (TAG, ASSET)])
         # only the binary came out of the archive, and nothing else is left

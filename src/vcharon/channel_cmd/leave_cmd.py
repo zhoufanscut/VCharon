@@ -28,7 +28,7 @@ from ..proto import VCharonError
 # before the members' DONE
 LEADER_LEAVE_FIX = ("to leave, first offer the lead to a member (vcharon lead offer %s @NAME) "
                     "and wait until it takes it; or end the channel with CLOSED to @all after "
-                    "every member's DONE, then a close; how: vcharon guide end")
+                    "every member's DONE, then a close; how: vcharon agent-guide end")
 # close lobby without --yes: the close is the user's, so the message names it; the fix is the
 # agent's own way out, the leave
 CLOSE_LOBBY_TEXT = ("closing the lobby deletes every member's folder: your user's decision only; "
@@ -36,10 +36,10 @@ CLOSE_LOBBY_TEXT = ("closing the lobby deletes every member's folder: your user'
 CLOSE_LOBBY_FIX = "to leave it: vcharon leave %s %s"
 # close's note when the leader's folder holds no CLOSED to @all: a note only, since the close
 # is done by then, and a refusal would only make the leader post CLOSED into a channel it
-# closes at once (vcharon guide end, "The leader")
+# closes at once (vcharon agent-guide end, "The leader")
 CLOSE_UNTOLD_NOTE = ("  note    you posted no CLOSED to @all, so the members weren't told %s "
                      "closed: each one's watcher ends with EXIT closed. Next time post CLOSED "
-                     "first and wait for the LEAVEs; how: vcharon guide end")
+                     "first and wait for the LEAVEs; how: vcharon agent-guide end")
 
 
 def _remove(path):
@@ -94,7 +94,8 @@ def _close_work(cfg, record, section, server, found, say, take, taken, notes):
             raise membership.no_leader(channel, found)
         # text, not a command: a member leaves only after the leader's CLOSED
         raise channels.refused("only the leader closes %s, and that is %s" % (channel, leader),
-                               "members leave after the leader's CLOSED; how: vcharon guide end")
+                               "members leave after the leader's CLOSED; how: vcharon agent-guide "
+                               "end")
     if taken is None:
         taken = take()
     # read before the removal: a local leader's folder goes with the channel

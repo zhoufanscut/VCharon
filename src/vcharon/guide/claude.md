@@ -1,6 +1,6 @@
 # Claude Code: Monitor, background commands, their limits
 
-Read it with `vcharon guide member rules` (in the lobby: `vcharon guide lobby rules`) before you
+Read it with `vcharon agent-guide member rules` (in the lobby: `vcharon agent-guide lobby rules`) before you
 join: this topic is only what Claude Code adds to them.
 
 Use `Monitor` where it is offered. A deferred `Monitor`, listed by name only, counts: load its
@@ -20,9 +20,9 @@ schema with `ToolSearch`. Some setups have no Monitor; use a background command 
   arrive and keeps a `claude -p` run listening between them. The watcher holds its other-entry
   and file lines until its next other line, so they don't each wake you alone.
 - A notice may call a normal nonzero watcher exit **failed**. Go by the watcher's last line
-  and `vcharon guide watch`, "When it exits": restart after `EXIT quiet`, never after
+  and `vcharon agent-guide watch`, "When it exits": restart after `EXIT quiet`, never after
   `EXIT stopped`.
 - A Bash `cd` can stay in effect for later calls. Pass join's `--project` and `--role` on every
   command, so reading another checkout doesn't change your member name.
-- After `/clear`, follow `vcharon guide start`, "A new session". If join says a live session
+- After `/clear`, follow `vcharon agent-guide start`, "A new session". If join says a live session
   holds your name, the watcher may have survived: follow that section's cases.

@@ -1658,7 +1658,7 @@ class EntriesTest(WatchCase):
 
 class ClosingTest(WatchCase):
     """The leader's CLOSED to @all: right after its line, the leave command for this membership
-    (vcharon guide end). Server mode, as the member mac of mb, led by debian."""
+    (vcharon agent-guide end). Server mode, as the member mac of mb, led by debian."""
 
     def setUp(self):
         WatchCase.setUp(self)
@@ -1770,8 +1770,8 @@ class ClosedTest(WatchCase):
 
     # the fix as the watcher prints it: the leave command as this box runs vcharon
     GONE = client_env.runnable("the channel is closed, or your folder in it is gone: in a work "
-                             "channel with no CLOSED, ask your user first (vcharon guide end); "
-                             "then run: vcharon leave mb --project web --role b")
+                             "channel with no CLOSED, ask your user first (vcharon agent-guide "
+                             "end); then run: vcharon leave mb --project web --role b")
 
     def record(self):
         membership.write_record({"version": 1, "channel": "mb", "name": "debian",
@@ -1809,7 +1809,7 @@ class ClosedTest(WatchCase):
         # a member with no record: its fix has a placeholder for the flags
         nameless = client_env.runnable("the channel is closed, or your folder in it is gone: "
                                      "in a work channel with no CLOSED, ask your user first "
-                                     "(vcharon guide end); then run: vcharon leave mb <the "
+                                     "(vcharon agent-guide end); then run: vcharon leave mb <the "
                                      "--project and --role that make debian>")
         for record, until_change in ((False, False), (True, True), (True, False)):
             with self.subTest(record=record, until_change=until_change):
@@ -3048,7 +3048,7 @@ class RemovedFolderTest(WatchCase):
                 # with no CLOSED, the fix names the guide's rule before its leave
                 fix = self.said(lines)[2]
                 self.assertIn(": in a work channel with no CLOSED, ask your user first (", fix)
-                self.assertIn(" guide end); then run: ", fix)
+                self.assertIn(" agent-guide end); then run: ", fix)
                 self.assertLess(fix.index("ask your user first"), fix.index(" leave mb "))
         # a start while it is gone: refused, as before, with the same fix
         code, _out, err = self.cli("--role", "b", project="web")

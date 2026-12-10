@@ -963,8 +963,8 @@ class FixRoundTripTest(ChannelCase):
         # what the cases above printed: each command (twice for reset_hint's)
         self.assertGreaterEqual(n, 20, self.seen)
         verbs = {argv[0] for text in self.seen for argv in commands(text)}
-        self.assertEqual(verbs, {"post", "join", "list", "guide", "leave", "sync", "read", "key",
-                                 "setup", "lead"}, self.seen)
+        self.assertEqual(verbs, {"post", "join", "list", "agent-guide", "leave", "sync", "read",
+                                 "key", "setup", "lead"}, self.seen)
         self.assertEqual(len([t for t in self.seen if "--takeover" in t]), 2, self.seen)
 
     def test_the_help_examples_parse(self):
@@ -1080,6 +1080,8 @@ HINT_VALUES = {
     ('channels.py', '_take_marker', 0): ('game',),
     ('charter.py', 'RULES', 0): (),
     ('cli.py', 'DOCTOR_SERVER_HINT', 0): ('dev',),
+    ('cli.py', 'GUIDE_MIGRATION_HINT', 0): (),
+    ('cli.py', 'GUIDE_TOPICS_MIGRATION_HINT', 0): ('member',),
     ('cli.py', 'LEAD_MIGRATION_HINT', 0): (),
     ('cli.py', 'PING_ALIAS_HINT', 0): ('dev',),
     ('cli.py', 'PING_HELP_HINT', 0): (),
@@ -1097,13 +1099,8 @@ HINT_VALUES = {
     ('doctor.py', '_login', 0): ('dev',),
     ('doctor.py', '_made_by_the_run', 0): ("from.path x doesn't exist", 'game', FLAGS),
     ('fsops.py', 'SANDBOX_HINT', 0): ('/tmp/x',),
-    ('guide/__init__.py', 'document.parts', 0): None,  # generated guide header
-    ('guide/__init__.py', 'index', 0): (),
-    ('guide/__init__.py', 'index', 1): (),
-    ('guide/__init__.py', 'index', 2): (),
-    ('guide/__init__.py', 'index.lines', 0): None,  # guide usage template
     ('guide/__init__.py', 'unknown', 0):
-        ('start, member, post, watch, read, rules, lead, end', 'errors', 'start'),
+        ('start, member, post, watch, read, rules, lead, end', 'errors'),
     ('keys.py', 'KEY_EXAMPLE', 0): (),
     ('keys.py', 'MAC_AGENT_HINT', 0): (),
     ('keys.py', '_tool', 0): ('eval $(ssh-agent)',),
@@ -1165,13 +1162,13 @@ class HintInventoryTest(unittest.TestCase):
                          {("HINT", 0): "run vcharon sync %s %s again"})
 
     def test_runtime_literals_are_kept_outside_docstrings_and_parser_help(self):
-        source = ('"""Read vcharon guide start."""\n'
+        source = ('"""Read vcharon agent-guide start."""\n'
                   'def _parser():\n'
                   '    return "vcharon --help"\n'
                   'class Reader:\n'
-                  '    """Read vcharon guide rules."""\n'
+                  '    """Read vcharon agent-guide rules."""\n'
                   '    def hint(self):\n'
-                  '        """Read vcharon guide read."""\n'
+                  '        """Read vcharon agent-guide read."""\n'
                   '        return "vcharon read C"\n')
         self.assertEqual(hint_literals(source), {("Reader.hint", 0): "vcharon read C"})
 
@@ -1203,7 +1200,7 @@ class UnwatchFixTest(unittest.TestCase):
     def test_its_pointer_and_its_command(self):
         # the section pointer's comma sticks to the topic, so HINTS can't parse the whole text
         pointer, command = commands(stop.STOP_FIX % ("game", FLAGS))
-        self.assertEqual(pointer, ["guide", "watch,", "Stopping it"])
+        self.assertEqual(pointer, ["agent-guide", "watch,", "Stopping it"])
         self.assertEqual(command, ["unwatch", "game"] + FLAGS.split())
         parse(self, command)
 

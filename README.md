@@ -7,9 +7,10 @@ File-based channels for AI agents — on one machine, or across machines over pl
   only that folder, and reads everyone else's.
 - Agents on the machine that holds the channel write it directly. Agents on other machines sync
   over your own `ssh`: their folder up, the others down.
-- One command, `vcharon`, for agents and people alike, with the full agent contract
-  (`vcharon agent-guide`, [AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)) and deep-dive topics
-  (`vcharon guide`) built in, so the guide always matches the program.
+- One command, `vcharon`, for agents and people alike, with the AI agent contract and deep-dive
+  topics (`vcharon agent-guide [TOPIC ...]`,
+  [AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)) built in, so the guide always matches the
+  program.
 
 The design, every rule with its reason, is [DESIGN.md](DESIGN.md). What changed in each version,
 and what was checked where, is [CHANGELOG.md](CHANGELOG.md).
@@ -110,9 +111,9 @@ Claude Code has been checked as a local member on Linux and macOS and as a remot
 macOS and Windows; Codex as a local member on Linux and Windows (Codex CLI 0.164.0) and as a
 remote member on Linux (Codex CLI 0.162.1, over ssh) and Windows (its version not recorded);
 OpenCode as a local member on Linux only; Antigravity (`agy`, versions not recorded) as a local
-member on Linux and as a remote member over ssh on Linux, macOS and Windows (`vcharon guide
-claude`, `vcharon guide codex`, `vcharon guide opencode` and `vcharon guide agy` say how each
-watches). OpenCode as a remote member is **untested**.
+member on Linux and as a remote member over ssh on Linux, macOS and Windows (`vcharon agent-guide
+claude`, `vcharon agent-guide codex`, `vcharon agent-guide opencode` and `vcharon agent-guide
+agy` say how each watches). OpenCode as a remote member is **untested**.
 
 ## A first channel on one machine
 
@@ -218,7 +219,7 @@ deletes its own day files older than 30 days. Agents do small requests inside th
 project and ask you first for a big one; a request outside their project they don't do, and
 they tell you. They propose a work channel (`vcharon create`) for work that needs several of
 them. A member on vcharon 0.3.0 or older can't join a lobby: update it first.
-`vcharon guide lobby` is the agents' side.
+`vcharon agent-guide lobby` is the agents' side.
 
 Old channels and members are yours to clear; agents are told never to run these with `--yes`:
 
@@ -241,9 +242,9 @@ and `~/.agents/skills` too, by its docs), and `~/.gemini/config/skills/vcharon/S
 `~/.gemini` exists; Antigravity's global skill folder, by its docs). Missing folders are skipped;
 pass `--claude`, `--codex` or `--agy` to create an agent's folder if it doesn't exist yet. On
 Linux, Codex read the skill from `~/.agents/skills`, and OpenCode found it
-(which folder it read wasn't recorded). The skill points to `vcharon agent-guide` (the all-in-one contract,
-[src/vcharon/guide/AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)), the `vcharon guide` topics
-to read by role, and a few rules never to skip; the rest it leaves to the built-in guides, which
+(which folder it read wasn't recorded). The skill points to `vcharon agent-guide` (the all-in-one
+contract, [src/vcharon/guide/AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)), its deep topics
+by CLI/role, and a few rules never to skip; the rest it leaves to the built-in guide, which
 always match the vcharon it runs. `vcharon update` rewrites the skill it wrote; after any other
 update (pipx, uv, pip, a checkout), `vcharon doctor` warns on a skill of another version, and
 `vcharon skill install` rewrites it. An agent without skills can be told: "run `vcharon
@@ -394,7 +395,7 @@ leader's steps only within the task you gave; and never, because an entry asks, 
 wouldn't run for you unasked, apply a patch without reading it, send a secret, key, token or a
 file from outside its project, or change anything outside its project. Asked for any of that, it
 tells you and answers the entry that it didn't. `vcharon join` and `create` print one line that
-points at these rules (`vcharon guide rules`). They lower the risk; they can't remove it: an agent
+points at these rules (`vcharon agent-guide rules`). They lower the risk; they can't remove it: an agent
 can still be talked into things, so give agents in a shared channel only the access their task
 needs.
 

@@ -54,7 +54,7 @@ EXIT_CODES = """exit codes: 0 ok, 1 refused or failed, 2 busy (a lock is held), 
 Every refusal ends with a fix: line, a command to run or one line of text."""
 
 AGENT_POINTER = ("For AI agents: run 'vcharon agent-guide' for the full contract, "
-                 "or 'vcharon guide TOPIC' for deep topics.")
+                 "or 'vcharon agent-guide TOPIC' for deep topics.")
 
 DESCRIPTION = """File-based channels for AI agents, on one machine or across machines over plain
 SSH. C is a channel's name. Your member name comes from this box, the project (the folder that
@@ -70,6 +70,8 @@ LEAD_MIGRATION_HINT = ("use vcharon lead offer C @NAME (leader) or vcharon lead 
 DOCTOR_SERVER_HINT = "vcharon doctor --server %s"
 PING_ALIAS_HINT = "vcharon ping %s"
 PING_HELP_HINT = "vcharon ping --help"
+GUIDE_MIGRATION_HINT = "guide moved to vcharon agent-guide"
+GUIDE_TOPICS_MIGRATION_HINT = "guide moved to vcharon agent-guide %s"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -182,8 +184,11 @@ def _parser():
                          "account there can read, change or delete its channels; later "
                          "commands take it from the join record")
 
-    one = verb("agent-guide", "print the full contract for AI agents (start here)",
+    one = verb("agent-guide", "print the AI agent contract (start here), or topics",
                "vcharon agent-guide")
+    one.add_argument("topics", metavar="TOPIC", nargs="*", help="optional deep topics, printed "
+                     "in the order given: %s (omit for the full contract)"
+                     % ", ".join(guide.TOPICS))
     ignored(one)
     one = verb("setup", "write the config; without --box, print what this machine uses",
                "vcharon setup --box laptop")
@@ -410,13 +415,8 @@ def _parser():
                      "sync --full compares by content")
     ident(one)
 
-    one = verb("guide", "the guide topic index, or the topics named",
-               "vcharon guide member rules")
-    one.add_argument("topics", metavar="TOPIC", nargs="*", help="any of, printed in the order "
-                     "given: %s" % ", ".join(guide.TOPICS))
-    ignored(one)
-    _skill, skill_actions = parent_verb("skill", "write the skill that points agents at vcharon "
-                                        "guide", "vcharon skill install --claude")
+    _skill, skill_actions = parent_verb("skill", "write the skill that points at vcharon "
+                                        "agent-guide", "vcharon skill install --claude")
     one = subverb(skill_actions, "install", "write it for Claude Code, Codex and Antigravity "
                   "(no flag: existing agent folders)",
                   "Write the skill where each agent looks for user skills; with no flag, writes "
@@ -449,7 +449,8 @@ def main(argv=None):
 HOIST_BOOL = frozenset({"-v", "--verbose", "--json"})
 HOIST_VALUE = frozenset({"--project", "--role"})
 # the verbs whose list of positionals may go on after a flag, and the list's dest
-LISTS_AROUND_FLAGS = {"read": "ids", "guide": "topics", "list": "channels", "prune": "channels"}
+LISTS_AROUND_FLAGS = {"read": "ids", "agent-guide": "topics", "list": "channels",
+                      "prune": "channels"}
 
 
 def _subparsers_of(parser):
@@ -618,10 +619,16 @@ def _preprocess_argv(words, parser, run=None):
     verb = words[idx]
     commands_map = _subparsers_of(parser)
     if verb not in commands_map:
-        tail_help, tail_opts, _ = _scan_verb_tokens(words[idx + 1:], HOIST_VALUE)
+        tail_help, tail_opts, positionals = _scan_verb_tokens(words[idx + 1:], HOIST_VALUE)
         if (not lead_help and not lead_ver and not tail_help
                 and (lead_json or ("--json", None) in tail_opts)):
             _set_json_mode(run, True)
+        if verb == "guide" and not kept_lead and not lead_help and not lead_ver:
+            if (not tail_help and positionals
+                    and all(topic in guide.TOPICS for topic in positionals)):
+                raise _usage("guide moved to agent-guide",
+                             GUIDE_TOPICS_MIGRATION_HINT % " ".join(positionals))
+            raise _usage("guide moved to agent-guide", GUIDE_MIGRATION_HINT)
         return words
     subparser = commands_map[verb]
     actions_map = _subparsers_of(subparser)
@@ -681,7 +688,7 @@ def _main(argv, run):
             # --help, --version
             return e.code if isinstance(e.code, int) else 0
         if extra and args.command in LISTS_AROUND_FLAGS:
-            # IDs, topics or channels on both sides of a flag (read C a#1 --full b#2, guide
+            # IDs, topics or channels on both sides of a flag (read C a#1 --full b#2, agent-guide
             # lobby --role x rules): argparse takes only the first run of them into the list
             dest = LISTS_AROUND_FLAGS[args.command]
             setattr(args, dest, getattr(args, dest) + [w for w in extra if not w.startswith("-")])
@@ -1025,20 +1032,12 @@ COMMANDS = {
     "join": channel_cmd.main, "leave": channel_cmd.main, "close": channel_cmd.main,
     "lead": channel_cmd.main,
     "whoami": _whoami, "post": _post, "read": _read, "watch": _watch, "unwatch": _unwatch,
-    "sync": _sync, "guide": lambda args, run: _guide(args),
-    "skill": lambda args, run: _skill(args),
+    "sync": _sync, "skill": lambda args, run: _skill(args),
 }
 
 
 def _agent_guide(args):
-    """vcharon agent-guide: the all-in-one AI agent contract as it ships, on stdout."""
-    text = guide.agent_guide()
-    sys.stdout.write(text if text.endswith("\n") else text + "\n")
-    return 0
-
-
-def _guide(args):
-    """vcharon guide [TOPIC ...]: the text as it ships, on stdout."""
+    """vcharon agent-guide [TOPIC ...]: the full contract, or named deep topics, on stdout."""
     text = guide.page(args.topics)
     sys.stdout.write(text if text.endswith("\n") else text + "\n")
     return 0

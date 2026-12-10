@@ -743,7 +743,7 @@ def _own_folder(job, log, dry_run):
 SOURCE_HINTS = frozenset([pathrules.UNSAFE_HINT, pathrules.COLLISION_HINT,
                           source.LINKS_HINT, source.NAME_HINT])
 MAILBOX_DOWN_HINT = ("the writer of each folder named above %s; your up still runs; more: "
-                     "vcharon guide errors")
+                     "vcharon agent-guide errors")
 # with the writer's folder, since up's paths are relative to it
 MAILBOX_UP_HINT = "%s in your own folder (%s/)"
 # kept in membership: a local member's watch prints it too

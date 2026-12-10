@@ -55,11 +55,11 @@ REMOVE_FAILED = ("note: couldn't delete %s (older than %d days): %s; your folder
 # constant of its own: the watcher tells a gone channel by it (EXIT closed), and the
 # commands after it are printed as the box runs vcharon (client_env.runnable), not as written.
 # The steps name the guide's rule before the leave: in a work channel with no CLOSED, the folder
-# may have gone by hand or as idle, and the agent asks its user before it leaves (vcharon guide
-# end, "The channel is gone"); a lobby has no CLOSED, and its members just leave.
+# may have gone by hand or as idle, and the agent asks its user before it leaves (vcharon
+# agent-guide end, "The channel is gone"); a lobby has no CLOSED, and its members just leave.
 CHANNEL_GONE_PREFIX = "the channel is closed, or your folder in it is gone: "
-GONE_STEPS = ("in a work channel with no CLOSED, ask your user first (vcharon guide end); then "
-              "run: vcharon leave %s %s")
+GONE_STEPS = ("in a work channel with no CLOSED, ask your user first (vcharon agent-guide end); "
+              "then run: vcharon leave %s %s")
 CHANNEL_GONE_HINT = CHANNEL_GONE_PREFIX + GONE_STEPS
 # the code of channels.shared_root's refusal of a folder it found
 SHARED_CHECK_CODE = "unsafe_dir"

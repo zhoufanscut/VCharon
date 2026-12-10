@@ -188,8 +188,8 @@ class JoinTest(LobbyCase):
     def test_the_first_join_makes_it_and_the_next_joins(self):
         out = self.ok("join", "lobby", "--local")
         self.assertIn("  claimed lobby/mac-web; made the lobby\n", out)
-        self.assertIn(join_cmd.LOBBY_NOTE.replace("vcharon guide",
-                                                     "%s guide" % self.command()), out)
+        self.assertIn(join_cmd.LOBBY_NOTE.replace("vcharon agent-guide",
+                                                     "%s agent-guide" % self.command()), out)
         self.assertNotIn(join_cmd.ASK_USER, out)
         # the next step and the first-time check name the lobby's page, not member's
         lines = out.splitlines()

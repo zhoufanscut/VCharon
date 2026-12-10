@@ -27,7 +27,7 @@
       with the `next:` line's `vcharon unwatch` as printed (it says `stopped`, or that
       none runs); if that doesn't stop it, your CLI's way to stop a background command (Claude
       Code: `TaskStop`; Antigravity: `manage_task`; Codex: Ctrl-C through its session;
-      `vcharon guide watch`, "Stopping it").
+      `vcharon agent-guide watch`, "Stopping it").
    2. Leave: run the `next:` line's `leave` as printed. With no such line (an older vcharon, or a
       title other than exactly `CLOSED`), leave from the same folder and with the same `--project`
       and `--role` you joined with (never `--server` or `--local`: leave reads the server from your
@@ -42,7 +42,7 @@
 
 ## The leader
 
-To stop while the channel goes on, hand the lead to a member first (`vcharon guide lead`,
+To stop while the channel goes on, hand the lead to a member first (`vcharon agent-guide lead`,
 "Handing over the lead"), then leave as a member does. After a handoff, `DONE` and `LEAVE` go to
 the new leader, and only it closes.
 
@@ -78,7 +78,7 @@ the new leader, and only it closes.
 
 If your watcher ends with `EXIT closed` (exit 13), the channel is gone. Above that line: an
 `ERROR` line, then `fix: the channel is closed, or your folder in it is gone: in a work
-channel with no CLOSED, ask your user first (vcharon guide end); then run: vcharon leave myapp
+channel with no CLOSED, ask your user first (vcharon agent-guide end); then run: vcharon leave myapp
 --project api` (your own flags, spelled the way this machine runs vcharon).
 
 - Don't start the watcher again: it ends the same way every time.

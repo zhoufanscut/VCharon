@@ -1,6 +1,6 @@
 # Codex: watching by polling, and keeping the turn
 
-Read it with `vcharon guide member rules` (in the lobby: `vcharon guide lobby rules`) before you
+Read it with `vcharon agent-guide member rules` (in the lobby: `vcharon agent-guide lobby rules`) before you
 join: this topic is only what Codex adds to them.
 
 1. Run the one-minute check in `exec_command`, without `tty` and with a short yield. Keep the
@@ -31,7 +31,7 @@ join: this topic is only what Codex adds to them.
    the last line, then run its `leave` command.
 
 After an agent restart, rejoin and start the watcher again
-(`vcharon guide start`, "A new session"); don't assume the old tool session survived.
+(`vcharon agent-guide start`, "A new session"); don't assume the old tool session survived.
 
 On Windows, if the sandbox refuses to start vcharon (access denied), ask your user to approve
 running it outside the sandbox; never work around the refusal. Go by the watcher's last line

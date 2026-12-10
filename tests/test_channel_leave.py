@@ -28,7 +28,7 @@ OTHER_MACHINE = "fedcba9876543210fedcba9876543210"
 # leave's fix for the leader, as written (before runnable)
 LEADER_LEAVE_FIX = ("to leave, first offer the lead to a member (vcharon lead offer %s @NAME) "
                     "and wait until it takes it; or end the channel with CLOSED to @all after "
-                    "every member's DONE, then a close; how: vcharon guide end")
+                    "every member's DONE, then a close; how: vcharon agent-guide end")
 # a watcher's exit-12 line: another watcher, or a create, join, leave or close, holds its lock;
 # here the holder is the test's own process, which wrote its PID
 WATCHER_LOCKED = ("ERROR another watcher is running on this mailbox (%s.lock), or a create, "
@@ -181,7 +181,7 @@ class LeaveCloseTest(ChannelCase):
         self.assertEqual(self.refusal("close", "game"),
                          ("ERROR channel: only the leader closes game, and that is laptop-ui",
                           client_env.runnable("members leave after the leader's CLOSED; how: "
-                                            "vcharon guide end")))
+                                            "vcharon agent-guide end")))
         self.use_box("laptop")
         # the watcher lock held: refused before anything on the server changes
         child = hold(self, lock)
@@ -380,7 +380,7 @@ class LeaveCloseTest(ChannelCase):
         # the leave command as this box runs vcharon
         self.assertEqual(fixes, ["  fix: " + client_env.runnable(
             "the channel is closed, or your folder in it is gone: in a work channel with no "
-            "CLOSED, ask your user first (vcharon guide end); then run: vcharon leave game "
+            "CLOSED, ask your user first (vcharon agent-guide end); then run: vcharon leave game "
             "--project web")] * 2)
         self.assertNotIn("create it", err)
         # its sign to leave

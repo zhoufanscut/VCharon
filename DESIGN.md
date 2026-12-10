@@ -9,7 +9,7 @@ This file is how VCharon works now: each rule, with the reason for it. It is edi
 when a rule changes, in the same commit as the code. It holds no history: what shipped in which
 version is in [CHANGELOG.md](CHANGELOG.md), why one change was made is in its commit message.
 Setup and use are in [README.md](README.md); what an agent needs is the guide
-(`vcharon guide`, [docs/GUIDE.md](docs/GUIDE.md)).
+(`vcharon agent-guide`, [AGENT_GUIDE.md](src/vcharon/guide/AGENT_GUIDE.md)).
 
 Code comments cite this file by section name: `(DESIGN, "Which membership")`. A test checks that
 every such name is a heading here.
@@ -213,10 +213,9 @@ src/vcharon/
   client_env.py    client folders, self-invocation, PATH, client id, agent detection  client
   log.py           log files                                                          client
   mailbox/         snapshot.py, stop.py, stream.py, post.py, read.py, watch.py        client
-  guide/           AGENT_GUIDE.md and the agent guide, one .md file per topic         client
+  guide/           AGENT_GUIDE.md and deep-dive topics, one .md file per topic        client
   skill/           SKILL.md, which vcharon skill install writes                       client
 tests/             unittest, standard library only; shared helpers in util.py
-docs/GUIDE.md      made from src/vcharon/guide/*.md; a test fails when they differ
 ```
 
 The bundle sent to the server holds the "both" and "server" modules and the package's
@@ -1045,8 +1044,8 @@ a remote member's machine:
   root](#the-shared-root)). VCharon adds no login or encryption of its own; it relies on ssh.
 - A member's folder is written only by that member: on a remote member's machine the other
   folders are copies, and a copy is never sent back.
-- Entries are input, not orders: `join` and `create` print one line pointing at `vcharon guide
-  rules`, which says an entry never overrides the user. Readers enforce what they can: `@all`
+- Entries are input, not orders: `join` and `create` print one line pointing at `vcharon
+  agent-guide rules`, which says an entry never overrides the user. Readers enforce what they can: `@all`
   from anyone but the leader is ignored (in a work channel; [The lobby](#the-lobby) has no
   leader), and an ID in the wrong folder is flagged. Who leads is read from the charters'
   terms in the members' folders ([Leader handoff](#leader-handoff)): a member that writes a
@@ -1823,7 +1822,7 @@ VCharon, and an older one must not misread a newer channel.
 ```
 leader: linux-api
 created: 2026-10-02 10:12:05
-rules: vcharon guide rules
+rules: vcharon agent-guide rules
 format: 1
 created by: vcharon 0.1.0
 max mb: 50
@@ -2191,8 +2190,7 @@ by each machine's own clock, and nothing else in a channel's files can show a ga
 
 ```
 Agent contract & docs
-  vcharon agent-guide [--project P] [--role R]
-  vcharon guide  [TOPIC ...] [--project P] [--role R]
+  vcharon agent-guide [TOPIC ...] [--project P] [--role R]
 
 Set up (once per machine)
   vcharon setup  [--box NAME] [--json] [--project P] [--role R]
@@ -2236,7 +2234,7 @@ Every verb also takes `-v` (log lines to stderr too). Global flags (`--project`,
 its sub-action.
 
 - **`--project` and `--role` on every verb**: `agent-guide`, `setup`, `key`, `doctor`, `ping`,
-  `update`, `skill install`, `list`, `prune` and `guide` act on no membership and ignore them.
+  `update`, `skill install`, `list` and `prune` act on no membership and ignore them.
   Why: the guide has a second session in a folder pass `--role` on every command.
 - **Flat verbs, the channel first, `C` always required** where a channel is meant: no "the only
   channel I joined" guess, since an explicit name is easier to get right and to read back.
@@ -2256,14 +2254,14 @@ its sub-action.
   JSON object. Ctrl-C emits `{"schema": 1, "ok": false, "error": "interrupted", "message":
   "interrupted", "fix": null}` (exit 130). Detection is token-aware: `--help`, `-h`, `--version`,
   option values (`--title --json`, `--body --json`, `--server --json`) and tokens after `--` never
-  enable JSON mode. Passing `--json` to a text-only verb (`agent-guide`, `watch`, `sync`, `guide`,
-  `key`, `skill install`) exits 3 with the JSON error envelope (`--json is not supported by
+  enable JSON mode. Passing `--json` to a text-only verb (`agent-guide`, `watch`, `sync`, `key`,
+  `skill install`) exits 3 with the JSON error envelope (`--json is not supported by
   <verb>`). Why: agents
   and scripts can parse stdout unconditionally on any exit code without stderr scraping or double
   objects.
 - **Short help**: `vcharon --help` fits one screen, lists `agent-guide` first, prints the exit
-  codes, and ends with a pointer to `vcharon agent-guide` and `vcharon guide TOPIC`; each verb's
-  `--help` shows one example.
+  codes, and ends with a pointer to `vcharon agent-guide` and `vcharon agent-guide TOPIC`; each
+  verb's `--help` shows one example.
 - `setup` writes the config, or prints what this machine uses; `doctor` checks this machine
   (how VCharon was installed, other vcharon installs on PATH, Python, config, box, ssh client,
   ssh-agent keys, folders, machine id, shared root), each server of the channels joined or the
@@ -2292,25 +2290,22 @@ its sub-action.
   folder, stage dirs too, no link followed: disk use, not what the limits count, so it can pass
   `max mb` with no limit hit. Why: only `close` deletes a channel, so a forgotten one stays
   until someone sees it. `prune`: [Removing idle members](#removing-idle-members).
-- `agent-guide` prints the all-in-one AI agent operating contract from
-  `src/vcharon/guide/AGENT_GUIDE.md` via `importlib.resources` (listed first in `vcharon --help`
-  with an epilog pointer, kept under `GUIDE_MAX_BYTES = 26000` so Claude Code and Codex receive it
-  whole in one call, while Antigravity reads its saved step file when truncated). Why: an agent
-  without a skill installed can onboard in a single zero-arg command that always matches the
-  installed `vcharon`.
-- `guide` with no topic prints the topic index and the first-reading commands, so discovering
-  a topic does not also print a long reference page. `guide start` prints setup and new-session
-  cases. Named topics print the guide built into this VCharon, so it always matches the
-  program it runs. Several topics (`guide member rules`) print in the order given,
+- `agent-guide` prints the built-in AI agent guide via `importlib.resources`, so what an agent
+  reads always matches the installed `vcharon`. With no topic, it prints the all-in-one operating
+  contract from `src/vcharon/guide/AGENT_GUIDE.md` (listed first in `vcharon --help` with an
+  epilog pointer, ordered with the truncation notice, safety/trust/human-only boundaries,
+  identity, core loops, watching, and posting up front and lookup tables plus the topic map at
+  the end, and kept under `GUIDE_MAX_BYTES = 26000` so Claude Code and Codex receive it whole in
+  one call while Antigravity reads its saved step file when truncated). Named topics
+  (`agent-guide member rules`, `agent-guide codex`) print the deep-dive pages in the order given,
   each as it prints alone, one blank line between; a topic named twice prints once; an unknown
-  one among them refuses them all before anything is printed (exit 3). Topics after a flag
-  count too (`guide lobby --role x rules`): an agent adds its flags anywhere. Why: a member's
-  first read is one command, its role's topics plus `rules` and its CLI's topic; the pages
-  before joining hold the normal path whole and every rule an agent gets no signal for when it
-  breaks it, and the rest is reference, read when a line vcharon prints names it. CLI topics
-  hold operating instructions; dated test accounts belong in the CHANGELOG, so every new
-  agent session need not read the same evidence. Reference pages point to the normal-path
-  instructions rather than repeat them; each role's first read stays complete on its own.
+  one among them refuses them all before anything is printed (exit 3). Topics after a flag count
+  too (`agent-guide lobby --role x rules`): an agent adds its flags anywhere. Typing the old
+  `vcharon guide` spelling exits 3 with a migration hint pointing to `vcharon agent-guide`. Why:
+  one verb covers both single-call onboarding for agents without a skill and on-demand deep
+  topics referenced by `fix:`/`note:` lines; CLI topics hold operating instructions while dated
+  test accounts belong in the CHANGELOG, and reference pages point to normal-path instructions
+  rather than repeat them.
   `skill install` writes a short skill that points at it, to each agent's user skill location,
   and overwrites only a file holding its own marker line: `--claude` writes
   `~/.claude/skills/vcharon/SKILL.md` (Claude Code; also read by OpenCode), `--codex` writes
@@ -2662,9 +2657,9 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   (its `bundle` line; `--json`'s `helper_bundle`: module count, whether `vcharon.helper` is in
   it, size). `tests/smoke.sh DIST WORK` runs a built binary through `--version`, `doctor --json`
   (schema 1, the bundle has the helper; the install kind is `binary`), `setup --box ci`, `create
-  smoke --local`, `post`, `read --json` (schema 1), `agent-guide`, `guide`, `skill install` and
-  `close`, everything in WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the helper on a real
-  server.
+  smoke --local`, `post`, `read --json` (schema 1), `agent-guide` (bare and `start`), `skill
+  install` and `close`, everything in WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the
+  helper on a real server.
 - **Installers**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) read the latest release
   (stripping a leading `v` or `V` from the tag, as `update` does),
   download the archive and its `.sha256` (a mismatch fails, a file without a sha256 fails, none
@@ -2961,8 +2956,8 @@ which and how to adapt. A channel format change is always a minor version at lea
   its `chdir`, never the path it changed to. Why: macOS's getcwd gives `/private/var/…` for a
   temp folder made as `/var/…`.
 - Guards on the repo itself: the guide's commands and flags parse with the command line's own
-  parser; `docs/GUIDE.md` matches what `guide/*.md` makes; no milestone or review tag in the
-  code, tests, README or DESIGN; the old tool's name nowhere but the CHANGELOG line that says
+  parser; no milestone or review tag in the code, tests, README or DESIGN; the old tool's name
+  nowhere but the CHANGELOG line that says
   where VCharon came from; every reference by name to a section of DESIGN.md or README.md names
   a heading that exists, and none goes by a section number; every `vcharon <verb>` string
   constant in `src` is discovered into `tests/test_commands.py`'s `HINTS`, with sample
@@ -2984,7 +2979,7 @@ which and how to adapt. A channel format change is always a minor version at lea
   file, so `agy` and `SKILL.md` tell it to read that saved file whole when truncated).
 - CI runs the suite on Linux, macOS and Windows, each with Python 3.13 and 3.14, and `ruff check src
   tests` on one row.
-- A push or pull request that changes only docs (top-level `*.md`, `docs/`, `LICENSE`, the issue
+- A push or pull request that changes only docs (top-level `*.md`, `LICENSE`, the issue
   templates) skips CI and runs `docs.yml` instead: `tests.test_guide` and `tests.test_old_name`
   on one Linux row, the guards that read those files. Its paths and `ci.yml`'s `paths-ignore`
   are the same list. A release tag still runs the whole suite.

@@ -875,7 +875,7 @@ def charter_text(name, number, term=None, after=None, leader=None):
     lines = ["# CHANNEL", "", "## 2026-10-23 10:00:00 — %s#%d — channel" % (name, number),
              "to: %s" % ("@all" if term is None else "@" + name),
              "leader: %s" % (leader or name), "created: 2026-10-23 10:00:00",
-             "rules: vcharon guide rules"]
+             "rules: vcharon agent-guide rules"]
     if term is not None:
         lines.append("term: %d" % term)
     if after is not None:
@@ -1260,7 +1260,7 @@ _COMMAND = re.compile(r"(?:\A|(?<=[ (`:]))vcharon (?=\S)")
 
 def commands(text):
     """Each `vcharon …` command in text, as argv after `vcharon`. One that opens a parenthesis,
-    `(vcharon guide watch)`, ends at its closing one."""
+    `(vcharon agent-guide watch)`, ends at its closing one."""
     out = []
     for m in _COMMAND.finditer(text):
         rest = text[m.end():]

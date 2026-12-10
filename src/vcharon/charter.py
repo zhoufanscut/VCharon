@@ -65,7 +65,7 @@ NO_KIND_HINT = "ask your user which channel to join"
 
 
 # CHANNEL.md's rules: header, for every member who reads it
-RULES = "vcharon guide rules"
+RULES = "vcharon agent-guide rules"
 
 
 def charter_entry(channel, name, version, limits, now, kind=None):

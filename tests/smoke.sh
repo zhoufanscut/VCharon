@@ -108,10 +108,10 @@ AGENT_BYTES="$(wc -c < agent-guide.txt | tr -d ' ')"
 [ "${AGENT_LINES}" -gt 100 ] || fail "vcharon agent-guide printed too few lines (${AGENT_LINES})"
 [ "${AGENT_BYTES}" -lt 26000 ] || fail "vcharon agent-guide must be under 26000 bytes (${AGENT_BYTES})"
 
-step vcharon guide start
-vcharon guide start > guide.txt
+step vcharon agent-guide start
+vcharon agent-guide start > guide.txt
 head -n 3 guide.txt
-[ "$(wc -l < guide.txt)" -gt 20 ] || fail "vcharon guide start printed too little"
+[ "$(wc -l < guide.txt)" -gt 20 ] || fail "vcharon agent-guide start printed too little"
 
 step vcharon skill install
 vcharon skill install

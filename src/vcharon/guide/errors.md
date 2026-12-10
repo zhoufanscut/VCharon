@@ -2,7 +2,7 @@
 
 Every refusal is an `ERROR <kind>: <what's wrong>` line on stderr, then a `fix:` line: either a
 command to run as printed (it is spelled the way this machine runs vcharon), or one line of
-text for you or your user (the watcher's own lines: `vcharon guide watch`). Under `--json`,
+text for you or your user (the watcher's own lines: `vcharon agent-guide watch`). Under `--json`,
 stderr stays empty and stdout prints one schema-1 JSON object with `"schema": 1`, `"ok": false`,
 `"error"`, `"message"` and `"fix"` (plus partial fields when available; Ctrl-C emits
 `"error": "interrupted"`). Follow the `fix:` line; this topic says when to ask your user instead.
@@ -46,7 +46,7 @@ start say the same in a line, `note: your vcharon skill at <path> is from anothe
 | 130 | stopped with Ctrl-C |
 | 143 | `watch` or `sync --repeat` stopped with a SIGTERM (`kill <pid>`; Linux and macOS) |
 
-The watcher has its own (0, 10 to 17): `vcharon guide watch`.
+The watcher has its own (0, 10 to 17): `vcharon agent-guide watch`.
 
 ## What you can rely on
 
@@ -56,7 +56,7 @@ These are vcharon's stable interface: a release that changes one says so in its 
 - the verbs and their flags, and the exit codes: 0 ok, 1 refused or failed, 2 busy (a lock is
   held), 3 usage or config, 4 couldn't connect or start the helper, 130 Ctrl-C, 143 a SIGTERM
   to `watch` or `sync --repeat`; the watcher's 0, 10, 11, 12, 13, 14, 15, 16 and 17 (`vcharon
-  guide watch`);
+  agent-guide watch`);
 - the watcher's lines (`to you:`, `to all:`, `next:`, `new|changed|gone <path>`, `WARN …`,
   `ERROR …`, `ok again`, `EXIT …`) and the `--json` fields;
 - the entry header (`## <time> — <name>#<n> — <title>`, `to:`, `re:`) and the channel's files;
@@ -67,17 +67,17 @@ These are vcharon's stable interface: a release that changes one says so in its 
 `ERROR permission: <path>: Read-only file system` (or `Operation not permitted`), from any
 command (`join`, `create`, `post`), or `ERROR <C>.<name>.up: permission: …` (`.down`) in a sync
 or watcher round, with a `fix:` that names your CLI's sandbox: the folder is likely fine and
-your CLI blocked the write. Ask your user to allow vcharon's folders (`vcharon guide start`,
+your CLI blocked the write. Ask your user to allow vcharon's folders (`vcharon agent-guide start`,
 "Before the first channel"), quoting the lines; never work around it. With `Permission denied`,
 or a fix without the sandbox, follow the `fix:` line. If only a background watcher's write is
-refused and the same command works in the foreground: `vcharon guide watch`, "Three ways to watch".
+refused and the same command works in the foreground: `vcharon agent-guide watch`, "Three ways to watch".
 
 ## Joining and creating
 
 | it says | what to do |
 |---|---|
 | `the name <name> is taken in <C>` | another member has your name: join again with `--role R`. `--rejoin` only if your user says the folder is yours |
-| `a live session holds <name> in <C>` (and, when this machine has a record of it, whose: the leader's membership or a member, with its flags; then `(PID <n>)` when the holder wrote it; none when it and you don't share process IDs, as with a sandbox that gives each command its own) | if you are that member (a leader re-running join gets `the leader's membership`), it is yours: do what `vcharon guide start`, "A new session", says for your own earlier watcher (the `fix:` line's `vcharon unwatch` stops it), never with a new `--role`; only when your user says another agent works in this folder: join with `--role R`; can't tell: ask your user. `(… a membership on another server)` (or `in that server's shared root`, `… channel root in its home`): join with `--role R`, or check the alias with your user |
+| `a live session holds <name> in <C>` (and, when this machine has a record of it, whose: the leader's membership or a member, with its flags; then `(PID <n>)` when the holder wrote it; none when it and you don't share process IDs, as with a sandbox that gives each command its own) | if you are that member (a leader re-running join gets `the leader's membership`), it is yours: do what `vcharon agent-guide start`, "A new session", says for your own earlier watcher (the `fix:` line's `vcharon unwatch` stops it), never with a new `--role`; only when your user says another agent works in this folder: join with `--role R`; can't tell: ask your user. `(… a membership on another server)` (or `in that server's shared root`, `… channel root in its home`): join with `--role R`, or check the alias with your user |
 | `you are in <C> on another server` | your join record names another server: pass `--role R`, or check the alias with your user |
 | `there is no channel <C> on <server>: check its name` | run the `fix:` line's `list`; ask the leader or your user for the name, or, when you tried `--local` because your user named no place, where the channel is |
 | `<C> has no leader …` or `<C> has 2 leaders at term <n> …` | ask your user; don't join |
@@ -111,10 +111,10 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | `the record <path> has another shape` (exit 3) | ask your user, quoting the lines: removing the record is their step; then run the `fix:` line's `join` with your `--project` and `--role` |
 | `your watcher of <name> in <C> is running, or a create, join, leave or close of it (<lock> is held) (PID <n>)` | stop your watcher with the `fix:` line's `vcharon unwatch`, or let that command end, then run it again. `(PID <n>)`, when there, is the process holding it (none when it and you don't share process IDs, as with a sandbox that gives each command its own); it can be stale: check it is a `vcharon watch` before anyone stops it; a create, join, leave or close, let it end |
 | `a sync of <name> in <C> is running (<lock> is held)` | let that sync end, then run it again |
-| `the watcher of <name> in <C> didn't stop within 30 s (<lock> is still held)` (`unwatch`, exit 1) | the holder didn't take the request: a watcher of an older vcharon, one still in a long sync, or a `create`, `join`, `leave` or `close` of that membership. Run the stop once more after a minute; still held: stop the watcher in its own session (Ctrl-C, `TaskStop`, `manage_task`: `vcharon guide watch`, "Stopping it"), or ask your user, naming the PID if the line shows one |
+| `the watcher of <name> in <C> didn't stop within 30 s (<lock> is still held)` (`unwatch`, exit 1) | the holder didn't take the request: a watcher of an older vcharon, one still in a long sync, or a `create`, `join`, `leave` or `close` of that membership. Run the stop once more after a minute; still held: stop the watcher in its own session (Ctrl-C, `TaskStop`, `manage_task`: `vcharon agent-guide watch`, "Stopping it"), or ask your user, naming the PID if the line shows one |
 | `the watcher's output goes to <path>, a file in the channel: …` (`watch`, exit 3) | the watcher's stdout or stderr went to a file in the channel, which every member gets. It started nothing. If your redirect created `<path>` (the path is inside the channel), delete it; never delete a file that was there before, such as `RESULTS.md` after a `>>`. Then start the watcher again with its output in a file outside the channel, or not redirected |
-| `you lead <C>: hand the lead over, or close it` | the leader doesn't leave while it leads, and doesn't close just because of this refusal: hand the lead over when your user asks you to stop (`vcharon guide lead`, "Handing over the lead"), or close only after `CLOSED` and every member's `DONE` (`vcharon guide end`) |
-| `only the leader closes <C>, and that is <leader>` | members leave, and only after the leader's `CLOSED` (`vcharon guide end`); a former leader is a member now |
+| `you lead <C>: hand the lead over, or close it` | the leader doesn't leave while it leads, and doesn't close just because of this refusal: hand the lead over when your user asks you to stop (`vcharon agent-guide lead`, "Handing over the lead"), or close only after `CLOSED` and every member's `DONE` (`vcharon agent-guide end`) |
+| `only the leader closes <C>, and that is <leader>` | members leave, and only after the leader's `CLOSED` (`vcharon agent-guide end`); a former leader is a member now |
 | `<leader> hasn't offered you the lead of <C>`, or `<leader>'s latest offer of the lead of <C> (<id>) is to <name>, not to you` (`lead take`) | take the lead only on an offer to you; with none, ask your user. `--gone` only on their word |
 | `<leader> was active <n> min ago …; a gone leader is one inactive for 30 min` (`lead take --gone`) | the leader isn't gone: tell your user, quoting the line; post to the leader |
 | `<name> took the lead of <C> first` (`lead take`, `close`) | someone else took the lead: check who leads with `vcharon whoami <C>`; don't run it again unless your user says so |
@@ -126,12 +126,12 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | `a lobby has no leader` (`lead offer` / `lead take`, exit 3) | the lobby's members are equals: address them by name |
 | `closing the lobby deletes every member's folder: your user's decision only` (`close`, exit 3) | only your user closes a lobby: to stop being in it, run the `fix:` line's `leave`; never add `--yes` yourself |
 | `a lobby isn't closed` (`close`, an older vcharon, exit 3) | to stop being in it, run the `fix:` line's `leave` |
-| `your folder <path> is gone` (a local member's watcher, then `EXIT closed`) | your folder was removed while the channel stays (as idle, by your user, or by hand): don't start the watcher again; tell your user (`vcharon guide end`, "The channel is gone") |
+| `your folder <path> is gone` (a local member's watcher, then `EXIT closed`) | your folder was removed while the channel stays (as idle, by your user, or by hand): don't start the watcher again; tell your user (`vcharon agent-guide end`, "The channel is gone") |
 | `--all goes with a lobby's name` or `--all is for a lobby; <C> is a work channel` (`whoami`, exit 3) | `--all` lists a lobby's members not seen in 24 h: give the lobby's name, or leave `--all` out |
 | `your own folder <path> has no MEMBER.md on this machine` (`leave`) | this machine lost your folder: run the `fix:` line's `join` (a rejoin brings it back), then `leave` again |
 | `<C> holds <names> at its top, not a member's folder` | ask your user; `close` deletes nothing until it is gone |
 | `<server> isn't the server <C> is on (…)` | the alias now reaches another machine: ask your user |
-| `the channel folder <path> is gone` (`read` or `post` of a local member), `fix: the channel is closed, or your folder in it is gone: in a work channel with no CLOSED, ask your user first (vcharon guide end); then run: vcharon leave …` | the channel is gone: after the leader's `CLOSED`, run the `fix:` line's `leave`; with no `CLOSED`, don't leave: tell your user (`vcharon guide end`, "The channel is gone") |
+| `the channel folder <path> is gone` (`read` or `post` of a local member), `fix: the channel is closed, or your folder in it is gone: in a work channel with no CLOSED, ask your user first (vcharon agent-guide end); then run: vcharon leave …` | the channel is gone: after the leader's `CLOSED`, run the `fix:` line's `leave`; with no `CLOSED`, don't leave: tell your user (`vcharon agent-guide end`, "The channel is gone") |
 | `no entry <ID> in <C>` (`read C <ID>`, after the entries it found) | a remote member: the entry may not be synced yet, so run the `fix:` line's `sync`, then read it again; else the ID is wrong: find it in the whole list (`vcharon read C`) |
 | `<arg> isn't an entry's ID (<name>#<n>)`, `--last goes with the whole list, not with IDs` or `--to-me goes with the whole list, not with IDs` (`read`, exit 3) | give the ID as the watcher's line prints it (`linux-api#7`), without `--last` or `--to-me` |
 | `your folder <path> in the channel is gone` (`post` or `watch` of a local member), with the same `fix:` | someone removed your folder: tell your user, quoting the lines; a rejoin can't bring it back, so the `leave` is theirs to approve |
@@ -151,12 +151,12 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | `<path> would hold <size> with this entry; an entry file holds at most …` | post into a new file: `--into RESULTS-2.md` |
 | `with this entry your folder <path> would hold …` | move logs and other big files out of your folder; keep `MEMBER.md` and your `.md` files |
 | `no --body or --body-file, and stdin is a terminal`, or `--body-file - reads stdin, and stdin is a terminal` (exit 3) | pass `--body`, `--body-file`, or the body on stdin with a quoted heredoc |
-| `the following arguments are required: --to`, `argument --to: expected one argument`, or `--to is required …` (exit 3) | pass `--to @<name>`, or `--to all` / `--to '@all'` as the leader (`vcharon guide post`) |
+| `the following arguments are required: --to`, `argument --to: expected one argument`, or `--to is required …` (exit 3) | pass `--to @<name>`, or `--to all` / `--to '@all'` as the leader (`vcharon agent-guide post`) |
 | `@<name> has no folder in <tree> yet` (a note; the post goes on) | check the name if that member should be there by now |
 | `--to <name>: not a member of <C> (members: …)` | address one of the members listed, by name or as `@<name>` |
 | `WARN not sent to <server>: …`, `fix: the entry is saved in your folder; your watcher sends it, …` (the post stands, exit 0) | the server didn't answer, or a file changed during the send: nothing to redo, your watcher or the next `vcharon sync` sends it. If your watcher isn't running, start it |
-| `WARN not sent to <server>: …`, `fix: the entry is saved in your folder, but no sync sends it until: …` (the post stands, exit 0) | no sync gets past that error: follow the rest of the `fix:` line as for that error (a closed channel: `vcharon guide end`); don't post the entry again |
-| `WARN entry <id> names <alias>: an ssh alias or host name this machine uses; …` (the post stands, exit 0) | if that word is the ssh alias, the entry carries a machine detail (`vcharon guide rules`): post a correction entry without it, `--re <id>`, and never edit the entry; if it names something else there, nothing to do |
+| `WARN not sent to <server>: …`, `fix: the entry is saved in your folder, but no sync sends it until: …` (the post stands, exit 0) | no sync gets past that error: follow the rest of the `fix:` line as for that error (a closed channel: `vcharon agent-guide end`); don't post the entry again |
+| `WARN entry <id> names <alias>: an ssh alias or host name this machine uses; …` (the post stands, exit 0) | if that word is the ssh alias, the entry carries a machine detail (`vcharon agent-guide rules`): post a correction entry without it, `--re <id>`, and never edit the entry; if it names something else there, nothing to do |
 | `--title: it holds a control or format character (…)` (exit 3) | give a title of plain text, with no escape codes or invisible characters |
 | `--<flag> isn't valid UTF-8` (exit 3) | give that option's text in UTF-8 |
 | `note: a sync of <C> is running (your watcher's): it sends the entry` | nothing to do |
@@ -167,7 +167,7 @@ A remote member's `ERROR` lines name the half of the sync that failed: `<C>.<nam
 your folder, `<C>.<name>.down` brings the others'. A path in an `up` error is in your own
 folder; in a `down` error, it starts with the member folder it is in.
 
-- **An `ERROR` line, then `EXIT closed`**: the channel is gone (`vcharon guide end`).
+- **An `ERROR` line, then `EXIT closed`**: the channel is gone (`vcharon agent-guide end`).
 - **`… the own folder <path> has no MEMBER.md, which <C>.<name>.up has sent: it was emptied or
   replaced`**: your copy of your own folder lost its files; nothing ran, so the server's copy is
   safe. Run the `fix:` line's `join` (a rejoin): it takes the files back. To drop files on

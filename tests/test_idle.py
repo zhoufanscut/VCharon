@@ -446,7 +446,7 @@ class RemoveIdleTest(ChannelCase):
         self.assertEqual(read_tree(os.path.join(self.root, "game")), control)
 
     def test_channels_on_both_sides_of_a_flag(self):
-        # as read and guide take theirs: the channels after the flag join those before it
+        # as read and agent-guide take theirs: the channels after the flag join those before it
         for channel, project in (("docs", "d"), ("misc", "m")):
             self.lead(channel, where=("--local",), box="win", project=project)
             self.use_box("linux")
@@ -621,7 +621,7 @@ class RemoveIdleRemoteTest(ChannelCase):
         # the member: its sync gives the channel-gone fix, its watcher ends with EXIT closed
         gone = client_env.runnable("the channel is closed, or your folder in it is gone: in a "
                                  "work channel with no CLOSED, ask your user first (vcharon "
-                                 "guide end); then run: vcharon leave game --project web")
+                                 "agent-guide end); then run: vcharon leave game --project web")
         self.use_box("linux")
         self.assertEqual(self.refusal("sync", "game")[1], gone)
         code, lines = self.watch_remote("linux", "linux-web")

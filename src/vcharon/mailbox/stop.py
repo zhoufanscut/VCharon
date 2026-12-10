@@ -25,7 +25,7 @@ STOP_NOT_TAKEN = ("the lock's holder ended without taking the request (a create,
 STOP_FIX = ("a watcher of an older version doesn't read the request, and one may still be in a "
             "sync: stop it in its own session (Ctrl-C, or your CLI's way to stop a background "
             "command), or by the PID if one is shown once you checked it is vcharon's watcher "
-            "(vcharon guide watch, \"Stopping it\"); or run vcharon unwatch %s %s again")
+            "(vcharon agent-guide watch, \"Stopping it\"); or run vcharon unwatch %s %s again")
 
 
 class StopRequest:

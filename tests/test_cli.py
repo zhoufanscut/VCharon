@@ -313,9 +313,10 @@ class CliTest(FakeSshCase):
         self.assertEqual(code, 0)
         verbs = ("agent-guide", "setup", "key", "doctor", "ping", "update", "list", "prune",
                  "create", "join", "leave", "close", "lead", "whoami", "post", "read", "watch",
-                 "unwatch", "sync", "guide", "skill")
+                 "unwatch", "sync", "skill")
         for verb in verbs:
             self.assertIn("\n    %s " % verb, out)
+        self.assertNotIn("\n    guide ", out)
         # agent-guide is listed first among commands and named in the epilog pointer
         listed = [l.strip().split()[0] for l in out.splitlines()
                   if l.startswith("    ") and not l.startswith("     ")]
@@ -432,7 +433,8 @@ class IdentityFlagsTest(FakeSshCase):
         self.assertLessEqual({"agent-guide", "setup", "key", "doctor", "ping", "update", "list",
                               "prune", "create", "join", "leave", "close", "lead offer",
                               "lead take", "whoami", "post", "read", "watch", "unwatch", "sync",
-                              "guide", "skill install"}, set(paths))
+                              "skill install"}, set(paths))
+        self.assertNotIn("guide", paths)
 
     def test_global_json_hoisting_and_update(self):
         for argv in (["update", *IDENTITY], [*IDENTITY, "update"],
@@ -498,6 +500,20 @@ class IdentityFlagsTest(FakeSshCase):
             (["doctor", "--project", "p", "devbox"],
              "doctor takes --server ALIAS, not a positional argument: devbox",
              client_env.runnable(cli.DOCTOR_SERVER_HINT % "devbox")),
+            (["guide"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_MIGRATION_HINT)),
+            (["guide", "member", "rules"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_TOPICS_MIGRATION_HINT % "member rules")),
+            (["guide", "lobby", "--role", "x", "rules"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_TOPICS_MIGRATION_HINT % "lobby rules")),
+            (["--project", "p", "guide", "start"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_TOPICS_MIGRATION_HINT % "start")),
+            (["guide", "bogus"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_MIGRATION_HINT)),
+            (["guide", "--help"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_MIGRATION_HINT)),
+            (["guide", "member", "--help"], "guide moved to agent-guide",
+             client_env.runnable(cli.GUIDE_MIGRATION_HINT)),
             (["ping", "--server", "devbox"], "ping takes a positional ALIAS, not --server",
              client_env.runnable(cli.PING_ALIAS_HINT % "devbox")),
             (["ping", "--server=devbox"], "ping takes a positional ALIAS, not --server",
@@ -547,6 +563,8 @@ class IdentityFlagsTest(FakeSshCase):
         # --help / -h always wins over migration hints and hoisted globals
         for argv, usage in (
                 (["--project", "p", "--help"], "usage: vcharon"),
+                (["--help", "guide"], "usage: vcharon"),
+                (["--version", "guide"], VERSION),
                 (["--update", "--help"], "usage: vcharon"),
                 (["--help", "--update"], "usage: vcharon"),
                 (["lead", "--to", "@x", "--help"], "usage: vcharon lead"),
@@ -560,10 +578,13 @@ class IdentityFlagsTest(FakeSshCase):
                 code, out, err = self.run_cli(*argv)
                 self.assertEqual((code, err), (0, ""), out + err)
                 self.assertIn(usage, out)
-        # unknown leading flag before lead isn't masked by LEAD_MIGRATION_HINT
+        # unknown leading flag before lead or guide isn't masked by migration hints
         code, _out, err = self.run_cli("--bogus", "lead", "myapp")
         self.assertEqual(code, 3)
         self.assertNotIn("lead now takes a subcommand", err)
+        code, _out, err = self.run_cli("--bogus", "guide")
+        self.assertEqual(code, 3)
+        self.assertNotIn("guide moved to agent-guide", err)
         # watch --stop quotes shell metacharacters in channel name
         code, _out, err = self.run_cli("watch", "foo;bar", "--stop")
         self.assertEqual(code, 3)
@@ -598,23 +619,28 @@ class JsonContractTest(FakeSshCase):
                 ["post", "myapp", "--to", "@a", "--title", "t", "--file", "X.md", "--json"],
                 ["lead", "myapp", "--json"],
                 ["doctor", "devbox", "--json"],
-                ["ping", "--server", "devbox", "--json"]):
+                ["ping", "--server", "devbox", "--json"],
+                ["guide", "--json"], ["--json", "guide", "member"]):
             with self.subTest(argv=argv):
                 doc = self.json_err(*argv, code=3)
                 self.assertEqual(doc["error"], "config")
                 self.assertTrue(doc["fix"])
-        # watch --stop --json still produces the unwatch migration hint (not text-only refusal)
+        # watch --stop --json and guide --json still produce migration hints
         doc = self.json_err("watch", "myapp", "--stop", "--json", code=3)
         self.assertEqual(doc["message"], "--stop moved to the unwatch command")
+        doc = self.json_err("guide", "member", "--json", code=3)
+        self.assertEqual(doc["message"], "guide moved to agent-guide")
+        self.assertEqual(doc["fix"], client_env.runnable(
+            cli.GUIDE_TOPICS_MIGRATION_HINT % "member"))
 
     def test_text_only_verbs_refuse_json_with_json_envelope(self):
         for argv, label in (
                 (["agent-guide", "--json"], "agent-guide"),
                 (["--json", "agent-guide"], "agent-guide"),
+                (["agent-guide", "start", "--json"], "agent-guide"),
                 (["watch", "myapp", "--json"], "watch"),
                 (["--json", "watch", "myapp"], "watch"),
                 (["sync", "myapp", "--json"], "sync"),
-                (["guide", "--json"], "guide"),
                 (["key", "devbox", "--json"], "key"),
                 (["skill", "install", "--json"], "skill install"),
                 (["--json", "skill", "install"], "skill install"),
@@ -647,6 +673,9 @@ class JsonContractTest(FakeSshCase):
                 ["post", "c", "--title", "--", "--json", "--body", "b"],
                 ["--update", "--project", "--json"],
                 ["--update", "--project", "--", "--json"],
+                ["guide", "--project", "--json"],
+                ["guide", "--", "--json"],
+                ["--project", "--json", "guide", "member"],
                 ["watch", "c", "--", "--json"],
                 ["skill", "install", "--", "--json"]):
             with self.subTest(non_trigger=argv):
@@ -2620,7 +2649,7 @@ class MailboxTest(FakeSshCase):
     # --- fix lines a mailbox writer can follow ---
 
     DOWN_FIX = ("  fix: the writer of each folder named above %s; your up still runs; more: "
-                "vcharon guide errors")
+                "vcharon agent-guide errors")
     # with the writer's folder: MailboxTest's writer is windows
     UP_FIX = "  fix: %s in your own folder (windows/)"
 

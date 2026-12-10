@@ -1,6 +1,6 @@
 """vcharon skill install [--claude] [--codex] [--agy]: write the skill (SKILL.md in this folder)
 where each agent looks for user skills. The skill says when to use vcharon, which guide topics to
-read, and the few rules an agent must never skip; everything else is in vcharon guide, which
+read, and the few rules an agent must never skip; everything else is in vcharon agent-guide, which
 always matches the binary, and the skill says the guide wins where they differ.
 
 Where each agent looks:

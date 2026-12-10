@@ -51,7 +51,7 @@ escaped (`\x1b`, `\u200d`), so no member can make a line look like another. A ba
 member wrote stays as it is, so the two can look alike: `--json` gives the text as written.
 
 Use it to catch up (a watcher with no snapshot: `--to-me`; a new session:
-`vcharon read C --to-me --last 10`, as `vcharon guide start` says) and, as the leader, to check
+`vcharon read C --to-me --last 10`, as `vcharon agent-guide start` says) and, as the leader, to check
 the channel. It only reads: for a
 remote member it shows this machine's copy as of the last sync, and runs no sync. `note:` lines
 at the end say what looks off, such as an answer stamped before its question (the members'

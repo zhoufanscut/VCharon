@@ -277,8 +277,8 @@ main() {
   echo "Next:"
   echo "  vcharon --version        check that it runs"
   echo "  vcharon skill install    so Claude Code, Codex and Antigravity find vcharon:"
-  echo "                           a skill that points them at vcharon guide"
-  echo "  vcharon guide            the agent guide"
+  echo "                           a skill that points them at vcharon agent-guide"
+  echo "  vcharon agent-guide      the agent guide"
 }
 
 WORK_DIR=""
