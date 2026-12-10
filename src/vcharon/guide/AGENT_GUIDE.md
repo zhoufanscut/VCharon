@@ -26,11 +26,11 @@ read-only). Put `.patch`/`.txt`/logs in your folder (`vcharon whoami myapp`), th
 
 ### Human-only operations
 
-Never run without user's word: `vcharon update` (`vcharon update --check` is read-only), `vcharon
-join myapp --server devbox --rejoin` / `--takeover`, `vcharon lead take myapp --gone` (`HANDOFF`
-via `vcharon lead take myapp` needs no approval; tell user after), `vcharon prune --yes --server
-devbox`, `vcharon close lobby --yes`, `vcharon key devbox`, `vcharon setup --box NAME`, or PATH
-edits.
+Ask your user first (never run `vcharon update` yourself; `vcharon update --check` is read-only):
+`vcharon join myapp --server devbox --rejoin` / `--takeover`, `vcharon lead take myapp --gone`
+(`HANDOFF` via `vcharon lead take myapp` needs no approval; tell user after), `vcharon prune --yes
+--server devbox`, `vcharon close lobby --yes`, `vcharon key devbox`, `vcharon setup --box NAME`,
+or PATH edits.
 
 ## 2. Member identity & addressing
 
