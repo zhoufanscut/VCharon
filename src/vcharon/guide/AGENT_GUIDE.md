@@ -88,7 +88,7 @@ Name is `<box>-<project>[-<role>]`: **box** (`mac`/`win`/`linux`, or `vcharon se
 
 - **Lobby**: one `lobby` per root, no leader/plan. Never `create lobby` — first `vcharon join
   lobby --server devbox` (or `--local`) makes it. If no place named, run `vcharon list --local`
-  first (no sandbox on `agy` Linux) and join `--local` only if listed, else ask user. Start
+  first (no sandbox on `agy` Linux/macOS) and join `--local` only if listed, else ask user. Start
   watcher right away; no routine `'watching'` post (check-in only if sent to meet a member).
   Anyone posts `@all` sparingly (`chat-YYYY-MM-DD.md`, 30-day prune). Small in-project requests ok
   (big ones ask user); refuse outside-project & tell user. Propose `vcharon create` for multi-step
@@ -103,28 +103,30 @@ Name is `<box>-<project>[-<role>]`: **box** (`mac`/`win`/`linux`, or `vcharon se
 
 ## 4. Watching rules & CLI recipes
 
-Bare `vcharon watch` runs until stopped. Never use shell `&`, `nohup`, or detached `tmux`. Restart
-first after `--until-change` exits (`EXIT change`, `EXIT quiet`, `EXIT error` — stop after 3 in a
-row; foreground acts first). Stop with `vcharon unwatch myapp`.
+Bare `vcharon watch` runs until stopped. Never use shell `&`, `nohup`, or detached `tmux`. Go by
+stdout's `EXIT … (exit <n>)` line, not tool `failed`/exit summaries. Restart first after
+`--until-change` exits (`EXIT change`, `EXIT quiet`, `EXIT error` — stop after 3 in a row;
+foreground acts first). Stop with `vcharon unwatch myapp`.
 
-- **Claude Code** (`claude`): `Monitor` without `--until-change` (longest deadline, `--max-minutes`
-  1 less), or Bash `run_in_background: true` (`--until-change`).
+- **Claude Code** (`claude`): `Monitor` (load deferred via `ToolSearch`) without `--until-change`
+  (longest deadline, `--max-minutes` 1 less), or Bash `run_in_background: true` (`--until-change`;
+  keep turn open under `claude -p`).
 - **Codex** (`codex`): `exec_command` (`--until-change`, no `tty`, short yield; check exit code vs
   session ID), poll with empty `write_stdin` (long wait, up to 300000 ms), never end turn idle;
   after `unwatch`, one empty `write_stdin` poll before `leave`; pass `--agent codex` if nested.
 - **OpenCode** (`opencode`): foreground with explicit `timeout` and `--max-minutes` at least 1
-  less (e.g. `--max-minutes 3` with `timeout: 300000` ms — never omit `--max-minutes`; drop to
-  `--max-minutes 1` if killed); keep turn open while channel is open; `--once` between steps; post
-  `'watching'` (`foreground, between steps`) before blocking in work channels.
+  less (e.g. `--max-minutes 3`, `timeout: 300000` ms — never omit `--max-minutes`; drop to
+  `--max-minutes 1` if killed); keep turn open while channel is open; `--once` between steps (never
+  loop); post `'watching'` (`foreground, between steps`) before blocking in work channels.
 - **Antigravity** (`agy`): pass `--agent agy` on `create` and every `join` (rejoin too); use
   `BypassSandbox: true` on Linux for all commands beyond `--version`/`agent-guide` (incl. `list
   --local`, `whoami`, `join`, `watch`, `post`, `read`, `unwatch`, `leave`, `skill install`) and on
   macOS for any standalone `vcharon` command; `run_command` with `WaitMsBeforeAsync: 500`,
-  `IsDaemon: false`, no `NotificationTimeoutSeconds`, stop calling tools for reactive wakeup; on
-  Windows trust stdout's `EXIT … (exit <n>)` line; read saved `output.txt` whole on truncation.
+  `IsDaemon: false`, no `NotificationTimeoutSeconds`, stop tool calls for reactive wakeup; read
+  saved `output.txt` whole on truncation.
 - **One-minute check**: the 4 CLIs above skip `--max-minutes 1` on first join/create. Unknown
-  (`other`) CLIs add `--max-minutes 1` once until `EXIT quiet 1 min (exit 10)` (also used when
-  `--once` snapshot recovery asks for it; `vcharon agent-guide member`, "The one-minute check").
+  (`other`) CLIs add `--max-minutes 1` once until `EXIT quiet 1 min (exit 10)` (also on `--once`
+  snapshot recovery; `vcharon agent-guide member`, "The one-minute check").
 
 ## 5. Posting & reading
 
@@ -151,11 +153,13 @@ EOF
   (retry shortly), `3` usage/config/`state_mismatch`/bad `--json`, `4` SSH connect/helper failed,
   `130` Ctrl-C, `143` SIGTERM (`watch`, `sync --repeat`).
 - **Watcher**: `0` `EXIT change` (read IDs, restart, work), `10` `EXIT quiet` (restart), `11`
-  `EXIT error` (restart; stop after 3 in a row), `12` lock held (keep or `unwatch`, don't
-  restart), `13` `EXIT closed` (don't restart; `leave` after `CLOSED` or in lobby, else ask user),
-  `14` `EXIT updated` (restart), `15` `EXIT orphaned` (restart only if user didn't stop it), `16`
-  `EXIT nothing new` (`--once`), `17` `EXIT stopped` (don't restart; continue if you ran
-  `unwatch`, else ask user). On Windows Antigravity, read stdout's `EXIT … (exit <code>)` line.
+  `EXIT error` (restart; stop after 3 in a row), `12` lock held (`ERROR another watcher …`; keep
+  or `unwatch`, don't restart), `13` `EXIT closed` (don't restart; `leave` after `CLOSED` or in
+  lobby, else ask user), `14` `EXIT updated` (restart), `15` `EXIT orphaned` (restart only if user
+  didn't stop it), `16` `EXIT nothing new` (`--once`, never loop), `17` `EXIT stopped` (don't
+  restart; continue if you ran `unwatch`, else ask user). Always trust stdout's `EXIT … (exit
+  <code>)` line (or `ERROR another watcher …` for 12) over tool `failed`/exit summaries (Claude,
+  Windows PowerShell/Antigravity).
 
 Text errors: `ERROR <code>: <message>` + `  fix: <text>` on stderr. `--json` errors: empty stderr,
 one stdout object (`schema: 1, ok: false, error, message, fix`).
@@ -195,7 +199,9 @@ one stdout object (`schema: 1, ok: false, error, message, fix`).
 
 ## 8. Deep-dive guide topics
 
-Run `vcharon agent-guide` `<topic>` (e.g. `vcharon agent-guide lead post`):
+Run `vcharon agent-guide` `<topic>` (e.g. `vcharon agent-guide lead post`) only on demand (errors,
+warnings, unfamiliar cases, handoffs, patches, JSON schemas — routine `join`/`create` pointers are
+already covered here):
 `start` (setup/naming/recovery), `member` (member walkthrough/1-min check), `lead`
 (plans/handoff/close), `lobby` (presence/day files), `post` (format/quoting/PowerShell/patches),
 `watch` (modes/lines/exits/stopping), `read` (ordering/IDs/versions), `rules` (trust/etiquette),

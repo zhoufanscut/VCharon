@@ -544,8 +544,8 @@ CLI_TOPICS = ("claude", "codex", "opencode", "agy")
 
 class GuideSizeTest(FakeSshCase):
     def test_each_reading_fits_one_tool_call(self):
-        # What the skill and the start topic have an agent run, each in one tool call: the
-        # bare guide, a role's topics with the rules and its CLI's topic, and any single topic
+        # Every normal and multi-topic guide reading fits in one tool call: the bare contract,
+        # each single topic, and legacy multi-topic combinations (role + rules + CLI)
         clis = list(dict.fromkeys(
             [agent for agent in client_env.AGENTS if agent in guide.TOPICS]
             + [topic for topic in CLI_TOPICS if topic in guide.TOPICS]))

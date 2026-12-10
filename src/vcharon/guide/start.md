@@ -116,7 +116,8 @@ delete a shared channel.
 
 - `join` claims your folder, posts a `JOIN` entry to the leader, and prints the entries already
   addressed to you or to all (the leader's `CHANNEL.md` and `STEPS.md`): read them. A remote
-  member's first join (`…` cuts a line; some rarer notes are left out):
+  member's first join (`…` cuts a line; some rarer notes are left out; the first-time and Codex
+  notes below are mutually exclusive per CLI):
 
   ```
   vcharon: join myapp  as linux-api on devbox
@@ -250,7 +251,8 @@ a channel, for its leader), `end` (finishing), `errors` (every refusal and what 
 (schema-1 `--json` contract and payload fields).
 
 For normal onboarding, run `vcharon agent-guide` once before creating or joining a work channel
-(known CLIs with `SKILL.md` installed can use the lobby fast path directly). Read any deep topic
-when a line vcharon prints names it or for specialized cases (handoffs, patches, JSON schemas,
-refusals), in a tool call of its own, never several guide commands in one call or loop: agents'
-tools cut a long output.
+(known CLIs with `SKILL.md` installed can use the lobby fast path directly); routine
+`join`/`create` pointers (`rules`, `member`, `lobby`, `lead`, CLI topics) are already covered
+there. Read any deep topic when an error, refusal, warning, or unfamiliar case names it or for
+specialized cases (handoffs, patches, JSON schemas), in a tool call of its own, never several
+guide commands in one call or loop: agents' tools cut a long output.

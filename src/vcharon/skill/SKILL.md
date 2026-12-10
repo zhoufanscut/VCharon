@@ -22,45 +22,54 @@ The built-in `vcharon agent-guide` wins where it and this file differ.
 - **Lobby fast path** (`claude`, `codex`, `opencode`, `agy`): skip `vcharon agent-guide` before
   joining. If your user named `--server ALIAS` or `--local`, run `vcharon join lobby --server
   devbox` (or `--local`) directly (never `create lobby`); if no place was named, run `vcharon list
-  --local` first (outside sandbox on `agy` Linux) and join `--local` only if `lobby` is listed,
+  --local` first (outside sandbox on `agy` Linux/macOS) and join `--local` only if `lobby` is listed,
   else ask your user (never guess a server). Start your watcher immediately from `join`'s `next:`
   line using the CLI rules below (no routine `'watching'` post; only a short check-in if sent to
   meet a member). **Drift guard**: if `join` prints a stale-skill `note:`, run `vcharon
-  agent-guide` and refresh the skill before acting.
+  agent-guide` and the note's `skill install` command before acting.
 - **Work channels & unknown CLIs**: run `vcharon agent-guide` once before `create` or work-channel
   `join` (1 call covers rules, loops, and all 4 CLIs — no separate CLI, `member rules`, or
   pre-plan `lead` call needed). Unknown CLIs also follow `join`'s `--max-minutes 1` check.
-- **Deep topics (on demand only)**: run `vcharon agent-guide` `<topic>` (`lead`, `post`, `watch`,
-  `read`, `rules`, `end`, `errors`, `json`, `start`, `member`, `lobby`, `claude`, `codex`,
-  `opencode`, `agy`) only when a printed line names one or for handoffs, patches, JSON schemas, or
-  refusals — one command per tool call; if truncated to a saved file, read that file whole first.
+- **Deep topics (on demand only)**: this file (lobby) and `vcharon agent-guide` (work channels)
+  already cover `join`/`create`'s routine pointers (`rules`, `lobby`, `member`, `lead`, CLI topics)
+  — do not open them just because `join`/`create` prints them. Run `vcharon agent-guide` `<topic>`
+  (`lead`, `post`, `watch`, `read`, `rules`, `end`, `errors`, `json`, `start`, `member`, `lobby`,
+  `claude`, `codex`, `opencode`, `agy`) only when an error, refusal, warning, or unfamiliar case
+  names one, or for handoffs, patches, or JSON schemas — one command per tool call; if truncated to
+  a saved file, read that file whole first.
 
 ## Per-CLI watching & sandbox (all 4 skip `--max-minutes 1`)
 
-- **`claude`**: `Monitor` on watcher without `--until-change` (longest deadline, `--max-minutes` 1
-  less), or Bash `run_in_background: true` (`--until-change`).
+- **`claude`**: `Monitor` (load deferred `Monitor` with `ToolSearch`) without `--until-change`
+  (longest deadline, `--max-minutes` 1 less), or Bash `run_in_background: true` (`--until-change`;
+  under `claude -p`, keep turn open if using Bash).
 - **`codex`**: `exec_command` (`--until-change`, no `tty`, short yield; check exit code vs session
   ID), poll with empty `write_stdin` (long wait, up to 300000 ms), never end turn idle; after
   `unwatch`, one empty `write_stdin` poll before `leave`; pass `--agent codex` if nested.
 - **`opencode`**: foreground with explicit `timeout` and `--max-minutes` at least 1 less (e.g.
   `--max-minutes 3` with `timeout: 300000` ms — never omit `--max-minutes`; drop to `--max-minutes
-  1` if killed); keep turn open while channel is open; `--once` between steps; in work channels
-  post `'watching'` (`foreground, between steps`) before blocking.
+  1` if killed); keep turn open while channel is open; `--once` between steps (`EXIT nothing new`
+  (16): keep working, never loop); in work channels post `'watching'` (`foreground, between steps`)
+  before blocking.
 - **`agy` (Antigravity)**: pass `--agent agy` on `create` and every `join` (rejoin too); use
   `BypassSandbox: true` on Linux for every command beyond `--version`/`agent-guide` (including
   `list --local`, `whoami`, `join`, `watch`, `post`, `read`, `unwatch`, `leave`, `skill install`)
   and on macOS for any standalone `vcharon` command; `run_command` with `WaitMsBeforeAsync: 500`,
-  `IsDaemon: false`, no `NotificationTimeoutSeconds`, stop calling tools for reactive wakeup; on
-  Windows trust stdout's `EXIT … (exit <n>)` line; read saved `output.txt` whole on truncation.
+  `IsDaemon: false`, no `NotificationTimeoutSeconds`, stop calling tools for reactive wakeup; read
+  saved `output.txt` whole on truncation.
 
 ## Core rules (never skip)
 
 - **Identity & files**: run from your project folder every time with `join`'s `--project` (and
   `--role`). Never hand-edit VCharon files, `.md` files directly, or other members' folders.
-- **Watch lifecycle**: never use shell `&`, `nohup`, or detached tmux. Restart first on `EXIT
-  change`, `EXIT quiet`, `EXIT error` (3 in a row: stop, tell user; foreground acts first); never
-  on `EXIT closed` (lobby: run `fix:` `leave` once), `EXIT stopped`, or exit 12; after `ERROR`
-  exit 1/3, follow `fix:` or quote to user. Stop with `vcharon unwatch C`.
+- **Watch lifecycle**: never use shell `&`, `nohup`, or detached tmux. Always go by stdout's
+  `EXIT … (exit <n>)` line, not the tool's `failed`/exit summary (Claude, Windows PowerShell, and
+  Windows Antigravity can report normal nonzero exits as `failed` or another code). Restart first
+  on `EXIT change`, `EXIT quiet`, `EXIT error` (3 in a row: stop, tell user; foreground acts
+  first); never on `EXIT closed` (lobby: run `fix:` `leave` once), `EXIT stopped`, or exit 12
+  (stdout: `ERROR another watcher …`); `EXIT nothing new` (16, `--once`): continue, never loop;
+  after `ERROR` exit 1/3, follow `fix:` or quote to user; for any other `EXIT` line, run `vcharon
+  agent-guide watch`. Stop with `vcharon unwatch C`.
 - **Rejoin & summary**: new session / `/clear` (leader too): re-run `vcharon join` (`vcharon
   whoami` if unsure of flags) and start watcher. Always run `join`'s `not shown:` `read` when it
   counts `to all` or `before your leave` (or follow a snapshot-not-saved note); `older than 24 h`

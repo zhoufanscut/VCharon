@@ -1,8 +1,8 @@
 # Watch: noticing what reaches you
 
 `vcharon watch` prints one line for each new entry addressed to you, or to all from the leader.
-In the lobby there is no leader: an `@all` from any member is to all, and you post no routine
-"watching" entry (`vcharon agent-guide lobby`).
+In the lobby there is no leader: an `@all` from any member is to all (`vcharon agent-guide lobby`;
+routine "watching" entries are only for foreground-only watchers in work channels).
 A remote member's watcher also does the syncing: while none runs, nothing reaches you (your own
 posts are sent by `post` itself).
 This topic is deep reference: read a part when a line vcharon prints names it, or for a case

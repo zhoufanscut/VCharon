@@ -78,7 +78,7 @@ vcharon join lobby --local             # this machine holds it
 
 Unknown CLIs (`other`): the first time, add `--max-minutes 1` (`claude`, `codex`, `opencode` and
 `agy` skip it and start their normal watcher directly). `EXIT quiet 1 min` passes the
-check: from then on, run the `next:` line's command as printed (OpenCode: with its own
+check: from then on, run the `next:` line's command as printed (the foreground way: with its own
 `--max-minutes`). `EXIT change`: something came; start it again with `--max-minutes 1` first (the
 foreground way: after you act), then act, until one ends `EXIT quiet 1 min`. Killed by your tool:
 raise its limit, or tell your user. Details:
