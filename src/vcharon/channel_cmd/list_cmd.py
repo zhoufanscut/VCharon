@@ -414,10 +414,7 @@ def run_prune(args, cfg, log, say, run):
         if problem is not None:
             doc["shared"] = {"error": _error_json(problem)}
         if failed is not None:
-            doc["error"] = failed.code
-            doc["message"] = proto._printable(failed.message)
-            doc["fix"] = (None if not failed.hint
-                          else proto._printable(client_env.runnable(str(failed.hint))))
+            doc.update(run.error_doc(failed))
         run.emit_json(doc)
     else:
         for i, (one, plan, whole, listing) in enumerate(groups):

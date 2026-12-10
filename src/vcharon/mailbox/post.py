@@ -712,7 +712,10 @@ def main(args, run, stdin_bytes):
     from_stdin = args.body is None and (args.body_file is None or args.body_file == "-")
     if from_stdin and command.stdin_is_terminal():
         # never wait for a body typed on the terminal: an agent would hang
-        raise VCharonError("config", "no --body or --body-file, and stdin is a terminal",
+        msg = ("--body-file - reads stdin, and stdin is a terminal"
+               if args.body_file == "-"
+               else "no --body or --body-file, and stdin is a terminal")
+        raise VCharonError("config", msg,
                            hint="give --body TEXT, --body-file PATH, or the body on stdin: a "
                            "file, or a quoted heredoc (<<'EOF')")
     cfg = command.load_config()

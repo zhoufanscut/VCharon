@@ -50,7 +50,8 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
   install`) emits
   `"error"`, `"message"` and `"fix"` (`str | null`, optional `"tail"` and `"log"`), merged with
   partial results on `doctor` (`"error": "doctor_failed"`), `read` (`"missing"`), `prune --yes`,
-  `unwatch` (timeout), `create`/`join`/`leave` (remote sync failure), and `update`. Added `--json`
+  `unwatch` (timeout), `create`/`join`/`leave` (remote sync failure), `lead take` (mid-takeover
+  failure after the server charter is written), and `update`. Added `--json`
   support to `setup`, `ping` (with hashed `machine` and structured `warnings`), `create`, `join`,
   `leave`, `close`, `lead offer`, `lead take`, `post` (exit 0 with `ok: true, sent: false` and
   `warnings` on remote send failure), and `unwatch`. Detection is token-aware (`--help`, `-h`,

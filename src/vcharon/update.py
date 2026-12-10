@@ -916,8 +916,11 @@ def main(args, run):
         # --json's fix whole, the printed one as shown (proto.Hint)
         fix = proto.Hint(client_env.runnable(fix), client_env.runnable(proto.shown_hint(fix)))
         if as_json:
-            run.emit_json(dict(doc, ok=False, error=kind, message=proto._printable(message),
-                               fix=proto._printable(str(fix))))
+            err_doc = dict(doc, ok=False, error=kind, message=proto._printable(message),
+                           fix=proto._printable(str(fix)))
+            if run.log is not None:
+                err_doc["log"] = proto._printable(run.log.path)
+            run.emit_json(err_doc)
         raise VCharonError("update", message, hint=fix)
 
     def guarded(fn):

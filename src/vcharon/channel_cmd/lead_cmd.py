@@ -198,24 +198,58 @@ def _take(args, cfg, record, log, say, run):
     the section's and MEMBER.md's leader; a PLAN entry into its own STEPS.md to itself, the
     old leader's STEPS.md quoted; LEADER to @all, and to each member whose vcharon has no lead;
     then a remote taker's sync. A run that stops once the server wrote the charter says to run
-    it again (LEAD_UNFINISHED)."""
+    it again (LEAD_UNFINISHED), and under --json merges the term and retry note into the error
+    object."""
     channel, name = args.channel, record["name"]
     mode = "gone" if args.gone else "offer"
-    taken = []
+    as_json = bool(getattr(args, "json", False))
+    progress = {
+        "term": None,
+        "plan_entry_id": None,
+        "leader_entry_id": None,
+        "sent": False if record["ssh"] is not None else None,
+        "warnings": [],
+    }
     try:
-        return _take_steps(args, cfg, record, log, say, mode, taken, run)
-    except BaseException:
-        if taken:
-            say(client_env.runnable(LEAD_UNFINISHED % (channel, taken[0], channel,
-                                                     membership.name_flags(channel, name,
-                                                                           record))))
+        return _take_steps(args, cfg, record, log, say, mode, progress, run)
+    except BaseException as e:
+        if progress["term"] is not None:
+            unfinished = client_env.runnable(
+                LEAD_UNFINISHED % (channel, progress["term"], channel,
+                                   membership.name_flags(channel, name, record)))
+            say(unfinished)
+            if as_json and not run.json_emitted and not isinstance(e, BrokenPipeError):
+                if isinstance(e, KeyboardInterrupt):
+                    err_doc = {"ok": False, "error": "interrupted", "message": "interrupted",
+                               "fix": None}
+                elif isinstance(e, VCharonError):
+                    err_doc = run.error_doc(e)
+                elif isinstance(e, Exception):
+                    err_doc = run.error_doc(
+                        VCharonError("internal", "%s: %s" % (type(e).__name__, e)))
+                else:
+                    err_doc = None
+                if err_doc is not None:
+                    run.emit_json(dict(
+                        err_doc,
+                        action="take",
+                        channel=channel,
+                        name=name,
+                        term=progress["term"],
+                        mode=mode,
+                        plan_entry_id=progress["plan_entry_id"],
+                        leader_entry_id=progress["leader_entry_id"],
+                        sent=progress["sent"],
+                        warnings=progress["warnings"],
+                        next=[unfinished.strip().removeprefix("note:").strip()],
+                    ))
         raise
 
 
-def _take_steps(args, cfg, record, log, say, mode, taken, run):
-    """_take's steps; taken gets the term once the server wrote the charter."""
+def _take_steps(args, cfg, record, log, say, mode, progress, run):
+    """_take's steps; progress tracks term and entries once the server wrote the charter."""
     as_json = bool(getattr(args, "json", False))
-    warnings = []
+    warnings = progress["warnings"]
     warn = (lambda line: warnings.append({
         "code": "cleanup",
         "message": proto._printable(line.strip().removeprefix("note:").strip()),
@@ -223,9 +257,6 @@ def _take_steps(args, cfg, record, log, say, mode, taken, run):
     })) if as_json else None
     channel, name = args.channel, record["name"]
     section = membership.section_of(record)
-    plan_entry_id = None
-    leader_entry_id = None
-    sent = None
     with contextlib.ExitStack() as locks:
         watcher, _snap = membership.check_locks(record, section, channel)
         locks.enter_context(watcher)
@@ -238,7 +269,7 @@ def _take_steps(args, cfg, record, log, say, mode, taken, run):
             with entries.lock(own):
                 number = entries.next_number(own, name)
                 got = server.lead(channel, name, number, mode, entries.stamp(time.time()))
-                taken.append(got["term"])
+                progress["term"] = got["term"]
                 if record["ssh"] is not None:
                     _write_charter_copy(own, got["charter"])
             term, after, before = got["term"], got["after"], got["from"]
@@ -274,7 +305,7 @@ def _take_steps(args, cfg, record, log, say, mode, taken, run):
                     header=[("term", str(term))], check=check,
                     body=intro + " too big to quote here; it is in %s/%s"
                     % (before, entries.STEPS_FILE))
-            plan_entry_id = entry_id
+            progress["plan_entry_id"] = entry_id
             say("  posted %s %s into %s, to @%s"
                 % (PLAN_TITLE, entry_id, entries.STEPS_FILE, name))
         if not _has_entry(own, name, entries.LEADER_TITLE, term):
@@ -288,13 +319,14 @@ def _take_steps(args, cfg, record, log, say, mode, taken, run):
                 entries.LEADER_TITLE, to, say, warn=warn, header=[("term", str(term))], check=check,
                 body="%s leads %s now (term %d, after %s): send reports, DONE and requests to "
                 "@%s." % (name, channel, term, after, name))
-            leader_entry_id = entry_id
+            progress["leader_entry_id"] = entry_id
             say("  posted %s %s into %s, to %s"
                 % (entries.LEADER_TITLE, entry_id, entries.RESULTS_FILE, " ".join(to)))
         if record["ssh"] is not None:
             # the server has the charter already: the lead is taken; the entries wait
             sent, send_warns = post_mod.send_post(channel, record, membership.member_flags(record),
                                                   quiet=as_json)
+            progress["sent"] = sent
             warnings.extend(send_warns)
     next_line = client_env.runnable(LEAD_NEXT % (channel, term, channel,
                                                  membership.name_flags(channel, name)))
@@ -308,9 +340,9 @@ def _take_steps(args, cfg, record, log, say, mode, taken, run):
             "name": name,
             "term": term,
             "mode": mode,
-            "plan_entry_id": plan_entry_id,
-            "leader_entry_id": leader_entry_id,
-            "sent": sent,
+            "plan_entry_id": progress["plan_entry_id"],
+            "leader_entry_id": progress["leader_entry_id"],
+            "sent": progress["sent"],
             "warnings": warnings,
             "next": [next_line.strip().removeprefix("next: ")],
         })

@@ -15,6 +15,7 @@ from unittest import mock
 from vcharon import channels, charter, client_env, entries, membership, state, sync
 from vcharon.channel_cmd import lead_cmd
 from vcharon.mailbox import watch
+from vcharon.proto import VCharonError
 
 from tests.util import ChannelCase, Rounds, charter_text, hold, release, write_tree
 
@@ -927,6 +928,120 @@ class LeadJsonTest(ChannelCase):
         self.assertEqual((doc["ok"], doc["action"], doc["term"], doc["mode"], doc["sent"],
                           doc["warnings"]),
                          (True, "take", 2, "offer", True, []))
+
+    def test_take_json_mid_failure_reports_taken_term_and_recovery(self):
+        self.lead("loc", where=("--local",))
+        self.use_box("mac")
+        self.ok("join", "loc", "--local")
+        self.use_box("laptop")
+        self.ok("lead", "offer", "loc", "@mac-web", "--project", "ui")
+        self.use_box("mac")
+        # VCharonError after server.lead wrote term 2: partial JSON keeps term and retry note
+        with mock.patch.object(membership, "write_record",
+                               side_effect=VCharonError("io", "disk full", "free space")):
+            code, out, err = self.run_cli("lead", "take", "loc", "--json")
+        self.assertEqual((code, err), (1, ""), out + err)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        doc = json.loads(lines[0])
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"], doc["fix"]),
+                         (1, False, "io", "disk full", "free space"))
+        self.assertEqual((doc["action"], doc["channel"], doc["name"], doc["term"], doc["mode"],
+                          doc["plan_entry_id"], doc["leader_entry_id"], doc["sent"]),
+                         ("take", "loc", "mac-web", 2, "offer", None, None, None))
+        self.assertEqual(doc["log"], os.path.join(self.homes["mac"], "logs", "vcharon.log"))
+        self.assertEqual(len(doc["next"]), 1)
+        self.assertIn("lead take loc", doc["next"][0])
+        # KeyboardInterrupt after PLAN posted: exit 130, partial JSON keeps plan_entry_id and term
+        real_post = membership.post_into
+        calls = [0]
+
+        def interrupt_on_leader(*a, **kw):
+            calls[0] += 1
+            if calls[0] == 2:
+                raise KeyboardInterrupt
+            return real_post(*a, **kw)
+
+        with mock.patch.object(membership, "post_into", side_effect=interrupt_on_leader):
+            code, out, err = self.run_cli("lead", "take", "loc", "--json")
+        self.assertEqual((code, err), (130, ""), out + err)
+        doc = json.loads(out)
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"], doc["fix"],
+                          doc["term"]),
+                         (1, False, "interrupted", "interrupted", None, 2))
+        self.assertTrue(doc["plan_entry_id"].startswith("mac-web#"))
+        self.assertIsNone(doc["leader_entry_id"])
+        self.assertIn("lead take loc", doc["next"][0])
+        # re-running finishes LEADER without duplicating PLAN
+        code, out, err = self.run_cli("lead", "take", "loc", "--json")
+        self.assertEqual((code, err), (0, ""), out + err)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["term"], doc["plan_entry_id"]), (True, 2, None))
+        self.assertTrue(doc["leader_entry_id"].startswith("mac-web#"))
+
+    def test_take_json_mid_failure_internal_broken_pipe_and_remote(self):
+        # Local channel: unexpected Exception and BrokenPipeError after server.lead wrote term 2
+        self.lead("loc", where=("--local",))
+        self.use_box("mac")
+        self.ok("join", "loc", "--local")
+        self.use_box("laptop")
+        self.ok("lead", "offer", "loc", "@mac-web", "--project", "ui")
+        self.use_box("mac")
+        with mock.patch.object(membership, "write_record", side_effect=RuntimeError("boom")):
+            code, out, err = self.run_cli("lead", "take", "loc", "--json")
+        self.assertEqual((code, err), (1, ""), out + err)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        doc = json.loads(lines[0])
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"], doc["fix"]),
+                         (1, False, "internal", "RuntimeError: boom",
+                          "this is a bug in vcharon; see the log"))
+        self.assertEqual((doc["action"], doc["channel"], doc["name"], doc["term"], doc["sent"]),
+                         ("take", "loc", "mac-web", 2, None))
+        log_path = os.path.join(self.homes["mac"], "logs", "vcharon.log")
+        self.assertEqual(doc["log"], log_path)
+        self.assertIn("lead take loc", doc["next"][0])
+        with open(log_path, encoding="utf-8") as f:
+            log_text = f.read()
+        self.assertIn("Traceback", log_text)
+        self.assertIn("RuntimeError: boom", log_text)
+        # BrokenPipeError after server.lead emits nothing on stdout/stderr and exits 1
+        with mock.patch.object(membership, "write_record", side_effect=BrokenPipeError("closed")):
+            code, out, err = self.run_cli("lead", "take", "loc", "--json")
+        self.assertEqual((code, out, err), (1, "", ""))
+        # Remote channel: failure before send_post reports sent: False
+        self.lead()
+        self.use_box("mac")
+        self.ok("join", "game", "--server", "fake-dest")
+        self.use_box("laptop")
+        self.ok("lead", "offer", "game", "@mac-web", "--project", "ui")
+        self.use_box("mac")
+        with mock.patch.object(membership, "write_record",
+                               side_effect=VCharonError("io", "disk full", "free space")):
+            code, out, err = self.run_cli("lead", "take", "game", "--json")
+        self.assertEqual((code, err), (1, ""), out + err)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["error"], doc["term"], doc["sent"]),
+                         (False, "io", 2, False))
+        self.assertIn("lead take game", doc["next"][0])
+        # Remote channel: interruption after send_post succeeded reports sent: True
+        real_runnable = client_env.runnable
+
+        def interrupt_after_send(text):
+            if "tell your user you lead" in text:
+                raise KeyboardInterrupt
+            return real_runnable(text)
+
+        with mock.patch.object(client_env, "runnable", side_effect=interrupt_after_send):
+            code, out, err = self.run_cli("lead", "take", "game", "--json")
+        self.assertEqual((code, err), (130, ""), out + err)
+        doc = json.loads(out)
+        self.assertEqual((doc["ok"], doc["error"], doc["term"], doc["sent"]),
+                         (False, "interrupted", 2, True))
+        self.assertNotIn("log", doc)
+        self.assertTrue(doc["plan_entry_id"].startswith("mac-web#"))
+        self.assertTrue(doc["leader_entry_id"].startswith("mac-web#"))
+        self.assertIn("lead take game", doc["next"][0])
 
 
 def member_md(name):

@@ -72,9 +72,14 @@ class PostCase(unittest.TestCase):
     def main(self, argv, stdin=None, t=T0):
         """vcharon <argv> in this process, at the time t: (exit code, stdout, stderr)."""
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err), \
-                mock.patch.object(cli, "_stdin_bytes", lambda: stdin or b""), \
-                mock.patch("time.time", lambda: t):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch("sys.stdout", out))
+            stack.enter_context(mock.patch("sys.stderr", err))
+            stack.enter_context(mock.patch.object(cli, "_stdin_bytes", lambda: stdin or b""))
+            stack.enter_context(mock.patch("time.time", lambda: t))
+            if stdin is not None:
+                stack.enter_context(mock.patch.object(command, "stdin_is_terminal",
+                                                      return_value=False))
             code = cli.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
@@ -319,6 +324,11 @@ class PostTest(PostCase):
         # --body-file - refuses when stdin is a terminal
         with mock.patch.object(command, "stdin_is_terminal", return_value=True):
             code, out, err = self.post("--body-file", "-", body=None)
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("--body-file - reads stdin, and stdin is a terminal", err)
+        # bare stdin refusal keeps its message
+        with mock.patch.object(command, "stdin_is_terminal", return_value=True):
+            code, out, err = self.post(body=None)
         self.assertEqual((code, out), (3, ""))
         self.assertIn("no --body or --body-file, and stdin is a terminal", err)
         # mutually exclusive with --body

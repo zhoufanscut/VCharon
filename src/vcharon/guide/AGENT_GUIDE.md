@@ -162,7 +162,8 @@ failure (`-v --json` stays silent on stderr; logs go to `vcharon.log`):
   stay plain text. Paths stay whole; machine IDs are hashed.
 - Partial failures merge `ok: false`, `error`, `message`, `fix` into the payload: `doctor`
   (`"doctor_failed"`), `read` (`"not_found"`, `missing`), `prune --yes`, `unwatch` timeout,
-  `create`/`join`/`leave` sync failure (`synced: false`), and `update`.
+  `create`/`join`/`leave` sync failure (`synced: false`), `lead take` mid-takeover failure, and
+  `update`.
 
 ### Success payloads (all include `"schema": 1, "ok": true`)
 

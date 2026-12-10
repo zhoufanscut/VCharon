@@ -213,7 +213,7 @@ src/vcharon/
   client_env.py    client folders, self-invocation, PATH, client id, agent detection  client
   log.py           log files                                                          client
   mailbox/         snapshot.py, stop.py, stream.py, post.py, read.py, watch.py        client
-  guide/           the agent guide, one .md file per topic                            client
+  guide/           AGENT_GUIDE.md and the agent guide, one .md file per topic         client
   skill/           SKILL.md, which vcharon skill install writes                       client
 tests/             unittest, standard library only; shared helpers in util.py
 docs/GUIDE.md      made from src/vcharon/guide/*.md; a test fails when they differ
@@ -2251,7 +2251,8 @@ its sub-action.
   `"fix"` (`str | null`) are always present (with optional `"tail"` and `"log"`). Partial-result
   failures (`doctor` with failed checks, `read` with missing IDs, `prune --yes` with a removal
   failure, `unwatch` on timeout, `create`/`join`/`leave` when remote sync fails after local work,
-  and `update` failures) merge those error fields into the domain object so stdout still holds one
+  `lead take` when a failure occurs after the server charter is written, and `update` failures)
+  merge those error fields into the domain object so stdout still holds one
   JSON object. Ctrl-C emits `{"schema": 1, "ok": false, "error": "interrupted", "message":
   "interrupted", "fix": null}` (exit 130). Detection is token-aware: `--help`, `-h`, `--version`,
   option values (`--title --json`, `--body --json`, `--server --json`) and tokens after `--` never
@@ -2802,7 +2803,7 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
   usage errors, migration hints, unsupported `--json` on text-only verbs, and Ctrl-C exit 130)
   emits `"ok": false`, `"error"`, `"message"` and `"fix"` (`str | null`, optional `"tail"` and
   `"log"`), merged with partial results on `doctor`, `read`, `prune`, `unwatch`, `create`/`join`,
-  `leave`, and `update`. Filesystem paths stay whole in JSON; machine IDs are always hashed.
+  `leave`, `lead take`, and `update`. Filesystem paths stay whole in JSON; machine IDs are always hashed.
   - `setup`: `{"schema", "ok", "config", "written", "box", "box_source", "notes"}`.
   - `ping`: `{"schema", "ok", "server", "version", "protocol", "python", "os", "distro", "user",
     "home", "machine", "connect_seconds", "bundle_sent", "echo_bytes", "echo_seconds",
@@ -2841,7 +2842,10 @@ Agents parse VCharon's output and scripts call its flags, so these are a contrac
     "warnings", "next"}` (`action`: `"offer"`; `sent` bool or null for local).
   - `lead take`: `{"schema", "ok", "action", "channel", "name", "term", "mode", "plan_entry_id",
     "leader_entry_id", "sent", "warnings", "next"}` (`action`: `"take"`; `mode`: `"offer"` or
-    `"gone"`; `plan_entry_id` and `leader_entry_id` null on idempotent retries).
+    `"gone"`; `plan_entry_id` and `leader_entry_id` null on idempotent retries; if a failure occurs
+    after the server charter is written, merges `"ok": false`, `"error"`, `"message"`, `"fix"`
+    (and optional `"tail"` / `"log"`, omitting `"log"` on Ctrl-C) with the taken `term` and the
+    unfinished-takeover retry note in `next`).
   - `whoami C`: `{"schema", "ok", "channel", "name", "project", "role", "leader", "term",
     "founder", "leads",
     "mode", "server", "shared", "folder", "tree", "box", "box_source", "members", "kind"}`
@@ -2970,7 +2974,7 @@ which and how to adapt. A channel format change is always a minor version at lea
   `--project` and `--role` before the verb, between a parent verb and its sub-action, after the
   verb, between its positionals and at the end, since the guide has an agent pass them on every
   command; a remote channel's create through
-  close over the fake ssh (not the streaming watcher, `lead`, `--local`, `--shared` or the lobby)
+  close over the fake ssh (not the streaming watcher, human-readable `lead`, `--local`, `--shared` or the lobby)
   writes no home path, `~` path or raw machine id into the channel's files, and prints no home
   path or raw machine id outside the lines [Rules for the code](#rules-for-the-code) keeps whole,
   since agents quote those lines into entries; every guide command the skill and `start` name,

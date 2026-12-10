@@ -562,6 +562,22 @@ class RemoveIdleTest(ChannelCase):
         self.assertEqual(fix, "delete it by hand; until then it shows in: %s list --local"
                          % SPELLED)
 
+    def test_failed_removal_json_includes_log_and_tail(self):
+        err = VCharonError("connect", "ssh lost", "check ssh")
+        err.tail = ["ssh: Connection reset by peer"]
+        with mock.patch.object(channels, "prune", side_effect=err):
+            got, out, stderr = self.channel("prune", "--local", "--yes", "--json")
+        self.assertEqual((got, stderr), (4, ""), out + stderr)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        doc = json.loads(lines[0])
+        self.assertEqual((doc["schema"], doc["ok"], doc["error"], doc["message"], doc["fix"]),
+                         (1, False, "connect", "ssh lost", "check ssh"))
+        self.assertEqual(doc["tail"], ["ssh: Connection reset by peer"])
+        self.assertEqual(doc["log"], os.path.join(self.homes["mac"], "logs", "vcharon.log"))
+        self.assertEqual([(m["name"], m["action"]) for m in doc["members"]],
+                         [("linux-web", "failed"), ("mac-web", "kept")])
+
 
 class RemoveIdleRemoteTest(ChannelCase):
     """Over the fake ssh: the removal by the server's helper, and what the members see."""

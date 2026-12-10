@@ -1721,13 +1721,14 @@ class UpdateFlagTest(FakeSshCase):
         code, doc, _ = self.run_json("update", "--yes", "--json")
         self.assertEqual((code, doc["ok"], doc["error"]), (1, False, "failed"))
         self.assertIn("RuntimeError", doc["message"])
-        # the traceback is in the log, never on stdout
-        with open(os.path.join(self.vcharon_home, "logs", "vcharon.log"),
-                  encoding="utf-8") as f:
+        # the traceback is in the log, never on stdout, and --json names the log path
+        log_path = os.path.join(self.vcharon_home, "logs", "vcharon.log")
+        self.assertEqual(doc["log"], log_path)
+        with open(log_path, encoding="utf-8") as f:
             self.assertIn("Traceback", f.read())
         self.patch(update, "latest_release", new=boom)
         code, doc, _ = self.run_json("update", "--json")
-        self.assertEqual((code, doc["error"]), (1, "failed"))
+        self.assertEqual((code, doc["error"], doc["log"]), (1, "failed", log_path))
 
     def test_impossible_updates_refuse_before_the_question(self):
         self.tty(AssertionError("must not ask about an impossible update"))

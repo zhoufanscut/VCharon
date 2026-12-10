@@ -150,7 +150,7 @@ to approve that join outside the sandbox; never change files under `/etc/ssh`.
 | `… are one name on macOS and Windows: remove or rename one first` | merge the two in your own folder, remove one, then post |
 | `<path> would hold <size> with this entry; an entry file holds at most …` | post into a new file: `--into RESULTS-2.md` |
 | `with this entry your folder <path> would hold …` | move logs and other big files out of your folder; keep `MEMBER.md` and your `.md` files |
-| `no --body or --body-file, and stdin is a terminal` (exit 3) | pass `--body`, `--body-file`, or the body on stdin with a quoted heredoc |
+| `no --body or --body-file, and stdin is a terminal`, or `--body-file - reads stdin, and stdin is a terminal` (exit 3) | pass `--body`, `--body-file`, or the body on stdin with a quoted heredoc |
 | `the following arguments are required: --to`, `argument --to: expected one argument`, or `--to is required …` (exit 3) | pass `--to @<name>`, or `--to all` / `--to '@all'` as the leader (`vcharon guide post`) |
 | `@<name> has no folder in <tree> yet` (a note; the post goes on) | check the name if that member should be there by now |
 | `--to <name>: not a member of <C> (members: …)` | address one of the members listed, by name or as `@<name>` |
