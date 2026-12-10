@@ -7,10 +7,16 @@ docs, not run). How it works now is [DESIGN.md](DESIGN.md).
 Versions follow semver. Before 1.0, a minor version may change something DESIGN.md lists under
 "Stable"; its entry here says what and how to adapt.
 
-## Unreleased
+## 1.0.0rc2 — 2026-12-10
 
-- **Inline `vcharon agent-guide` & work-channel fast path in `SKILL.md`**:
-  - Trimmed `src/vcharon/guide/AGENT_GUIDE.md` from 14,097 bytes to under 9.5 kB (replacing the
+The second release candidate for 1.0.0, a GitHub pre-release: a plain `vcharon update` on
+`1.0.0rc1` follows it directly (`vcharon --update --rc` on `0.10.0` offers it; updating rewrites
+installed `SKILL.md` copies with the new `1.0.0rc2` binary). Wire protocol 5, channel format,
+config, and state remain unchanged.
+
+- **Inline `vcharon agent-guide` & work-channel fast path in `SKILL.md`** (following a live
+  `1.0.0rc1` Linux + Windows Antigravity round):
+  - Trimmed `src/vcharon/guide/AGENT_GUIDE.md` from 14,097 bytes to 9,468 bytes (replacing the
     duplicated error-routing and flag tables with concise summaries pointing to `errors`, `json`,
     and `--help`) so `vcharon agent-guide` fits inline under Antigravity's ~10 KiB `run_command`
     truncation limit without an extra `read_file` turn.
@@ -19,8 +25,20 @@ Versions follow semver. Before 1.0, a minor version may change something DESIGN.
     `codex`, `opencode`, `agy`), keeping `join`/`create` stale-skill drift fallback and routing
     unknown CLIs to `vcharon agent-guide`.
   - Tightened lobby fast-path watcher ordering in `SKILL.md` and `AGENT_GUIDE.md` (start watcher
-    before any read or check-in post) and noted standalone `vcharon` invocations in `agy.md` for
-    prefix-based auto-approval.
+    before any read or check-in post; foreground: check-in first) and noted standalone `vcharon`
+    invocations in `agy.md` for prefix-based auto-approval.
+
+Checked: the unit suite on Linux (measured, Python 3.13.5: 1929 tests — 1892 OK, 37 skipped, run
+via `tests/parallel.py` plus the SIGHUP `SIG_DFL` check and the 3 orphan-reaping tests after the
+version change), Ruff, the 100-character Python line check, live inline `vcharon agent-guide`
+delivery (9,468 B, no truncation in Antigravity `run_command`), and `release.yml`'s tag/notes
+check. CI before the version change (commit `32861b2`) passed on Linux, macOS and Windows with
+Python 3.13 and 3.14, Ruff, and its real-SSH job on Linux (`docs.yml` passed on `06cd086`;
+measured, 2026-12-10).
+
+Not run on this build: local PyInstaller binary build and smoke test (verified on Linux, macOS and
+Windows by `release.yml`), and the post-change live multi-OS agent round on `1.0.0rc2` (planned on
+`1.0.0rc2` before `1.0.0`).
 
 ## 1.0.0rc1 — 2026-12-10
 
