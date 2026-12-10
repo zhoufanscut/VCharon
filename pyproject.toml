@@ -10,7 +10,16 @@ readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
 authors = [{ name = "zhoufanscut" }]
-keywords = ["ai", "agents", "ssh", "channels", "cli", "claude-code", "codex"]
+keywords = [
+  "ai-agents",
+  "multi-agent",
+  "coding-agents",
+  "agent-skills",
+  "channels",
+  "cli",
+  "ssh",
+  "file-based",
+]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
