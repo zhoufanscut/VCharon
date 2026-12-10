@@ -57,8 +57,8 @@ LOBBY_NEXT_WATCH = ("  next: start your watcher now (vcharon agent-guide lobby):
                     "--until-change %s")
 NEXT_PLAN = ("  then post the plan (vcharon agent-guide lead): vcharon post %s --steps --to @all "
              "--title '…' %s, with the body on stdin")
-# what join (a first join only) and create print after the next: line, for an agent other than
-# Claude Code: only a watcher that ran shows whether the agent's tool lets it end on its own. A
+# what join (a first join only) and create print after the next: line, for an unknown agent
+# (other): only a watcher that ran shows whether an unmeasured tool lets it end on its own. A
 # note, not --max-minutes 1 in the next: line: run again as printed later, that would keep
 # every watcher at one minute
 FIRST_CHECK = ("  note: first time, add --max-minutes 1 to that command and see how it ends "
@@ -66,8 +66,8 @@ FIRST_CHECK = ("  note: first time, add --max-minutes 1 to that command and see 
 # its form in the lobby, pointing at the lobby's own short form of the check
 LOBBY_FIRST_CHECK = ("  note: first time, add --max-minutes 1 to that command and see how it "
                      "ends (vcharon agent-guide lobby, \"Watching\")")
-# the agent whose limits the guide gives, so it can skip the check
-CHECK_SKIPPED = "claude"
+# the agents whose watching recipes and limits the guide documents, so they skip the check
+CHECK_SKIPPED = frozenset(("claude", "codex", "opencode", "agy"))
 # what join and create print after the watcher's lines, for Codex, at every session (a rejoin
 # too): Codex sees its watcher's exit only by polling, and it polls only while its turn runs, so
 # a turn ended while idle leaves entries unread until its user types again
@@ -331,7 +331,7 @@ def _create_held(args, cfg, name, log, say, take, run):
         say(sync_msg)
         return code
     next_items = []
-    _say_next(channel, name, say, plan=True, first=args.fields["agent"] != CHECK_SKIPPED,
+    _say_next(channel, name, say, plan=True, first=args.fields["agent"] not in CHECK_SKIPPED,
               agent=args.fields["agent"], next_out=next_items, notes_out=notes)
     say("OK  created %s; your folder is %s" % (channel, platform.tilde(own)))
     if as_json:
@@ -698,7 +698,7 @@ def _join_held(args, cfg, name, log, say, take, run):
         _say_members(channel, name, say, log, notes=notes)
     next_items = []
     _say_next(channel, name, say,
-              first=not rejoin and args.fields["agent"] != CHECK_SKIPPED,
+              first=not rejoin and args.fields["agent"] not in CHECK_SKIPPED,
               agent=args.fields["agent"], lobby=kind_ is kinds.LOBBY,
               next_out=next_items, notes_out=notes)
     if not rejoin:

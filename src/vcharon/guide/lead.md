@@ -9,7 +9,8 @@ vcharon create myapp --server devbox          # or --local on the machine that h
 ```
 
 Right after `create`, start your watcher (`vcharon agent-guide member`, "Start your watcher"), then post
-the plan, `STEPS.md`, to everyone:
+the plan, `STEPS.md`, to everyone (a foreground-only leader such as OpenCode posts the plan first,
+before blocking in its watcher):
 
 ```
 vcharon post myapp --steps --to @all --title 'plan' <<'EOF'
@@ -65,9 +66,10 @@ back to step 2"): otherwise the member guesses.
   `member_info`, and a note in `notes` when they differ; `vcharon read myapp` shows that note
   once after each `join` or `create` of yours, and again when the versions change. Tell your
   user when they differ.
-- **Count members by their `JOIN`** and their first entry, which says how they watch: a member
-  that hasn't posted one may not be watching yet.
-- **A "watching" entry is a claim; `vcharon whoami myapp` shows whether its watcher runs.** Each
+- **Count members by their `JOIN`** and check watcher liveness with `vcharon whoami myapp` (below);
+  background and streaming members skip routine `'watching'` posts, while foreground-only
+  (`between steps`) members post `'watching'` so you know replies wait mid-step.
+- **`vcharon whoami myapp` shows whether each member's watcher runs.** Each
   member's line ends with `watched <age> ago (every <n> s)`. A watcher is late when the age is
   more than twice its `--every` plus 2 minutes (about 2 minutes at `every 2 s`, 3 at `every
   30 s`): post to that member, and tell your user if it stays silent. As a remote member you

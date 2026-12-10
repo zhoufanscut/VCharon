@@ -113,6 +113,11 @@ vcharon agent-guide start > guide.txt
 head -n 3 guide.txt
 [ "$(wc -l < guide.txt)" -gt 20 ] || fail "vcharon agent-guide start printed too little"
 
+step vcharon agent-guide json
+vcharon agent-guide json > guide-json.txt
+head -n 3 guide-json.txt
+[ "$(wc -l < guide-json.txt)" -gt 20 ] || fail "vcharon agent-guide json printed too little"
+
 step vcharon skill install
 vcharon skill install
 for agent_dir in .claude .agents .gemini; do

@@ -61,11 +61,10 @@ class GuideCommandTest(FakeSshCase):
         self.assertEqual(err.splitlines()[0], "ERROR config: there is no guide topic 'bogus'")
         self.assertEqual(err, self.run_cli("agent-guide", "bogus")[2])
 
-    def test_the_pairs_the_skill_names_parse(self):
-        # a member's walkthrough and a lobby member's: one command each
+    def test_multi_topic_pairs_parse(self):
+        # multi-topic walkthrough pairs still parse in order as a single command
         for pair in (["member", "rules"], ["lobby", "rules"]):
             with self.subTest(pair=pair):
-                self.assertIn("`vcharon agent-guide %s`" % " ".join(pair), skill.text())
                 code, out, _err = self.run_cli("agent-guide", *pair)
                 self.assertEqual((code, out), (0, "\n".join(guide.text(t) for t in pair)))
 
@@ -103,7 +102,7 @@ class GuideCommandTest(FakeSshCase):
         self.assertEqual(lines[0], "ERROR config: there is no guide topic 'bogus'")
         self.assertEqual(lines[1], client_env.runnable(
             "  fix: the topics are start, member, post, watch, claude, codex, opencode, agy, "
-            "read, rules, lobby, lead, end and errors: vcharon agent-guide"))
+            "read, rules, lobby, lead, end, errors and json: vcharon agent-guide"))
         self.assertEqual(len(lines), 2, err)
 
 
@@ -115,17 +114,18 @@ class AgentGuideTest(FakeSshCase):
         self.assertTrue(out.startswith("# "), out[:40])
         self.assertTrue(out.endswith("\n") and not out.endswith("\n\n"), out[-40:])
         size = len(out.encode("utf-8"))
-        self.assertGreaterEqual(size, 14000)
-        self.assertLessEqual(size, 18500)
+        self.assertGreaterEqual(size, 10000)
+        self.assertLessEqual(size, 15000)
         self.assertLess(size, GUIDE_MAX_BYTES)
+        self.assertGreater(len(out.splitlines()), 100)
 
     def test_truncation_safe_section_order(self):
         # high-stakes safety/boundary rules and core operational workflows sit up front (so even
-        # an 8-10 kB truncation keeps them); bulky lookup tables follow and the topic map sits at
-        # the end (so middle-truncation keeps both head rules and tail topic map)
+        # an 8-10 kB truncation keeps them); error routing and compact overview follow and the
+        # topic map sits at the end (so middle-truncation keeps both head rules and tail topic map)
         raw = guide.agent_guide().encode("utf-8")
         offsets = [raw.index(marker) for marker in (
-            b"truncated this output",
+            b"truncated to a saved file",
             b"## 1. Safety, trust & boundaries",
             b"### Trust & safety rules",
             b"### Do not hand-edit",
@@ -135,11 +135,11 @@ class AgentGuideTest(FakeSshCase):
             b"## 4. Watching rules & CLI recipes",
             b"## 5. Posting & reading",
             b"## 6. Exit codes & error routing",
-            b"## 7. Commands & `--json` contract (schema 1)",
+            b"## 7. Commands & `--json` overview",
             b"## 8. Deep-dive guide topics",
         )]
         self.assertEqual(offsets, sorted(offsets))
-        # safety/trust/human-only section finishes well under 4 kB; operational sections < 9.5 kB
+        # safety/trust/human-only section finishes well under 3.5 kB; operational sections < 9.5 kB
         self.assertLess(offsets[5], 3500)
         self.assertLess(offsets[9], 9500)
 
@@ -520,11 +520,15 @@ class SkillInstallTest(FakeSshCase):
         text = skill.text()
         self.assertTrue(text.startswith("---\nname: vcharon\ndescription: "), text[:60])
         self.assertIn(skill.MARKER, text.splitlines())
-        # short: it points at the guide, and repeats only the topics to read and the rules
-        # never to skip
+        # compact: lobby fast path + inline 4-CLI watch/sandbox rules + core safety rules,
+        # pointing work channels, unknown CLIs, drift and deep topics to vcharon agent-guide
         self.assertIn("vcharon agent-guide", text)
         self.assertNotIn("vcharon guide", text)
-        self.assertLess(len(text.splitlines()), 71)
+        self.assertIn("Lobby fast path", text)
+        for topic in CLI_TOPICS:
+            self.assertIn("`%s`" % topic, text)
+        self.assertLess(len(text.splitlines()), 95)
+        self.assertLess(len(text.encode("utf-8")), 7168)
 
 
 # The most one guide command may print, in bytes. Agents' tools cut a long output: a topic of
@@ -673,9 +677,8 @@ def headings(path):
     return found
 
 
-# The topics an agent reads before it joins or creates: what a member, a leader or a lobby's
-# member does, the rules, and its CLI's part. The others are reference, read when something
-# points there, so a line vcharon prints on the normal path names only these
+# Core guide topics pointed to by normal-path printed lines (AGENT_GUIDE.md covers single-call
+# onboarding; the remaining topics are reference, read when a refusal or special case points there)
 BEFORE_JOINING = ("member", "rules", "lobby", "lead") + CLI_TOPICS
 # (file in the package, the constant or function, topic) -> why that line may point into the
 # reference topics: a refusal's fix line or a note on a rare case, which the agent reads when it

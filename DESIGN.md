@@ -1350,10 +1350,10 @@ it is a note. The fix has no `leave`: that would end the first agent's membershi
   everyone). Notes after it, each for one case:
   - a first `join` of a work channel: if the user only asked to join, ask them whether to work
     on the leader's steps (a bare "join" is no task);
-  - a first `join` or `create` whose agent isn't `claude`: try the watcher once with
-    `--max-minutes 1` to see how it ends (only a run shows whether the agent's tool lets it end
-    on its own). A note, not part of the watcher line, which would then keep every watcher at
-    one minute;
+  - a first `join` or `create` whose agent is unknown (`other`; `claude`, `codex`, `opencode` and
+    `agy` have documented CLI recipes and skip it): try the watcher once with `--max-minutes 1` to
+    see how it ends (only a run shows whether an unmeasured tool lets it end on its own). A note,
+    not part of the watcher line, which would then keep every watcher at one minute;
   - any `join` or `create` by Codex: while idle, don't end the turn, poll the watcher again
     (Codex sees a background command's exit only while its turn runs).
 
@@ -2294,19 +2294,20 @@ its sub-action.
   reads always matches the installed `vcharon`. With no topic, it prints the all-in-one operating
   contract from `src/vcharon/guide/AGENT_GUIDE.md` (listed first in `vcharon --help` with an
   epilog pointer, ordered with the truncation notice, safety/trust/human-only boundaries,
-  identity, core loops, watching, and posting up front and lookup tables plus the topic map at
-  the end, and kept under `GUIDE_MAX_BYTES = 26000` so Claude Code and Codex receive it whole in
-  one call while Antigravity reads its saved step file when truncated). Named topics
-  (`agent-guide member rules`, `agent-guide codex`) print the deep-dive pages in the order given,
+  identity, core loops, inline four-CLI watching/sandbox recipes, and posting up front and exit
+  codes, a compact verb overview, and the topic map at the end, kept under
+  `GUIDE_MAX_BYTES = 26000` with its operational core under 9.5 kB; full schema-1 `--json`
+  envelope rules and payload field shapes live in the `json` deep topic). Named topics
+  (`agent-guide json`, `agent-guide lead`) print the deep-dive pages in the order given,
   each as it prints alone, one blank line between; a topic named twice prints once; an unknown
   one among them refuses them all before anything is printed (exit 3). Topics after a flag count
   too (`agent-guide lobby --role x rules`): an agent adds its flags anywhere. Typing the old
   `vcharon guide` spelling exits 3 with a migration hint pointing to `vcharon agent-guide`. Why:
-  one verb covers both single-call onboarding for agents without a skill and on-demand deep
-  topics referenced by `fix:`/`note:` lines; CLI topics hold operating instructions while dated
-  test accounts belong in the CHANGELOG, and reference pages point to normal-path instructions
-  rather than repeat them.
-  `skill install` writes a short skill that points at it, to each agent's user skill location,
+  one verb covers both single-call onboarding for work channels or agents without a skill and
+  on-demand deep topics referenced by `fix:`/`note:` lines; CLI topics hold deep tool details
+  while dated test accounts belong in the CHANGELOG, and reference pages point to normal-path
+  instructions rather than repeat them.
+  `skill install` writes a short skill to each agent's user skill location,
   and overwrites only a file holding its own marker line: `--claude` writes
   `~/.claude/skills/vcharon/SKILL.md` (Claude Code; also read by OpenCode), `--codex` writes
   `~/.agents/skills/vcharon/SKILL.md` (shared across Codex and OpenCode), and `--agy` writes
@@ -2315,10 +2316,13 @@ its sub-action.
   ([Member names](#member-names)), which stays strictly to documented CLI environment variables.
   With no agent flag, it writes only where `~/.claude`, `~/.agents` or `~/.gemini` already
   exists and skips absent folders; passing `--claude`, `--codex` or `--agy` creates the folder
-  automatically. The skill names the topics to read by role and the few rules an agent must never
-  skip, and says the guide wins where they differ. Why: a bare install should not create dotfiles
-  for agents this machine doesn't use, while explicit flags set up a folder before the agent has
-  run, and an agent reads its skill first, then only some of the guide's topics.
+  automatically. The skill gives known CLIs a self-sufficient lobby fast path (inline four-CLI
+  watch/sandbox rules, wake/read/post rules, and safety boundaries, relying on `join`'s
+  stale-skill check for version drift), sends work channels and unknown CLIs to a single
+  `vcharon agent-guide` call, and says the guide wins where they differ. Why: a bare install
+  should not create dotfiles for agents this machine doesn't use, while explicit flags set up a
+  folder before the agent has run, and keeping lobby onboarding self-contained avoids multi-turn
+  guide reads before entering the ready state.
 - **A skill copy of another version**: `doctor`'s `skill` row compares each copy holding the
   marker with this version's text: one that differs is a `warn`, its fix `vcharon skill install`
   with the flags of those agents only; no copy with the marker, no row. `vcharon update`
@@ -2657,8 +2661,8 @@ VCharon ships as a wheel and as a standalone binary per platform, built by PyIns
   (its `bundle` line; `--json`'s `helper_bundle`: module count, whether `vcharon.helper` is in
   it, size). `tests/smoke.sh DIST WORK` runs a built binary through `--version`, `doctor --json`
   (schema 1, the bundle has the helper; the install kind is `binary`), `setup --box ci`, `create
-  smoke --local`, `post`, `read --json` (schema 1), `agent-guide` (bare and `start`), `skill
-  install` and `close`, everything in WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the
+  smoke --local`, `post`, `read --json` (schema 1), `agent-guide` (bare, `start` and `json`),
+  `skill install` and `close`, everything in WORK; `SMOKE_PING=<dest>` adds `ping`, which runs the
   helper on a real server.
 - **Installers**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) read the latest release
   (stripping a leading `v` or `V` from the tag, as `update` does),

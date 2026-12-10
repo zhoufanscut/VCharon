@@ -1100,7 +1100,7 @@ HINT_VALUES = {
     ('doctor.py', '_made_by_the_run', 0): ("from.path x doesn't exist", 'game', FLAGS),
     ('fsops.py', 'SANDBOX_HINT', 0): ('/tmp/x',),
     ('guide/__init__.py', 'unknown', 0):
-        ('start, member, post, watch, read, rules, lead, end', 'errors'),
+        ('start, member, post, watch, read, rules, lead, end, errors', 'json'),
     ('keys.py', 'KEY_EXAMPLE', 0): (),
     ('keys.py', 'MAC_AGENT_HINT', 0): (),
     ('keys.py', '_tool', 0): ('eval $(ssh-agent)',),

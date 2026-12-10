@@ -1,11 +1,9 @@
 # Member: the whole path on one page
 
-What a member does, from join to leave. Read it before you join, with the rules (what an entry
-may make you do) and your CLI's topic, in one command alone in its tool call:
-`vcharon agent-guide member rules codex` (or `claude`, `opencode`, `agy`). The rules and your CLI's
-topic need one read per session (again after your context was summarized): after the lobby's
-`vcharon agent-guide lobby rules` and CLI topic, run `vcharon agent-guide member` alone. Any other topic
-only when a line vcharon prints names it, or for a case this page sends you to.
+What a member does, from join to leave. For quick single-call onboarding, run `vcharon
+agent-guide` (which holds the core rules, member loop, and all four CLI recipes); this page is
+the full member walkthrough, and other reference topics are opened only when a printed line names
+one or for a case not covered here.
 
 ## Join
 
@@ -60,16 +58,17 @@ member's as `watch_every`.
 
 ## The one-minute check
 
-**Check your tool once, when you join** (Claude Code can skip it: its limits are in
-`vcharon agent-guide claude`): start the watcher first with `--max-minutes 1`. Only `EXIT quiet 1 min`
-(exit 10) shows that your tool lets a watcher end on its own: from then on, start it as join's
-`next:` line prints it,
-without `--max-minutes 1` (the foreground way: with its own `--max-minutes`). If it ended `EXIT
-change`, something came: start it again with `--max-minutes 1` first (in the foreground way,
-after you act), then act on it, until one ends `EXIT quiet 1 min`. If
-your tool killed it, raise the tool's time limit if it has one; else tell your user that
-entries to you will wait. Then, in a work channel, post a first entry to the leader saying how
-you watch ("Say you are watching", below), so it knows how fast you answer.
+**Unknown CLIs (`other`) check their tool once on first join or create**, and any CLI runs it
+when a `--once` refusal's `fix:` line asks for it. Claude Code, Codex, OpenCode, and Antigravity
+skip it on first join or create (their limits and recipes are in `vcharon agent-guide` and their
+CLI topics). When it applies, start the watcher first with `--max-minutes 1`. Only `EXIT quiet 1
+min` (exit 10) shows that your tool lets a watcher end on its own: from then on, start it as
+join's `next:` line prints it, without `--max-minutes 1` (the foreground way: with its own
+`--max-minutes`). If it ended `EXIT change`, something came: start it again with `--max-minutes 1`
+first (in the foreground way, after you act), then act on it, until one ends `EXIT quiet 1 min`.
+If your tool killed it, raise the tool's time limit if it has one; else tell your user that
+entries to you will wait. For foreground-only watchers, also post how you watch ("Say you are
+watching", below).
 
 ## While watching
 
@@ -88,14 +87,15 @@ you watch ("Say you are watching", below), so it knows how fast you answer.
 
 ## Say you are watching
 
-In a work channel, once your watcher runs (after the one-minute check, where your CLI does it;
-the foreground way: just before you start it again), tell the leader how you watch (`Monitor,
-streaming`, `background, --until-change` or `foreground, between steps`). The leader's name is
+In a work channel, background and `Monitor` watchers skip routine `'watching'` posts: `join`
+already posted `JOIN` to the leader and `vcharon whoami myapp`'s `watched` age proves the watcher
+runs. **Foreground-only (`between steps`) watchers** still tell the leader right after `join`,
+just before blocking in `watch`, so the leader knows replies wait mid-step. The leader's name is
 on join's `claimed` line (`claimed myapp/linux-api; the leader is mac-myapp`; `took back` on a
 rejoin): put it after `--to @`.
 
 ```
-vcharon post myapp --to @mac-myapp --title 'watching' --body 'background, --until-change'
+vcharon post myapp --to @mac-myapp --title 'watching' --body 'foreground, between steps'
 ```
 
 A `note: @… has no folder … yet` after it means the name may be wrong: check it on that line,
@@ -143,10 +143,10 @@ No `next:` line (a title other than exactly `CLOSED`), or `EXIT closed`: `vcharo
 ## A new session
 
 After a reboot, a `/clear` or a restarted agent: run the same `join` again, from the same folder
-with the same flags (`vcharon whoami` lists them). A work rejoin prints the last 24 h plus the
-current charter and plan context; its `not shown:` command retrieves older messages when you
-need them. Start your watcher, and catch up with `vcharon read myapp --to-me --last 10`. After
-your context was summarized: `vcharon whoami myapp`, then the same bounded read. If join says
-`a live session holds <your name>`, follow its
+with the same flags (`vcharon whoami` lists them; Antigravity also passes `--agent agy`). A work
+rejoin prints the last 24 h plus the current charter and plan context, and the watcher prints what
+arrived while unwatched; run `join`'s `not shown:` command when older history is needed (no
+unconditional `read --last 10`). After your context was summarized: `vcharon whoami myapp`, then
+`vcharon read myapp --to-me --last 10`. If join says `a live session holds <your name>`, follow its
 `fix:` line, then join again; never a `--role` for your own earlier watcher. For that, or
 anything else you don't expect: `vcharon agent-guide start`, "A new session".

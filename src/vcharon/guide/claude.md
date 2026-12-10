@@ -1,7 +1,7 @@
 # Claude Code: Monitor, background commands, their limits
 
-Read it with `vcharon agent-guide member rules` (in the lobby: `vcharon agent-guide lobby rules`) before you
-join: this topic is only what Claude Code adds to them.
+Deep reference for Claude Code: `vcharon agent-guide` and `SKILL.md` hold the core contract and
+concise recipe; this topic covers Claude Code's `Monitor` and background limits in detail.
 
 Use `Monitor` where it is offered. A deferred `Monitor`, listed by name only, counts: load its
 schema with `ToolSearch`. Some setups have no Monitor; use a background command there.

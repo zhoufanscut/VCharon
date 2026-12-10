@@ -94,7 +94,7 @@ class CreateJoinTest(ChannelCase):
         out = self.ok("create", "game", "--server", "fake-dest", "--project", "ui")
         own = os.path.join(self.joined("game.laptop-ui"), "laptop-ui")
         # the next steps, with the flags that find the membership from any folder, then the OK
-        # line, still the last; an agent other than Claude Code is told to check its tool
+        # line, still the last; an unknown (other) agent is told to check its tool
         self.assertEqual(out.splitlines()[-4:], [
             client_env.runnable("  next: start your watcher now (vcharon agent-guide member): "
                               "vcharon watch game --until-change --project ui"),
@@ -1499,42 +1499,44 @@ class StaleSkillTest(ChannelCase):
 
 
 class FirstCheckTest(ChannelCase):
-    """A first join and a create tell an agent other than Claude Code to check its tool once
-    (the guide's one-minute check), right after the watcher's next: line; a rejoin doesn't."""
+    """A first join and a create tell an unknown (other) agent to check its tool once
+    (the guide's one-minute check), right after the watcher's next: line; the four documented
+    CLIs (claude, codex, opencode, agy) and any rejoin skip it."""
 
     def lines(self, *argv):
         code, out, err = self.channel(*argv)
         self.assertEqual((code, err), (0, ""), out)
         return out.splitlines()
 
-    def test_a_first_join_of_another_agent(self):
+    def test_a_first_join_of_an_unknown_agent(self):
         self.lead(where=("--local",))
-        lines = self.lines("join", "game", "--local", "--agent", "opencode")
+        lines = self.lines("join", "game", "--local", "--agent", "other")
         at = lines.index(client_env.runnable(join_cmd.FIRST_CHECK))
         self.assertTrue(lines[at - 1].startswith(client_env.runnable("  next: start your "
                                                                    "watcher")), lines)
         self.assertEqual(lines[at + 1], join_cmd.ASK_USER)
         # a rejoin, a new session of the same agent, did the check already
         self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK),
-                         self.lines("join", "game", "--local", "--agent", "opencode"))
+                         self.lines("join", "game", "--local", "--agent", "other"))
 
-    def test_claude_code_skips_it(self):
-        self.use_box("laptop")
-        lines = self.lines("create", "game", "--local", "--project", "ui", "--agent", "claude")
-        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
-        self.assertTrue(lines[-3].startswith(client_env.runnable("  next: ")), lines)
-        self.use_box("mac")
-        lines = self.lines("join", "game", "--local", "--agent", "claude")
-        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
-        self.assertEqual(lines[-2], join_cmd.ASK_USER)
+    def test_documented_agents_skip_it(self):
+        for i, agent in enumerate(("claude", "codex", "opencode", "agy")):
+            ch = "game%d" % i
+            with self.subTest(agent=agent):
+                self.use_box("laptop")
+                lines = self.lines("create", ch, "--local", "--project", "ui", "--agent", agent)
+                self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
+                self.use_box("mac")
+                lines = self.lines("join", ch, "--local", "--agent", agent)
+                self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
+                self.assertEqual(lines[-2], join_cmd.ASK_USER)
 
-    def test_a_create_of_another_agent(self):
+    def test_a_create_of_codex_skips_first_check_and_keeps_turn_note(self):
         with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}):
             lines = self.lines("create", "game", "--local", "--project", "ui")
-        # between the watcher's line and the plan's: "that command" is the watcher's; Codex's
-        # turn note after it
-        self.assertEqual(lines[-4], client_env.runnable(join_cmd.FIRST_CHECK))
-        self.assertTrue(lines[-5].startswith(client_env.runnable("  next: ")), lines)
+        # Codex skips FIRST_CHECK; KEEP_TURN sits right between the watcher's line and the plan's
+        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
+        self.assertTrue(lines[-4].startswith(client_env.runnable("  next: ")), lines)
         self.assertEqual(lines[-3], client_env.runnable(join_cmd.KEEP_TURN))
         self.assertTrue(lines[-2].startswith(client_env.runnable("  then post the plan")), lines)
 
@@ -1542,8 +1544,10 @@ class FirstCheckTest(ChannelCase):
         self.lead(where=("--local",))
         note = client_env.runnable(join_cmd.KEEP_TURN)
         lines = self.lines("join", "game", "--local", "--agent", "codex")
+        self.assertNotIn(client_env.runnable(join_cmd.FIRST_CHECK), lines)
         at = lines.index(note)
-        self.assertEqual(lines[at - 1], client_env.runnable(join_cmd.FIRST_CHECK))
+        self.assertTrue(lines[at - 1].startswith(
+            client_env.runnable("  next: start your watcher")), lines)
         # a rejoin is a new session, whose turn can end idle again
         lines = self.lines("join", "game", "--local", "--agent", "codex")
         self.assertIn(note, lines)
@@ -1552,8 +1556,10 @@ class FirstCheckTest(ChannelCase):
 
     def test_only_codex_gets_the_turn_note(self):
         self.lead(where=("--local",))
-        self.assertNotIn(client_env.runnable(join_cmd.KEEP_TURN),
-                         self.lines("join", "game", "--local", "--agent", "opencode"))
+        for role, agent in (("a", "claude"), ("b", "opencode"), ("c", "agy"), ("d", "other")):
+            with self.subTest(agent=agent):
+                lines = self.lines("join", "game", "--local", "--role", role, "--agent", agent)
+                self.assertNotIn(client_env.runnable(join_cmd.KEEP_TURN), lines)
 
 
 class ConcurrencyTest(ChannelCase):
@@ -2110,6 +2116,23 @@ class CreateJoinJsonTest(ChannelCase):
         code, out, err = self.run_cli("join", "rem", "--server", "fake-dest", "--json")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["action"], "rejoin")
+
+    def test_documented_agents_omit_first_check_in_json_notes(self):
+        self.lead("js", where=("--local",))
+        first_text = client_env.runnable(join_cmd.FIRST_CHECK).strip().removeprefix("note:").strip()
+        keep_text = client_env.runnable(join_cmd.KEEP_TURN).strip().removeprefix("note:").strip()
+        self.use_box("mac")
+        code, out, err = self.run_cli("join", "js", "--local", "--agent", "agy", "--json")
+        self.assertEqual((code, err), (0, ""))
+        notes = json.loads(out)["notes"]
+        self.assertNotIn(first_text, notes)
+        self.assertNotIn(keep_text, notes)
+        code, out, err = self.run_cli("join", "js", "--local", "--role", "cx", "--agent", "codex",
+                                      "--json")
+        self.assertEqual((code, err), (0, ""))
+        notes = json.loads(out)["notes"]
+        self.assertNotIn(first_text, notes)
+        self.assertIn(keep_text, notes)
 
     def test_lobby_and_handoff_term_in_join_json(self):
         # lobby: founder set, leader and term are null

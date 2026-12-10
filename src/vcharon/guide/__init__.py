@@ -11,7 +11,7 @@ from ..proto import VCharonError
 
 # the deep topics, in reading order; each is <topic>.md here, and starts with a `# <title>` line
 TOPICS = ("start", "member", "post", "watch", "claude", "codex", "opencode", "agy", "read",
-          "rules", "lobby", "lead", "end", "errors")
+          "rules", "lobby", "lead", "end", "errors", "json")
 AGENT_GUIDE_FILE = "AGENT_GUIDE.md"
 
 

@@ -212,8 +212,19 @@ class JoinTest(LobbyCase):
                                                                "JOIN"))
         out = self.join("linux")
         self.assertIn("  claimed lobby/linux-web; in the lobby\n", out)
+        # documented CLIs skip LOBBY_FIRST_CHECK on lobby first join (Codex still gets KEEP_TURN)
+        for role, agent in (("a", "claude"), ("b", "codex"), ("c", "opencode"), ("d", "agy")):
+            with self.subTest(agent=agent):
+                out_a = self.ok("join", "lobby", "--local", "--role", role, "--agent", agent)
+                lines_a = out_a.splitlines()
+                self.assertNotIn(runnable(join_cmd.LOBBY_FIRST_CHECK), lines_a)
+                if agent == "codex":
+                    self.assertIn(runnable(join_cmd.KEEP_TURN), lines_a)
+                else:
+                    self.assertNotIn(runnable(join_cmd.KEEP_TURN), lines_a)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "lobby"))),
-                         ["linux-web", "mac-web"])
+                         ["linux-web", "mac-web", "mac-web-a", "mac-web-b", "mac-web-c",
+                          "mac-web-d"])
         # create lobby: refused, exit 3, before anything
         before = self.server_tree()
         self.assertEqual(self.refusal("create", "lobby", "--local", "--project", "x", code=3), (
